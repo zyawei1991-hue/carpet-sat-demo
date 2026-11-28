@@ -5,7 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.carpet.satdemo.app.AppRuntime
@@ -95,6 +97,25 @@ class HomeScreenRenderTest {
     @Config(qualifiers = "w360dp-h780dp-xhdpi")
     fun renderNarrowest() {
         shootBothTabs("narrow")
+    }
+
+    @Test
+    @Config(qualifiers = "w384dp-h836dp-xhdpi")
+    fun renderSosConfirmation() {
+        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        try {
+            app.pairScreen("desk-01")
+            app.setFlag(app.flags.value.copy(sosActivated = true))
+            compose.setContent { CarpetTheme { CarpetRoot(app) } }
+            compose.waitForIdle()
+            compose.runOnIdle { app.pressDownSos() }
+            compose.onNodeWithTag("sos-confirmation").assertIsDisplayed()
+            shoot("sos-confirmation-384")
+            compose.runOnIdle { app.releaseSos() }
+        } finally {
+            app.setFlag(app.flags.value.copy(sosActivated = false))
+            app.release()
+        }
     }
 
     /** 首屏 + 我的页：真机照片里出问题的是这两张，其余页同一套原语 */

@@ -3,7 +3,9 @@ package com.carpet.satdemo.app.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,7 +14,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBarItem
@@ -29,8 +33,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.carpet.satdemo.app.AppRuntime
 import kotlinx.coroutines.flow.collect
 
@@ -48,13 +62,17 @@ fun CarpetRoot(app: AppRuntime) {
     val reduce = LocalReduceMotion.current
     val status by app.status.collectAsState()
     val flags by app.flags.collectAsState()
+    val arm by app.arm.collectAsState()
 
     if (flags.engineering) {
         // 工程模式是一层"页中页"。它自己画了返回入口，但**系统 Back 也必须接**：
         // 不接的话在彩排台上按返回键会直接把 App 退到桌面，而不是退回正常界面
         val leave = { app.setFlag(flags.copy(engineering = false)) }
         BackHandler(onBack = leave)
-        EngineerScreen(app, onBack = leave)
+        Box(modifier = Modifier.fillMaxSize().sosInputGuard(app)) {
+            EngineerScreen(app, onBack = leave)
+            SosConfirmationOverlay(app, arm)
+        }
         return
     }
 
@@ -67,34 +85,113 @@ fun CarpetRoot(app: AppRuntime) {
             line?.let { snackState.showSnackbar(it); app.snackShown() }
         }
     }
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        containerColor = Ink.Deep,
-        bottomBar = { BottomBar(app, tab) },
-        snackbarHost = {
-            SnackbarHost(hostState = snackState) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    modifier = Modifier.padding(horizontal = Grid.Page, vertical = Grid.x8),
-                    shape = RoundedCornerShape(Round.Chip),
-                    containerColor = Ink.Raise,
-                    contentColor = Ink.TextHigh,
-                )
-            }
-        },
-    ) { insets ->
-        Box(modifier = Modifier.padding(insets)) {
-            AnimatedContent(
-                targetState = tab,
-                transitionSpec = { Motion.tabChange(reduce) },
-                label = "tab",
-            ) { t ->
-                when (t) {
-                    AppRuntime.Tab.Home -> HomeShell(app, status)
-                    AppRuntime.Tab.Vehicle -> VehicleTab(app, status)
-                    AppRuntime.Tab.Family -> FamilyTab(app, status)
-                    AppRuntime.Tab.Me -> MeTab(app, status, onEngineer = { app.setFlag(flags.copy(engineering = true)) })
+    Box(modifier = Modifier.fillMaxSize().sosInputGuard(app)) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = Ink.Deep,
+            bottomBar = { BottomBar(app, tab) },
+            snackbarHost = {
+                SnackbarHost(hostState = snackState) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        modifier = Modifier.padding(horizontal = Grid.Page, vertical = Grid.x8),
+                        shape = RoundedCornerShape(Round.Chip),
+                        containerColor = Ink.Raise,
+                        contentColor = Ink.TextHigh,
+                    )
                 }
+            },
+        ) { insets ->
+            Box(modifier = Modifier.padding(insets)) {
+                AnimatedContent(
+                    targetState = tab,
+                    transitionSpec = { Motion.tabChange(reduce) },
+                    label = "tab",
+                ) { t ->
+                    when (t) {
+                        AppRuntime.Tab.Home -> HomeShell(app, status)
+                        AppRuntime.Tab.Vehicle -> VehicleTab(app, status)
+                        AppRuntime.Tab.Family -> FamilyTab(app, status)
+                        AppRuntime.Tab.Me -> MeTab(app, status, onEngineer = { app.setFlag(flags.copy(engineering = true)) })
+                    }
+                }
+            }
+        }
+        SosConfirmationOverlay(app, arm)
+    }
+}
+
+@Composable
+private fun SosConfirmationOverlay(app: AppRuntime, arm: AppRuntime.Arm) {
+    if (!arm.active) return
+    BackHandler { app.releaseSos() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Ink.Deep)
+            .background(Ink.Alert.copy(alpha = Ink.TINT))
+            .windowInsetsPadding(WindowInsets.systemBars)
+            .testTag("sos-confirmation")
+            .semantics { contentDescription = "SOS 全屏确认，继续按住，松手取消" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(Grid.x24),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(Grid.x24),
+        ) {
+            Text("SOS 全屏确认", style = Type.Overline.copy(color = Color.White))
+            Box(modifier = Modifier.size(196.dp), contentAlignment = Alignment.Center) {
+                SosArmRing(arm.fraction, Modifier.size(196.dp))
+                Box(
+                    modifier = Modifier.size(164.dp).background(Ink.Alert, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            "${(arm.leftMs + 999) / 1000}",
+                            style = Type.Display.copy(fontSize = 64.sp, lineHeight = 68.sp, color = Color.White),
+                        )
+                        Text("秒", style = Type.Hero.copy(color = Color.White))
+                    }
+                }
+            }
+            Text(
+                "继续按住，满 3 秒自动发出求救",
+                style = Type.Title.copy(color = Color.White),
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                "松手立即取消 · 尚未发送",
+                style = Type.Hero.copy(color = Color.White, fontWeight = FontWeight.Bold),
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                "返回键也会取消；确认期间不会切换页面",
+                style = Type.Caption.copy(color = Ink.TextHigh),
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+// 拦截器必须从按下前就存在；确认层中途插入会改变 hit path，让原长按被当成取消。
+private fun Modifier.sosInputGuard(app: AppRuntime): Modifier = pointerInput(app) {
+    var heldPointerId: PointerId? = null
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            val confirming = app.arm.value.active
+            event.changes.forEach { change ->
+                if (!confirming && heldPointerId == null && change.pressed && !change.previousPressed) {
+                    heldPointerId = change.id
+                }
+                if (confirming && change.id != heldPointerId) change.consume()
+            }
+            if (heldPointerId != null && event.changes.any { it.id == heldPointerId && !it.pressed }) {
+                heldPointerId = null
             }
         }
     }

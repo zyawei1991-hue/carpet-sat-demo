@@ -450,7 +450,8 @@ class AppRuntime(
 
     /** 手指按下。走到 0 才算触发，中途抬手一律当没按过 */
     fun pressDownSos() {
-        if (armJob != null) return
+        if (armJob != null || _arm.value.active) return
+        _arm.value = Arm(ARM_MS)
         armJob = scope.launch {
             var left = ARM_MS
             while (left > 0) {

@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -337,7 +338,7 @@ fun SosDial(app: AppRuntime, modifier: Modifier = Modifier) {
     }
     // 外面这一圈只在按住时存在：平时导航栏里就是一颗红钮，不预先占位、不常驻发光
     // 未开通时整颗置灰（owner 11-25 拍板）：点了不走倒计时、不发消息，钮上亮一下「待开通」
-    Box(modifier = modifier.size(68.dp), contentAlignment = Alignment.Center) {
+    Box(modifier = modifier.size(68.dp).testTag("sos-dial"), contentAlignment = Alignment.Center) {
         if (arm.active) SosArmRing(arm.fraction)
         Box(
             modifier = Modifier
@@ -385,10 +386,10 @@ fun SosDial(app: AppRuntime, modifier: Modifier = Modifier) {
  * 抽成纯参数的图元，截图 harness 就能把 0.33 和 1.0 两档摆在一起量宽窄、量它会不会切进导航栏。
  */
 @Composable
-internal fun SosArmRing(fraction: Float, modifier: Modifier = Modifier) {
+internal fun SosArmRing(fraction: Float, modifier: Modifier = Modifier.size(68.dp)) {
     val reduce = LocalReduceMotion.current
     val swept by animateFloatAsState(fraction.coerceIn(0f, 1f), Motion.tweenSpec(reduce), label = "sosArm")
-    Canvas(modifier = modifier.size(68.dp)) {
+    Canvas(modifier = modifier) {
         val w = 4.dp.toPx()
         drawArc(
             color = Color.White,
