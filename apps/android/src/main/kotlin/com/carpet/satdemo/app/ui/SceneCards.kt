@@ -108,28 +108,32 @@ private fun ReadingBoard.tireLine(): String? {
 private fun ReadingBoard.text(key: ReadingKey, fmt: String): String? =
     of(key)?.let { fmt.format(it.value) }
 
-/** 寻车：最后已知位置是**真**的（来自手机 GNSS），只有"车位记忆"那部分是桩 */
+/** 寻车：车位是真数据（熄火确认/手动记的那一次手机 GNSS），B2-073 那枚桩随 #5 一起拆了 */
 @Composable
 fun VehicleFindCard(s: CardScope) {
     val fix = s.snap?.gnss?.takeIf { !(it.lat == 0.0 && it.lon == 0.0 && it.fixAgeS == null) }
+    val spot by s.app.parkingSpot.collectAsState()
     // 图标走 CardTitle 的内联那一只：标题行右边有个 48dp 的动作，标题被撑到垂直居中，
     // 左边栏里那枚小图标就会比标题高半行（截图里"寻车"正是这个毛病）。内联的这只和标题同一条基线带
-    InkCard(mock = s.mock(Capability.VehicleBus)) {
+    InkCard(mock = false) {
         CardTitle(
             "寻车",
             icon = MIcons.parking,
             trailing = "记一次车位",
-            trailingAction = { s.app.say("还没接车辆总线，这一次车位没存下来") },
+            trailingAction = { s.app.recordParkingSpotManually() },
         )
         // **没定位就不摆两行 `--`**：那两行说的和下面那句"还没有定位"是同一件事，
         // 说三遍不只啰嗦，还会让卡片看着像填不满的表（真机照片里"终端电量 --"是同一条 bug）
-        ValueRow("车位编号", "B2-073")
-        if (fix != null) {
-            ValueRow("记录时间", fix.fixAgeS?.let {
-                if (it >= 60) "%.0f 分钟前".format(it / 60) else "%.0f 秒前".format(it)
-            })
+        if (spot != null) {
+            ValueRow("车位", spot!!.describe())
+            val ageS = ((System.currentTimeMillis() - spot!!.atMs) / 1000).coerceAtLeast(0)
+            ValueRow("记于", if (ageS >= 3600) "%.1f 小时前".format(ageS / 3600.0)
+                else if (ageS >= 60) "%.0f 分钟前".format(ageS / 60.0) else "刚刚")
         } else {
-            Text("还没有定位，寻车只能靠上一次记下的车位", style = Type.Caption, color = Ink.TextLow)
+            Text("还没记过车位：远程熄火确认后会自己记，也可点「记一次车位」", style = Type.Caption, color = Ink.TextLow)
+        }
+        if (fix == null) {
+            Text("当前没有定位，寻车只能靠记下的车位", style = Type.Caption, color = Ink.TextLow)
         }
     }
 }

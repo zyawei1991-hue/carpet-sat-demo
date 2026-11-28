@@ -38,6 +38,8 @@ import com.carpet.satdemo.core.protocol.DialogSource
 import com.carpet.satdemo.core.protocol.MsgType
 import com.carpet.satdemo.core.protocol.ScreenMessage
 import com.carpet.satdemo.core.runtime.DemoRuntime
+import com.carpet.satdemo.core.vehicle.ParkingRecorder
+import com.carpet.satdemo.core.vehicle.ParkingSpot
 import com.carpet.satdemo.core.vehicle.XinyeApiFailure
 import com.carpet.satdemo.core.vehicle.XinyeCredentials
 import com.carpet.satdemo.core.vehicle.XinyeDigitalKeyClient
@@ -519,6 +521,36 @@ class AppRuntime(
     private var digitalKeyJob: Job? = null
     @Volatile private var pendingEngineStop: PendingEngineStop? = null
 
+    /** 熄火记下的车位（#5/#6）。桩位不再硬编 B2-073，真记才显示真点 */
+    private val _parkingSpot = MutableStateFlow(ParkingSpot.decode(prefs.getString(KEY_PARKING_SPOT, null)))
+    val parkingSpot: StateFlow<ParkingSpot?> = _parkingSpot
+
+    /**
+     * 用手机 GNSS 记一次车位（熄火确认和手动「记一次车位」共用这一条）。
+     * 坐标口径见 [ParkingRecorder]：太旧/零值都不算。记上了返回 true；
+     * 没有效定位返回 false，调用方须照实说「没记上」，不许把「发了熄火」当成「车位存好了」
+     * （红线：不假造、失败可分辨）。
+     */
+    fun recordParkingSpot(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val gnss = runCatching { runtime.engine.snapshot().gnss }.getOrNull()
+        val spot = ParkingRecorder.spotOrNull(
+            lat = gnss?.lat,
+            lon = gnss?.lon,
+            ageS = gnss?.fixAgeS?.toInt(),
+            nowMs = nowMs,
+        ) ?: return false
+        _parkingSpot.value = spot
+        prefs.edit().putString(KEY_PARKING_SPOT, ParkingSpot.encode(spot)).commit()
+        return true
+    }
+
+    /** 手动「记一次车位」：口径同熄火那条，记没记上都回一句能分辨原因的话 */
+    fun recordParkingSpotManually() {
+        val ok = recordParkingSpot()
+        val spot = _parkingSpot.value
+        say(if (ok && spot != null) "车位记下了 ${spot.describe()}" else "这次没记上：手机定位无效（到开阔处等一下再点）")
+    }
+
     private fun readDigitalKeyCredentials(): XinyeCredentials? {
         if (!digitalKeyFile.isFile) return null
         return try {
@@ -704,16 +736,15 @@ class AppRuntime(
                         pendingEngineStop = null
                         clearEngineStopAttempt()
                     }
-                    engineStopReceiptLine(sent, receipt)
+                    engineStopReceiptLine(sent, receipt) + engineStopParkingNote(sent, receipt)
                 }
             }
             withContext(Dispatchers.Main) { say(line) }
         }
     }
 
-    private fun pollEngineStop(client: XinyeDigitalKeyClient, sent: XinyeSendResult.Accepted) {
-        if (sent.lookupId.isNullOrBlank() || sent.lookupIdSource != XinyeLookupIdSource.Uuid) {
-            say(engineStopReceiptLine(sent, null))
+    private fun pollEngineStop(client: XinyeDigitalKeyClient, sent: XinyeSendResult.Accepted) {        if (sent.lookupId.isNullOrBlank() || sent.lookupIdSource != XinyeLookupIdSource.Uuid) {
+            say(engineStopReceiptLine(sent, null) + engineStopParkingNote(sent, null))
             return
         }
         say("正在查询上次远程熄火回执，不会重复发送")
@@ -726,8 +757,24 @@ class AppRuntime(
                 pendingEngineStop = null
                 clearEngineStopAttempt()
             }
-            val line = engineStopReceiptLine(sent, receipt)
+            val line = engineStopReceiptLine(sent, receipt) + engineStopParkingNote(sent, receipt)
             withContext(Dispatchers.Main) { say(line) }
+        }
+    }
+
+    /**
+     * 熄火确认 → 记车位（#5「熄火即记」的落点）。成功只认两处：发送时的即时回复，
+     * 或轮询到的回执；未确认/失败都不动车位。**记不上要单说**——手机没定位是常事，
+     * 这时宁可回「车位没记上」也不许留一个假点（不假造红线）。
+     */
+    private fun engineStopParkingNote(sent: XinyeSendResult.Accepted, receipt: XinyeReceipt?): String {
+        val confirmed = (sent.replied && engineStopOutcome(sent.reply) == "成功") ||
+            (receipt is XinyeReceipt.Responded && engineStopOutcome(receipt.response) == "成功")
+        if (!confirmed) return ""
+        return if (recordParkingSpot()) {
+            _parkingSpot.value?.let { "；车位已记 ${it.describe()}" } ?: ""
+        } else {
+            "；熄火已确认，但手机定位无效，这次车位没记上"
         }
     }
 
@@ -1744,6 +1791,7 @@ class AppRuntime(
         private const val AI_SEED = "1.20"
         private const val KEY_AI_TIER = "ai_tier"
         private const val KEY_ENGINE_STOP_ATTEMPT_AT = "engine_stop_attempt_at"
+        private const val KEY_PARKING_SPOT = "parking_spot_v1"
         private const val KEY_ENGINE_STOP_HISTORY_ID = "engine_stop_history_id"
         private const val KEY_ENGINE_STOP_LOOKUP_ID = "engine_stop_lookup_id"
         private const val KEY_ENGINE_STOP_LOOKUP_SOURCE = "engine_stop_lookup_source"
