@@ -14,61 +14,80 @@ import androidx.compose.ui.unit.dp
 import com.carpet.satdemo.core.protocol.UiEmotion
 
 /**
- * 手机上的那只形象 —— **占位版：直接用屏上那只**。
+ * 手机上的那只小墨 —— v4 定稿，和圆屏同源。
  *
- * 内部演示，老板拍板"先别管版权"，所以这里把上游 Muse 固件圆屏上的默认角色
- * （muse_pixel.c 渲染出的 9 档规范姿态）逐像素烘焙进来，保证和圆屏上那个
- * 一模一样。版权没拿到（docs/AVATAR.md §5 红线），**对外发布前必须整体回退**：
- * MuseAvatarData.kt + 本文件 + PixelAvatarRenderTest.kt，换回自研角色。
+ * 这里曾经是上游 Muse 默认角色的逐像素拷贝（版权占位，docs/AVATAR.md §5）。
+ * owner 拍板后整体换成原创小墨：身体像素由 apps/android/tools/gen_xiaomo_avatar.py
+ * 从屏侧同一批源图机械转换（5 态原样 + 2 态同脚本派生），一格都没手画。
  *
- * 契约不变：`avatarPixels()` 还是 64×64 ARGB 的纯函数，测试不碰 Android 类；
- * `dim = !live` 还是"未接入不许亮语义色"；`PixelAvatar(...)` 的入参和
- * ScreenMirror 的两个调用点都没动。
+ * 情绪→姿态照屏侧 README §5.4 的建议表接线（那张表还没上板验完；有出入以屏侧为准再同步）：
+ * neutral→IDLE · happy/excited→HAPPY · worried/thinking→THINKING（ERROR 是报警脸，不给 worried）
+ * · sad→IDLE+低 level（只压暗铃铛，不另造脸）· sleepy→闭眼（屏侧是 asleep 标志，App 没有那条通道，
+ *   用同脚本派生的 SLEEPY 脸表达同一意图）· null→IDLE（#34 的教训：不许保持上一帧）。
+ *
+ * 铃铛是这块屏的链路灯：屏侧运行时画、烤图里没有，这里也留到渲染时按 draw_bell 同几何静态补上。
+ * dim（未接入）时 accent 一支不许出现 —— 和镜像卡那条红线是同一件事（V1.10.9）。
  */
-private const val G = MuseAvatarData.G
+internal class XiaomoPose(val name: String, val grid: IntArray, val lowLevel: Boolean = false)
 
-/** 契约那 7 档 → 屏上角色的状态。映射对着 docs/AVATAR.md §3 那张表 */
-internal fun poseFor(emotion: UiEmotion?): IntArray = when (emotion) {
-    UiEmotion.neutral -> MuseAvatarData.IDLE
-    UiEmotion.happy -> MuseAvatarData.HAPPY
-    UiEmotion.excited -> MuseAvatarData.LISTENING // 圆屏没有"更开心"一档，竖耳蓝光是最接近的"兴奋警觉"
-    UiEmotion.sad -> MuseAvatarData.OFF_DIMMED // OFF 网格辉光灰化：闭眼垂着，连微光都熄了才是"蔫"
-    UiEmotion.worried -> MuseAvatarData.ERROR // 警觉脸：皱眉+红光
-    UiEmotion.sleepy -> MuseAvatarData.OFF
-    UiEmotion.thinking -> MuseAvatarData.THINKING
-    null -> MuseAvatarData.IDLE
+internal fun poseFor(emotion: UiEmotion?): XiaomoPose = when (emotion) {
+    null, UiEmotion.neutral -> XiaomoPose("IDLE", XiaomoAvatarData.IDLE)
+    UiEmotion.happy, UiEmotion.excited -> XiaomoPose("HAPPY", XiaomoAvatarData.HAPPY)
+    UiEmotion.sad -> XiaomoPose("IDLE", XiaomoAvatarData.IDLE, lowLevel = true)
+    UiEmotion.worried, UiEmotion.thinking -> XiaomoPose("THINKING", XiaomoAvatarData.THINKING)
+    UiEmotion.sleepy -> XiaomoPose("SLEEPY", XiaomoAvatarData.SLEEPY)
 }
 
-/** 状态档里"会发光"的语义色。dim 判定直接从像素颜色反查，不维护第二张表 */
-internal val SCHEME: Set<Int> = MuseAvatarData.SCHEME_COLORS
+/** 语义色 = accent 族（只经铃铛进像素）；结构色 = 身体 20 色板。dim 判定据此，不维护第二张表 */
+internal val SCHEME: Set<Int> = XiaomoAvatarData.SCHEME_COLORS
+internal val STRUCT: Set<Int> = XiaomoAvatarData.PALETTE.filter { it != 0 }.toSet()
 
-/** 剪影/五官/底噪这些与状态无关的结构色：dim 时保留它们，让形象仍可辨认 */
-internal val STRUCT: Set<Int> = MuseAvatarData.PALETTE
-    .filter { it != 0 }
-    .filter { !SCHEME.contains(it) }
-    .toSet()
+private fun lowLevelOf(c: Int): Int =
+    0xFF000000.toInt() or
+        (((c shr 16 and 0xFF) / 2) shl 16) or
+        (((c shr 8 and 0xFF) / 2) shl 8) or
+        ((c and 0xFF) / 2)
 
-/** dim 时语义色的替换灰（保明暗层次，角色还能读出来） */
-private fun grey(c: Int): Int {
-    val idx = MuseAvatarData.PALETTE.indexOf(c)
-    return if (idx >= 0) MuseAvatarData.PALETTE_FULL[MuseAvatarData.greyIndex(c)] else c
-}
-
-/** 逐帧等价物：查表出 64×64 ARGB。纯函数，不碰 Android 类 */
-internal fun avatarPixels(state: IntArray, dim: Boolean = false): IntArray {
-    val out = IntArray(G * G)
-    for (i in 0 until G * G) {
-        val c = MuseAvatarData.PALETTE_FULL[state[i]]
-        if (c == 0) continue
-        out[i] = if (dim && SCHEME.contains(c)) grey(c) else c
+/** 逐帧等价物：身体查表 + 铃铛按屏侧 draw_bell 几何盖章。纯函数，不碰 Android 类 */
+internal fun avatarPixels(pose: XiaomoPose, dim: Boolean = false): IntArray {
+    val px = IntArray(XiaomoAvatarData.G * XiaomoAvatarData.G)
+    pose.grid.forEachIndexed { i, idx ->
+        val c = XiaomoAvatarData.PALETTE_FULL[idx]
+        if (c != 0) px[i] = c
     }
-    return out
+    val accent = XiaomoAvatarData.ACCENT.getValue(pose.name).let {
+        when {
+            dim -> XiaomoAvatarData.PALETTE_FULL[XiaomoAvatarData.greyIndex(it)]
+            pose.lowLevel -> lowLevelOf(it)
+            else -> it
+        }
+    }
+    stampBell(px, accent)
+    return px
+}
+
+/** 屏侧 draw_bell：cx=32，挂绳从下颌 y38 起，铃 5×4 图章底沿吃 accent，一粒白高光 */
+private fun stampBell(px: IntArray, accent: Int) {
+    val cx = XiaomoAvatarData.BELL_CX
+    val by = XiaomoAvatarData.BELL_BY
+    for (y in XiaomoAvatarData.BELL_TOP until by - 1) px[y * 64 + cx] = XiaomoAvatarData.CORD
+    XiaomoAvatarData.BELL_PATTERN.forEachIndexed { row, line ->
+        line.forEachIndexed { col, ch ->
+            val c = when (ch) {
+                '#' -> XiaomoAvatarData.GOLD
+                'o' -> accent
+                else -> return@forEachIndexed
+            }
+            px[(by - 2 + row) * 64 + cx - 2 + col] = c
+        }
+    }
+    px[(by - 1) * 64 + cx - 1] = XiaomoAvatarData.SHINE
 }
 
 @Composable
 fun PixelAvatar(emotion: UiEmotion?, modifier: Modifier = Modifier, diameter: Dp = 120.dp, live: Boolean = true) {
     val bmp = remember(emotion, live) {
-        Bitmap.createBitmap(avatarPixels(poseFor(emotion), dim = !live), G, G, Bitmap.Config.ARGB_8888).asImageBitmap()
+        Bitmap.createBitmap(avatarPixels(poseFor(emotion), dim = !live), XiaomoAvatarData.G, XiaomoAvatarData.G, Bitmap.Config.ARGB_8888).asImageBitmap()
     }
     Canvas(modifier = modifier.size(diameter)) {
         drawImage(

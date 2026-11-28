@@ -51,5 +51,12 @@
    新增 M_EAR 掩码 + draw_fringe/draw_tuft/draw_bell，配色反转，袜腿/蹄分级）。
    主机端跑同一渲染器出五状态图已核对（idle/listening/speaking/error/happy，飞书已发）。
    待办：编固件刷真屏称 AMOLED 边缘光（§2 命门）。
-2. **App：`apps/android/.../ui/PixelAvatar.kt` 的 `avatarPixels()` 尚未按 v4 重写**——
-   需求已按分工发远端仓库给 App 侧。两边改完各出 IDLE/SPEAKING/ERROR 三状态图对照。
+2. **App：`apps/android/.../ui/PixelAvatar.kt` 已按 v4 换装（2026-11-29）**——
+   非手画：`apps/android/tools/gen_xiaomo_avatar.py` 用与屏侧 `bake_xiaomo.py` 同一管线
+   （同 20 色板、同 remove_bell 矩形、同最近色索引）把同一批源图机械转成
+   `XiaomoAvatarData.kt`；IDLE/LISTENING/SPEAKING 原样，HAPPY/ERROR 同款派生，
+   SLEEPY/THINKING 用 make_happy/make_error 同法补派生。铃铛照屏侧 draw_bell 几何渲染时盖章，
+   铃舌吃状态 accent；情绪接线照 README §5.4 建议表（neutral→IDLE、happy/excited→HAPPY、
+   worried/thinking→THINKING、sad→IDLE+压暗、sleepy→SLEEPY、null→IDLE）。
+   旧的 Muse 版权占位数据（MuseAvatarData.kt）已随本次删除。
+   待办：屏侧 §5.4 上板验证如有出入，以屏侧为准同步 `poseFor()`。
