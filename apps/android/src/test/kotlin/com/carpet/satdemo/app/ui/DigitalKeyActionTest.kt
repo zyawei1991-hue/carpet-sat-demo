@@ -30,6 +30,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -358,6 +359,46 @@ class DigitalKeyActionTest {
         }
     }
 
+    // #5 熄火记位的接线：确认成功必须走记位；台架没 GNSS 时必须说「没记上」而不是留个假点
+    @Test
+    fun engineStopConfirmationDrivesParkingSpotAndStaysHonestWithoutFix() {
+        configFile.writeText(validConfig)
+        val app = AppRuntime(ApplicationProvider.getApplicationContext()) { credentials ->
+            XinyeDigitalKeyClient(credentials, transport = { request ->
+                when {
+                    request.url.encodedPath.endsWith("/auth") -> response(
+                        request,
+                        """{"code":0,"expiresIn":7200000,"accessToken":"token-1"}""",
+                    )
+                    request.url.encodedPath.endsWith("/xinye/instruction/send") -> response(
+                        request,
+                        """{"code":0,"details":[{"code":0,"historyId":"265","uuid":"u-9","status":0}]}""",
+                    )
+                    request.url.encodedPath.endsWith("/instruction/relay") -> response(
+                        request,
+                        """{"code":0,"details":[{"code":0,"uuid":"u-9","status":1,"response":"ENGINE STOP Success"}]}""",
+                    )
+                    else -> error("unexpected request ${request.url}")
+                }
+            })
+        }
+        try {
+            compose.setContent { CarpetTheme { Text("ready") } }
+            compose.runOnIdle { app.setAiGranted(PermissionTier.Irreversible) }
+            compose.runOnIdle { app.remoteEngineStop() }
+            awaitSnack(app, "结果=成功")
+            compose.runOnIdle {
+                assertTrue(
+                    "回执成功但台架无定位：必须明说没记上",
+                    app.snack.value.orEmpty().contains("车位没记上"),
+                )
+                assertNull(app.parkingSpot.value)
+            }
+        } finally {
+            app.release()
+        }
+    }
+
     @Test
     fun configImportSelfCheckIsReadOnlyAndNeverSendsAnInstruction() {
         configFile.writeText(validConfig + "\nimei=863082071686561\n")
@@ -375,7 +416,8 @@ class DigitalKeyActionTest {
                         request,
                         """{"code":0,"data":[{"imei":"863082071686561","accStatus":true,"chargePercentage":88}]}""",
                     )
-                    "/api/api/device/location" -> response(
+                    // 线上实测单前缀 code=0（双前缀 404），见评估文档 §6.3；客户端已随 ced1ef8 改对
+                    "/api/device/location" -> response(
                         request,
                         """{"code":0,"lng":120.15,"lat":30.25,"address":"测试车位"}""",
                     )
@@ -388,7 +430,7 @@ class DigitalKeyActionTest {
             compose.runOnIdle { app.importDigitalKeyText(validConfig + "\nimei=863082071686561\n") }
             app.probeDigitalKey()
             awaitSnack(app, "自检通过")
-            assertEquals(listOf("/api/auth", "/api/device/status", "/api/api/device/location"), paths)
+            assertEquals(listOf("/api/auth", "/api/device/status", "/api/device/location"), paths)
         } finally {
             app.release()
         }

@@ -186,7 +186,10 @@ class XinyeDigitalKeyClient(
             )
         }
         try {
-            val root = getDevice("api/device/location", imei)
+            // 文档定位页写 ${service_url}/api/device/location，但 service_url 本身已含 /api——
+            // 照抄即双前缀。11-28 真凭据实测：双前缀 404（path=/gps-service/rest/api/api/device/location），
+            // 单前缀 code=0 返回真坐标。以线上为准。
+            val root = getDevice("device/location", imei)
             val code = root.int("code")
                 ?: throw ApiException(XinyeApiFailure(XinyeFailureKind.Protocol, "位置回包缺少 code"))
             if (code != 0) throw partnerError(XinyeFailureKind.Rejected, root)

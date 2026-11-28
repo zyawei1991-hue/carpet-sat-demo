@@ -90,7 +90,7 @@ class XinyeDigitalKeyClientTest {
     }
 
     @Test
-    fun `实时位置按文档路径读取且不猜缺失坐标`() {
+    fun `实时位置按线上验证路径读取且不猜缺失坐标`() {
         val partner = FakePartner(credentials)
         partner.enqueue("""{"code":0,"expiresIn":7200000,"accessToken":"token-1"}""")
         partner.enqueue("""{"code":0,"lng":"121.422861","lat":"31.382911","address":"测试地址"}""")
@@ -103,7 +103,8 @@ class XinyeDigitalKeyClientTest {
         assertEquals(31.382911, location.latWgs84)
         assertEquals("测试地址", location.address)
         val request = partner.requests.last()
-        assertEquals("/api/api/device/location", request.url.encodedPath)
+        // 文档双 /api 前缀真机 404，单前缀 code=0（11-28 真凭据线上核实）
+        assertEquals("/api/device/location", request.url.encodedPath)
         assertEquals("863082071686561", request.url.queryParameter("imei"))
     }
 
