@@ -33,7 +33,43 @@ jobs:
         run: test -d "$ANDROID_HOME/platforms/android-34"
 
       - name: Run unit tests
+        id: tests
         run: ./gradlew :core:test :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Summarize test failures
+        if: failure() && steps.tests.outcome == 'failure'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import glob
+          import xml.etree.ElementTree as ET
+
+          roots = [
+              Path("core/build/test-results"),
+              Path("apps/android/build/test-results"),
+          ]
+          files = sorted({p for root in roots for p in glob.glob(str(root / "**/TEST-*.xml"), recursive=True)})
+          if not files:
+              print("::error::No JUnit XML found; inspect the Run unit tests step log")
+              raise SystemExit(0)
+
+          def escape(value, prop=False):
+              text = str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              return text.replace(":", "%3A").replace(",", "%2C") if prop else text
+
+          total = 0
+          for name in files:
+              suite = ET.parse(name).getroot()
+              for case in suite.iter("testcase"):
+                  for failure in list(case.findall("failure")) + list(case.findall("error")):
+                      if total >= 10:
+                          continue
+                      message = " ".join((failure.get("message") or failure.text or "").split())[:500]
+                      title = f"{case.get('classname')}.{case.get('name')}"
+                      print(f"::error file={escape(name, True)},title={escape(title, True)}::{escape(message)}")
+                      total += 1
+          print(f"JUnit failure annotations: {total}")
+          PY
 
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
