@@ -375,7 +375,8 @@ class DigitalKeyActionTest {
                         request,
                         """{"code":0,"data":[{"imei":"863082071686561","accStatus":true,"chargePercentage":88}]}""",
                     )
-                    "/api/api/device/location" -> response(
+                    // 线上实测单前缀 code=0（双前缀 404），见评估文档 §6.3；客户端已随 ced1ef8 改对
+                    "/api/device/location" -> response(
                         request,
                         """{"code":0,"lng":120.15,"lat":30.25,"address":"测试车位"}""",
                     )
@@ -388,7 +389,7 @@ class DigitalKeyActionTest {
             compose.runOnIdle { app.importDigitalKeyText(validConfig + "\nimei=863082071686561\n") }
             app.probeDigitalKey()
             awaitSnack(app, "自检通过")
-            assertEquals(listOf("/api/auth", "/api/device/status", "/api/api/device/location"), paths)
+            assertEquals(listOf("/api/auth", "/api/device/status", "/api/device/location"), paths)
         } finally {
             app.release()
         }
