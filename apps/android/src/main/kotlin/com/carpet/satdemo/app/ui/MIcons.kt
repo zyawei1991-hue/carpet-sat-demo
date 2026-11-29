@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.HourglassBottom
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.Navigation
 import androidx.compose.material.icons.outlined.Nature
 import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.outlined.Person
@@ -124,6 +125,9 @@ object MIcons {
 
     /** 相册推图（classes.jar 里核对过：outlined/ImageKt 存在） */
     val photo = Icons.Outlined.Image
+
+    /** 导航副屏。Navigation 那枚箭头就是屏上指引格子的形状，语义不用另解释 */
+    val nav = Icons.Outlined.Navigation
 
     /** 展开/收起。箭头朝向就是"内容往哪走"：向下=还有东西要出来，向上=收回去 */
     val expand = Icons.Outlined.ExpandMore

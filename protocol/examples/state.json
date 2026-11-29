@@ -22,6 +22,20 @@
     "sos": { "level": "sent", "since_ts": 1795199940000, "attempts": 1, "sat_ack": true },
     "sentinel": { "armed": true, "last_motion_ts": 1795199900000, "drift_m": 86.3 },
     "phone_battery": 63,
-    "demo_mode": true
+    "demo_mode": true,
+    "nav": {
+      "maneuver": "turn_left",
+      "seg_m": 180,
+      "route_m": 4200,
+      "eta_min": 12,
+      "flags": 8,
+      "next_man": "straight",
+      "next_m": 900,
+      "speed_kmh": 34,
+      "heading": 275,
+      "road": "紫金港路隧道",
+      "exit_no": null,
+      "shape_id": "r-1a7f"
+    }
   }
 }

@@ -14,6 +14,7 @@
 | `protocol/screen-link.schema.json` | 展示端 ↔ App 消息格式（JSON Schema 2020-12） |
 | `protocol/screen-link.md` | 上面那个的传输规范：拓扑、建链、保活、可靠性、安全边界 |
 | `protocol/sos-payload.md` | SOS 卫星报文编码，含 §1.3「≤1900B」与 §10「≤90B」矛盾的处理 |
+| `protocol/nav-frame.md` | 导航副屏的帧规格：`state.nav` 字段表 + `command{nav_shape}` 分片与 CRC 字节序。**只在 Wi-Fi 上，永不占卫星报文预算** |
 | `protocol/sos_frame.py` | SOS 帧的参考实现 + 自检，两端照它对齐 |
 | `protocol/link-policy.md` | 4G/卫星切换状态机。文档里只有「> 阈值」，阈值在这里定死 |
 | `docs/DECISIONS.md` | 决策记录。为什么这么选、什么条件下要推翻 |

@@ -17,6 +17,7 @@ import com.carpet.satdemo.core.modem.SatelliteModem
 import com.carpet.satdemo.core.modem.SosCoordinator
 import com.carpet.satdemo.core.modem.SosProgress
 import com.carpet.satdemo.core.modem.TpiTracker
+import com.carpet.satdemo.core.nav.NavGuide
 import com.carpet.satdemo.core.protocol.EventKind
 import com.carpet.satdemo.core.protocol.EventPayload
 import com.carpet.satdemo.core.protocol.FenceState
@@ -69,6 +70,15 @@ class DemoEngine(
      * 比模组那个"还有 N 秒"信息量大，所以它一可用就以它为准。
      */
     private val ephemeris: EphemerisTracker? = null,
+    /**
+     * 导航指引（§3.1 导航副屏）。和 [tpi] / [ephemeris] 一样是可空注入：没起导航时它是 null，
+     * `state.nav` 整个键从帧里消失，屏就退回自己那一页 —— 撤帧不需要超时，也不需要协议里的哨兵值。
+     *
+     * **这里刻意不把导航 SDK 塞进引擎**：[com.carpet.satdemo.core.nav.NavGuide] 只吃已归一化的读数，
+     * 高德 / Mapbox / 自建 TBT 的回调都从外面喂进来。引擎一依赖 SDK，
+     * core 那条"纯 JVM 就能把业务链跑完"（见类注释）当场作废，导航也就没法在单测里验
+     */
+    private val nav: NavGuide? = null,
 ) {
     private val machine = LinkStateMachine(policy)
     private val encoder = SosFrameEncoder(ownerId)
@@ -738,6 +748,8 @@ class DemoEngine(
             phoneBattery = phoneBatteryPct,
             demoMode = demoMode,
             ui = ui,
+            // 导航没在跑就是 null，这个键整帧不上线（NavGuide.stop() 负责在下车时清空）
+            nav = nav?.current,
         )
     }
 

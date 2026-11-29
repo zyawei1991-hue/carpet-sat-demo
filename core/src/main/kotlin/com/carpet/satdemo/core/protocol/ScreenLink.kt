@@ -23,6 +23,12 @@ object ScreenCodec {
      * 收这帧的闸在 [ScreenLinkServer] 的入站路径，不在 broadcast 的逐连接过滤里）。
      * 服务端按连接逐个过滤。
      *
+     * **v4 之后又往 v4 上挂了两条下行**（2026-11-25 的导航副屏：`command{cmd:"nav_shape"}`
+     * 和 `state.nav`），同样不升 v5 —— 理由和当初的 wake / photo_chunk 一模一样，见 protocol/nav-frame.md §1。
+     * `state.nav` 不需要 [forVersion] 降级：它骑在 v1 就有的 `state` 帧里，而固件是手写 cJSON
+     * 只读它认识的键，多出来的 `nav` 它根本不碰；这跟 `maint` 不同 —— 那一档查不到会画出一根横杠，
+     * 得降回 status
+     *
      * 音频走 `command` 而不是新的 `t`，是因为固件对**解不开的 t 直接关连接**（那边
      * `handle_frame` 的最后一条分支），而不认识的 cmd 只是忽略。一条新帧类型会让任何
      * 没升到 v3 的屏当场掉线，而"掉线"在现场永远被当成 Wi-Fi 抖。
@@ -160,6 +166,24 @@ enum class CommandType {
      */
     photo_chunk,
     mic_chunk,
+
+    /**
+     * v4 上的**第四条下行**（2026-11-25 加，同样不升档到 v5）：导航路线的几何分帧推给屏，
+     * 让屏画出一条「会动的路线」而不是光秃秃一个箭头。
+     * args = `{shape_id, seq, total_seq, crc, pts}`，`seq=0` 那一帧额外带锚点 `anchor`（十进制度）。
+     * 字段、CRC 的规范字节序、缺号与超范围的丢弃规则见 `protocol/nav-frame.md` §4，
+     * 生成侧是 [com.carpet.satdemo.core.nav.NavShapes]。
+     *
+     * 和 [audio_chunk] / [photo_chunk] 同一条纪律：**不新开 `t`**，老固件收到不认识的
+     * cmd 是丢这一帧而不是断连。几何缺失只退化成「有指引、没底图」——那一档靠 `state.nav`
+     * 里的字段就画得出来，所以**这一条绝不能做成导航页整体的前置条件**。
+     *
+     * 手机侧不重发、不排队：`shape_id` 一变就是新的一轮（偏航重算），旧那轮当场作废。
+     * 和 [photo_chunk] 一样**不做能力协商、不占契约版本**：导航页在屏的页面树里归哪一层
+     * 是屏侧的事（见 `docs/APP-CHANGES-2026-11-25-nav-screen.md` 给屏侧的第一问），
+     * 在那一层报不报上来决定了 `ScreenPage` 要不要加 `nav`，这条先不加。
+     */
+    nav_shape,
 }
 
 /**
@@ -374,6 +398,91 @@ data class GnssState(
     @SerialName("fix_age_s") val fixAgeS: Double? = null,
 )
 
+/**
+ * 转向动作码。**声明顺序就是紧凑档的码值**（`protocol/nav-frame.md` §3），
+ * 所以只能往末尾加，中间插入会把后面每一条的编号挪走 —— 那是一份两侧都看不见的破坏性修订。
+ *
+ * 名字对齐 `androidx.car.app` 的 `Maneuver` 常量，编号段对齐公开的 HiCar `naviTurnMode`：
+ * 这两份表是现成的码表，自己另发明一套只会让每一家投屏方案都要再翻一次。
+ */
+@Serializable
+enum class NavManeuver {
+    none,
+    turn_left, turn_right,
+    slight_left, slight_right,
+    sharp_left, sharp_right,
+    uturn,
+    straight,
+    roundabout_enter, roundabout_exit,
+    on_ramp, off_ramp,
+    fork_left, fork_center, fork_right,
+    merge_left, merge_right,
+    toll_gate,
+    destination,
+}
+
+/**
+ * `state.nav.flags` 的位定义。**用位图而不是五个布尔**，是照着 2026-11-02 那次真机坑来的：
+ * `SatState.module_ok` 带默认值时被 `encodeDefaults = false` 整个省掉，屏那边读不到键就不动缓存。
+ * 一个整数键只有「在」和「不在」两种状态，不会有一半的位悄悄丢了。
+ * 紧凑档里这五位刚好占满一个字节的低半段（`protocol/nav-frame.md` §2）。
+ */
+object NavFlags {
+    /** 偏航中：车已经离开路线，重算还没回来。屏要把它当"暂时不知道下一个路口"，不许继续喊旧动作 */
+    const val YAWING = 1
+
+    /** 已到达。这一刻屏上停的是终态，不是"再走 0 米" */
+    const val ARRIVED = 2
+
+    /** 定位置信度低（隧道、地库、hdop 差）。距离读数要打成"--"，不许拿上一个值续着显示 */
+    const val LOW_CONF = 4
+
+    /** 隧道中：此时没有 GPS 也没有蜂窝，屏按最后一段航向惯性走，别报"信号差" */
+    const val IN_TUNNEL = 8
+
+    /** 只留一条边：这一位为真时上面四位全是废话，屏该退出导航页 */
+    const val STOPPED = 16
+}
+
+/**
+ * 导航指引块，挂在 `state` 帧里（**不新开 `t`、不单独开一条下行**）。
+ *
+ * 为什么塞 `state` 而不是像 `audio_chunk` 那样走 `command`：`state` 本来就是 1 Hz 的一拍，
+ * 指引要的节拍和它一模一样；再开一条 `command` 就得自己在手机端另起一个定时器，
+ * 还得为"导航停了谁来撤帧"再发明一个超时。挂 `state` 上，导航一结束 `nav` 变 null，
+ * 整个键从帧里消失，屏自动退回原来那一页 —— 加性修订该有的失效方式就是这个样子。
+ *
+ * **前五个字段刻意不给默认值**：`seg_m = 0` 是"马上转弯"，是最要命的一个读数，
+ * 一带默认值就会被 `encodeDefaults = false` 省掉，屏拿旧值续着画，正好在路口上画错。
+ * 剩下的可选字段全是"缺了就不画那一格"，没有一个会误导人。
+ */
+@Serializable
+data class NavState(
+    /** 当前该做的动作 */
+    val maneuver: NavManeuver,
+    /** 到该动作那个点的距离，米。0 是真的 0，不是"不知道" */
+    @SerialName("seg_m") val segM: Int,
+    /** 沿剩余路线到终点的距离，米 */
+    @SerialName("route_m") val routeM: Int,
+    /** 预计剩余分钟，向上取整。30 秒也算 1 分钟 —— 报 0 会被读成"马上到" */
+    @SerialName("eta_min") val etaMin: Int,
+    /** [NavFlags] 的按位或。恒发送，0 也要留在帧上 */
+    val flags: Int,
+    /** 下一段的动作（"再过 800 米右转入匝道"里那个"右转"） */
+    @SerialName("next_man") val nextMan: NavManeuver? = null,
+    @SerialName("next_m") val nextM: Int? = null,
+    /** 当前车速 km/h。没有行驶数据源时不给，屏不许自己按位置差算 */
+    @SerialName("speed_kmh") val speedKmh: Int? = null,
+    /** 车头朝向，正北 0° 顺时针。屏拿它把折线反向转过来（车头恒朝上） */
+    val heading: Int? = null,
+    /** 机动点所在的路名。变长文本，是唯一撑不进紧凑档的一条，缺失时屏只画图标和数字 */
+    val road: String? = null,
+    /** 环岛出口编号，仅 `roundabout_exit` 有意义 */
+    @SerialName("exit_no") val exitNo: Int? = null,
+    /** 当前生效的几何批次号。屏靠它判手里的折线是不是这一轮的，对不上就当没有 */
+    @SerialName("shape_id") val shapeId: String? = null,
+)
+
 @Serializable
 data class FenceState(
     val active: Boolean,
@@ -440,6 +549,13 @@ data class StatePayload(
      * 所以**它缺失绝不能黑屏或报错**。加性字段，不占契约版本。
      */
     val ui: UiState? = null,
+
+    /**
+     * 导航指引（`protocol/nav-frame.md` §2）。null = 这一轮没在导航，整个键不上线，
+     * 屏继续画它原来那一页 —— 所以它缺失和老 App 发不出它是同一个形状，
+     * 没升到带导航页的固件不会因此少画任何原有的东西。
+     */
+    val nav: NavState? = null,
 )
 
 @Serializable

@@ -17,6 +17,8 @@ enum class CardGroup(val label: String, val note: String?) {
     /** 越界、静止、求救 —— 三件事都是"出事了怎么办"，所以是一组 */
     Guard("守护", null),
     Vehicle("车况", null),
+    /** 导航副屏单独一段：它既不是车况也不是卫星兜底，混进哪段都会让那段讲两件事 */
+    Nav("出行", "演示路线 · 圆屏导航副屏"),
     Satellite("卫星兜底", "手机没信号的时候才轮到它"),
     /**
      * 亲子与健康分开。原来这两堆共用一个 `Family("家人")`，于是家人页分段等于没分：
@@ -55,6 +57,7 @@ object Cards {
             CardDescriptor("vehicle.find", "寻车", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleFindCard(it) },
             CardDescriptor("vehicle.service", "该做的事", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleServiceCard(it) },
             CardDescriptor("vehicle.energy", "能耗", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleEnergyCard(it) },
+            CardDescriptor("nav.demo", "导航副屏", CardGroup.Nav, emptySet()) { NavDemoCard(it) },
 
             // 亲子
             CardDescriptor("kids.control", "亲子管控", CardGroup.Kids, setOf(Capability.ChildDevice)) { KidsControlCard(it) },

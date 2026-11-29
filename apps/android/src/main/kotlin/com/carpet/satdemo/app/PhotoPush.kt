@@ -10,6 +10,45 @@ import com.carpet.satdemo.core.screen.ScreenLinkServer
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.Executors
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+/**
+ * 一次推图的结果。**每支因各一条**（owner 11-29："选取照片发送后没反应"）：
+ * 之前所有分支只进 runtime.log —— 那条只在工程模式页显示，普通用户在相册卡上看到的
+ * 永远是同一句话，"没连上"和"固件收不了图"这两种完全不同的下一步被压成了同一个"没反应"。
+ */
+enum class PhotoOutcome {
+    /** 帧已经广播出去。屏翻没翻到相册页由 screenPage 另说 */
+    pushed,
+
+    /** 一条连接都没有 */
+    notConnected,
+
+    /** 连上了但契约只谈到 v<3：这块屏的固件不带相册收图 */
+    firmwareTooOld,
+
+    /** 超 1 MB，一张都放不下 */
+    tooBig,
+
+    /** URI 读不出像素（云端相册/已删文件） */
+    unreadable,
+
+    /** 编码/广播当场抛了 */
+    failed,
+}
+
+/**
+ * 推图结果 + 现场需要的下一步。[version] 只在 firmwareTooOld 有意义；[detail] 给 failed。
+ */
+data class PhotoReport(
+    val outcome: PhotoOutcome,
+    val frames: Int = 0,
+    val bytes: Int = 0,
+    val version: Int = 0,
+    val detail: String? = null,
+    val tsMs: Long,
+)
 
 /**
  * 相册推图（11-11 清单 §8.3 / B §5）：把用户在手机上选的照片压成 472×472 JPEG，
@@ -30,6 +69,10 @@ class PhotoPush(
         Thread(r, "photo-push").apply { isDaemon = true }
     }
 
+    /** 最近一次推图的结果，相册卡直接读它 —— 失败原因必须在页面上分得出来，不许只剩"没反应" */
+    private val _last = MutableStateFlow<PhotoReport?>(null)
+    val last: StateFlow<PhotoReport?> = _last
+
     /** 屏上有没有人在（至少一条 v3 连接）。没有就白压一遍 JPEG */
     fun screenReady(): Boolean {
         val live = server() ?: return false
@@ -39,28 +82,41 @@ class PhotoPush(
     /**
      * 推一张相册照片。压缩和切块都在后台线程（大图解码要一两秒，不能卡主线程）。
      *
-     * @return 受理与否。false = 屏不在线，调用方给可见反馈；真推没推成功看日志。
+     * @return 受理与否。false = 当场就能判定推不成，原因已写进 [last]；真推的成败同样落在 [last]。
      */
     fun push(context: Context, uri: android.net.Uri): Boolean {
-        if (!screenReady()) {
-            log("圆屏还没连上，照片没推；连上后再试一次")
+        val live = server()
+        val ver = live?.negotiatedVersion ?: 0
+        if (live == null || ver < 3) {
+            // 谈到的版本摆出来：v0=没连上（去配对），v1/v2=连着但固件不带收图（去刷 11-27 之后固件）
+            _last.value = PhotoReport(if (ver == 0) PhotoOutcome.notConnected else PhotoOutcome.firmwareTooOld, version = ver, tsMs = System.currentTimeMillis())
+            log(if (ver == 0) "圆屏还没连上，照片没推；连上后再试一次" else "圆屏协议只有 v$ver，收图要 v3 以上固件，照片没推")
+            return false
+        }
+        if (!live.audioReady) {
+            _last.value = PhotoReport(PhotoOutcome.notConnected, version = ver, tsMs = System.currentTimeMillis())
+            log("连接还没握手完（v$ver 但通道未就绪），照片没推；稍后再试")
             return false
         }
         worker.execute {
             try {
                 val jpeg = compress(context, uri)
                 if (jpeg == null) {
+                    _last.value = PhotoReport(PhotoOutcome.unreadable, tsMs = System.currentTimeMillis())
                     log("这张照片读不出来（可能是云端相册的），换一张本地的")
                     return@execute
                 }
                 val frames = PhotoChunks.commands("p-${UUID.randomUUID()}", jpeg, System.currentTimeMillis())
                 if (frames.isEmpty()) {
+                    _last.value = PhotoReport(PhotoOutcome.tooBig, bytes = jpeg.size, tsMs = System.currentTimeMillis())
                     log("这张照片太大了，圆屏一次放不下；换一张小点的试试")
                     return@execute
                 }
                 server()?.broadcast(frames)
+                _last.value = PhotoReport(PhotoOutcome.pushed, frames = frames.size, bytes = jpeg.size, version = ver, tsMs = System.currentTimeMillis())
                 log("照片已经推过去了，它现在就能看到")
             } catch (e: Exception) {
+                _last.value = PhotoReport(PhotoOutcome.failed, detail = e.message ?: e.javaClass.simpleName, tsMs = System.currentTimeMillis())
                 log("推图失败：${e.message ?: e.javaClass.simpleName}")
             }
         }

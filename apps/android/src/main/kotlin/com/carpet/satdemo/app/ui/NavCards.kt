@@ -1,0 +1,152 @@
+package com.carpet.satdemo.app.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.sp
+import com.carpet.satdemo.core.protocol.NavFlags
+import com.carpet.satdemo.core.protocol.NavManeuver
+import com.carpet.satdemo.core.protocol.NavState
+
+/**
+ * 导航副屏卡（车辆页 · 出行段）。
+ *
+ * 卡上只画协议里真有的字段（`state.nav`，〔nav-frame.md §2〕），一处不添：
+ * 手机这屏是圆屏导航页的镜像，两边读同一份 [NavState] —— 不是"两只嘴念同一句"，
+ * 是同一句话画在两个地方。演示数据的诚实义务在文案里：标题挂「演示路线」，
+ * 说明行直接抄 [AppRuntime.DEMO_NAV_ROUTE_NOTE]，不写"实时路况"那种词。
+ */
+
+/** 动作 → 中文。表按 [NavManeuver] 声明序写全，enum 新加值时这里的 when 会编译不过 —— 那是故意的 */
+internal fun navManeuverLabel(m: NavManeuver): String = when (m) {
+    NavManeuver.none -> ""
+    NavManeuver.turn_left -> "左转"
+    NavManeuver.turn_right -> "右转"
+    NavManeuver.slight_left -> "向左前方"
+    NavManeuver.slight_right -> "向右前方"
+    NavManeuver.sharp_left -> "向左急转"
+    NavManeuver.sharp_right -> "向右急转"
+    NavManeuver.uturn -> "掉头"
+    NavManeuver.straight -> "直行"
+    NavManeuver.roundabout_enter -> "进环岛"
+    NavManeuver.roundabout_exit -> "出环岛"
+    NavManeuver.on_ramp -> "上匝道"
+    NavManeuver.off_ramp -> "下匝道"
+    NavManeuver.fork_left -> "岔口靠左"
+    NavManeuver.fork_center -> "岔口走中间"
+    NavManeuver.fork_right -> "岔口靠右"
+    NavManeuver.merge_left -> "向左并线"
+    NavManeuver.merge_right -> "向右并线"
+    NavManeuver.toll_gate -> "收费站"
+    NavManeuver.destination -> "到达终点"
+}
+
+/**
+ * 距离 → 说法。§5.4 的三档口径，圆屏和手机用同一个函数算：
+ * 置信度低时距离不可信，宁可打「--」，不许拿上一个值续着显示；
+ * 30 米内喊"即刻"（这一档再报米数人来不及做动作）；
+ * 300 米内按 10 米取整、以外按 100 米取整 —— 路口前的读数要稳，不是要准到个位。
+ */
+internal fun navSegLabel(segM: Int, lowConf: Boolean): String = when {
+    lowConf -> "--"
+    segM <= 30 -> "即刻"
+    segM <= 300 -> "${(segM / 10 * 10)} 米"
+    else -> "${(segM / 100 * 100)} 米"
+}
+
+/** flags → 状态行。只说屏上真由位图驱动的事。STOPPED 到这卡上时 nav 已被撤掉，轮不到这里说 */
+internal fun navFlagsLine(flags: Int): String? {
+    val parts = mutableListOf<String>()
+    if (flags and NavFlags.YAWING != 0) parts.add("偏航重算中")
+    if (flags and NavFlags.ARRIVED != 0) parts.add("已到终点")
+    if (flags and NavFlags.LOW_CONF != 0) parts.add("定位置信度低")
+    if (flags and NavFlags.IN_TUNNEL != 0) parts.add("隧道中")
+    return parts.joinToString(" · ").ifEmpty { null }
+}
+
+/** 卡片主行：没有指引时说什么。每句都得是"下一步"，不是"这里空着" */
+internal fun navIdleLine(running: Boolean): String =
+    if (running) "正在起步，第一帧指引马上到"
+    else "点「开始一段演示」：圆屏切到导航页，这张卡跟着同一份数据走"
+
+@Composable
+fun NavDemoCard(s: CardScope) {
+    val on by s.app.demoNavOn.collectAsState()
+    val nav by s.app.demoNavState.collectAsState()
+    val shape by s.app.demoNavShape.collectAsState()
+    val clients = s.app.runtime.status.value.clients
+    val ver = s.app.screenProtocol
+    val tone = when {
+        nav?.flags?.and(NavFlags.YAWING) != 0 -> Tone.Wait
+        nav?.flags?.and(NavFlags.ARRIVED) != 0 -> Tone.Ok
+        on -> Tone.Sat
+        else -> Tone.Neutral
+    }
+    InkCard(icon = MIcons.nav, tone = tone, mock = on) {
+        CardTitle(
+            "导航副屏",
+            icon = MIcons.nav,
+            trailing = if (on) "停止" else "开始一段演示",
+            trailingAction = { if (on) s.app.stopDemoNav() else s.app.startDemoNav() },
+        )
+        val st = nav
+        if (st == null) {
+            // arrived 那一拍 AppRuntime 当场 stopDemoNav，nav 随即清空，这里的 null 分支就是收尾态
+            Text(navIdleLine(on), style = Type.Caption, color = Ink.TextLow)
+        } else {
+            NavGuideLines(st)
+        }
+        // 文案和 AppRuntime.DEMO_NAV_ROUTE_NOTE 同一个口径，别再各写各的
+        Text("演示路线：按当前位置起的一条编的折线（约 3.8 公里），不是真路况。协议 v$ver。", style = Type.Caption, color = Ink.TextLow)
+        if (clients > 0 && ver < 4) {
+            // 收不到几何只影响底图，指引照走 —— 这句必须把"哪半没到"说清，不能含糊成"没反应"
+            Text("这块屏谈的是 v$ver：收不到路线底图，指引仍按拍走。要看线需要 11-25 之后的固件。", style = Type.Caption, color = Ink.TextLow)
+        }
+        if (clients == 0 && on) {
+            Text("圆屏现在没连：这轮只在手机上走，屏一连上就会收到。", style = Type.Caption, color = Ink.TextLow)
+        }
+        shape?.let { (pts, frames) ->
+            Text("路线底图：$pts 个点，切了 $frames 帧推给屏", style = Type.Mono, color = Ink.TextMid)
+        }
+    }
+}
+
+/** 指引三行：主动作 / 下一步 / 剩余。和圆屏导航页同一份 [NavState]、同一套取整 */
+@Composable
+private fun NavGuideLines(st: NavState) {
+    val lowConf = st.flags and NavFlags.LOW_CONF != 0
+    Column(verticalArrangement = Arrangement.spacedBy(Grid.Inner)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Grid.x12),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                navManeuverLabel(st.maneuver).ifEmpty { "沿路线行驶" },
+                style = Type.Title.copy(fontSize = 22.sp),
+            )
+            Text(navSegLabel(st.segM, lowConf), style = Type.Numeric, color = Ink.Sat)
+        }
+        st.road?.let { Text("进入 $it", style = Type.Body, color = Ink.TextMid) }
+        val next = st.nextMan?.takeIf { it != NavManeuver.none }
+        if (next != null) {
+            val nm = st.nextM
+            Text(
+                "之后 ${if (nm != null) "${(nm / 100 * 100).coerceAtLeast(100)} 米" else "一段路"}${navManeuverLabel(next)}",
+                style = Type.Caption,
+                color = Ink.TextLow,
+            )
+        }
+        ValueRow("剩余", "%,d 米 · 约 %d 分钟".format(st.routeM, st.etaMin))
+        navFlagsLine(st.flags)?.let {
+            Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8), verticalAlignment = Alignment.CenterVertically) {
+                Badge(it, if (st.flags and NavFlags.ARRIVED != 0) Tone.Ok else Tone.Wait)
+                st.exitNo?.let { e -> Badge("环岛 ${e} 号出口", Tone.Neutral) }
+            }
+        }
+    }
+}

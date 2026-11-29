@@ -52,6 +52,7 @@ class SchemaDriftTest {
             "sos" to SosState.serializer().descriptor,
             "sentinel" to SentinelState.serializer().descriptor,
             "ui" to UiState.serializer().descriptor,
+            "nav" to NavState.serializer().descriptor,
         )
 
         for (i in cases.indices) {
@@ -72,6 +73,9 @@ class SchemaDriftTest {
             listOf("state") to StatePayload.serializer().descriptor,
             // ui 一旦带上来就必须说清画哪张卡；整个 ui 缺失是另一回事（那边允许，屏画总览）
             listOf("state", "ui") to UiState.serializer().descriptor,
+            // nav 那五项必填的理由写在 schema 里：seg_m=0 是「即刻转弯」，
+            // 带默认值就会被 encodeDefaults=false 省掉，屏拿上一帧的 350 米续着画
+            listOf("state", "nav") to NavState.serializer().descriptor,
         )
         for ((path, desc) in blocks) {
             val node = at(root, path)!!
@@ -92,6 +96,57 @@ class SchemaDriftTest {
         val ui = at(schema(), listOf("state", "ui"))!!["properties"]!!.jsonObject
         assertEquals(UiCard.values().map { it.name }.toSet(), enumValues(ui, "card"), "card 的两边取值不一致")
         assertEquals(UiEmotion.values().map { it.name }.toSet(), enumValues(ui, "emotion"), "emotion 的两边取值不一致")
+    }
+
+    @Test
+    fun `转弯码表两边同名同序，且只许往末尾加`() {
+        // 屏侧照 schema 那串枚举手写 NAV_MAN_NAMES，码号取的是**声明顺序**。
+        // 中间插一个值不会编译错、不会契约错，只会让老固件把「靠右行驶」画成「进入匝道」——
+        // 而这条链路画错的代价是人在路口上转错方向。所以这里把码号钉成一份字面表：
+        // 想改顺序，必须同时改这份表和屏侧那张表，两边都改不了就改不动
+        val nav = at(schema(), listOf("state", "nav"))!!["properties"]!!.jsonObject
+        assertEquals(NavManeuver.entries.map { it.name }.toSet(), enumValues(nav, "maneuver"), "maneuver 的两边取值不一致")
+        assertEquals(enumValues(nav, "maneuver"), enumValues(nav, "next_man"), "next_man 和 maneuver 不是同一份码表")
+        val pinned = listOf(
+            "none", "turn_left", "turn_right", "slight_left", "slight_right", "sharp_left", "sharp_right",
+            "uturn", "straight", "roundabout_enter", "roundabout_exit", "on_ramp", "off_ramp",
+            "fork_left", "fork_center", "fork_right", "merge_left", "merge_right", "toll_gate", "destination",
+        )
+        assertEquals(pinned, NavManeuver.entries.map { it.name }, "NavManeuver 的声明顺序动了，紧凑档码号跟着全错")
+        // 紧凑档给码号留了 5 位，超了要先去 nav-frame.md §2.2 挪位宽，别在这儿悄悄加爆
+        assertTrue(NavManeuver.entries.size <= 32, "转弯码表超过 5 位能装的档数：${NavManeuver.entries.size}")
+    }
+
+    @Test
+    fun `即刻转弯那一帧的 seg_m 和零值 flags 必须真的在线上`() {
+        // 同 module_ok 那一类的坑，只不过这次栽在 0 上：seg_m=0 是这条链路里最要命的一个读数，
+        // 一旦给它默认值，encodeDefaults=false 就正好在「马上要转」那一帧把它省掉，
+        // 屏沿用上一次的 350 米继续画 —— 错的方向、错的距离，而且是每秒都在错
+        val wire = ScreenCodec.json.encodeToString(
+            NavState.serializer(),
+            NavState(
+                maneuver = NavManeuver.turn_left,
+                segM = 0,
+                routeM = 4200,
+                etaMin = 0,
+                flags = NavFlags.YAWING,
+            ),
+        )
+        assertTrue("\"seg_m\":0" in wire, "即刻转弯那帧没带 seg_m，屏会拿上一帧的距离续着画：$wire")
+        assertTrue("\"flags\":1" in wire, "偏航位没上线：$wire")
+        // 反向那条同样要钉：没在导航时整个键不许留一个空壳 —— 屏是拿"有没有 nav"当"要不要切导航页"的，
+        // 挂着一个空壳就是一张永远填不满的页
+        val idle = ScreenCodec.json.encodeToString(
+            StatePayload.serializer(),
+            StatePayload(
+                link = LinkState(primary = LinkPrimary.cell, cellOk = true, satOk = false),
+                sat = SatState(phase = SatPhase.idle, moduleOk = true, queuePending = 0),
+                gnss = GnssState(lat = 30.2741, lon = 120.1551, source = GnssSource.phone),
+                fence = FenceState(active = false, inside = true),
+                sos = SosState(level = SosLevel.normal),
+            ),
+        )
+        assertTrue("\"nav\"" !in idle, "没导航时 state 里还挂着 nav 空壳，屏会画一格空白指引：$idle")
     }
 
     @Test

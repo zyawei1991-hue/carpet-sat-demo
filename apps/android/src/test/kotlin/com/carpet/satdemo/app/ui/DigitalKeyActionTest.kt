@@ -101,15 +101,19 @@ class DigitalKeyActionTest {
                 assertTrue(app.snack.value.orEmpty().contains("数字钥匙未配置"))
             }
             compose.onNodeWithText("远程熄火").performClick()
+            // 第一次点必须先说一句"要导入配置"再弹选择器，否则和"点了没反应"分不开（owner 11-29）
+            compose.runOnIdle {
+                assertTrue(app.snack.value.orEmpty().contains("导入合作方给的数字钥匙配置"))
+            }
             val picker = shadowOf(compose.activity).nextStartedActivity
             assertEquals(Intent.ACTION_GET_CONTENT, picker.action)
             assertTrue(picker.categories?.contains(Intent.CATEGORY_OPENABLE) == true)
             assertEquals("*/*", picker.type)
             assertFalse(configFile.exists())
-            assertFalse(app.snack.value.orEmpty().contains("test-key"))
             compose.onNodeWithText("寻车").performClick()
             compose.runOnIdle {
-                assertEquals("「寻车」还没连上车，现在做不了", app.snack.value)
+                // 车辆页的「寻车」已接真逻辑：没记过车位就说出路，不再是"还没连上车"
+                assertTrue(app.snack.value.orEmpty().contains("还没记过车位"))
             }
             shoot("digital-key-action-384")
         } finally {

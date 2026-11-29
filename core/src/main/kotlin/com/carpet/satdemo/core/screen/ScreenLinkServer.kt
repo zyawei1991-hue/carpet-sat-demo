@@ -198,6 +198,9 @@ class ScreenLinkServer(
         // photo_chunk 同挂在 v3 的 command 上：老固件收到不认识的 cmd 只丢帧不断线，
         // 这里过滤是"本来就收不到的连接别白送"，不是防掉线
         msg.command?.cmd == CommandType.photo_chunk -> ver >= 3
+        // nav_shape 是 v4 上加的第四条下行。这里过滤同样是"省流量"而不是"防掉线"：
+        // 认不出的 cmd 只丢帧。但几何线一单有几十帧，发给收不到的连接是纯浪费那台的 Wi-Fi
+        msg.command?.cmd == CommandType.nav_shape -> ver >= 4
         else -> true
     }
 

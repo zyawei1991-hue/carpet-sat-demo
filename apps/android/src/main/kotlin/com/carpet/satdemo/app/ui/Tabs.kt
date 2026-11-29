@@ -344,6 +344,35 @@ private fun PetNameCard(vm: MeViewModel, current: String) {
  * 文案走它的视角：给车主的不是"推图成功 N 帧"，是"给它看你拍的照片"。
  * 名字从 [MeAssistantUi.petName] 带进来，起了名就称呼名字，没起名兜"它"。
  */
+/**
+ * 推图结果 → 卡上那一行。**每支因一句话，且必须给出下一步**（owner 11-29："选取照片发送后没反应"）。
+ * 之前所有失败只进 runtime.log（工程模式页才看得到），页面上永远是同一句话。
+ * [page] 传 ScreenPage.null 以外的值 = 屏当前所在页；pushed 且屏没翻到相册页，
+ * 超过 [PAGE_WAIT_MS] 才说"没跟上" —— 刚推完那一两秒屏自己会切页，别抢着报忧。
+ */
+internal fun albumPushLine(
+    report: com.carpet.satdemo.app.PhotoReport?,
+    page: ScreenPage?,
+    nowMs: Long,
+    called: String,
+): String? {
+    if (report == null) return null
+    return when (report.outcome) {
+        com.carpet.satdemo.app.PhotoOutcome.pushed -> when {
+            page == ScreenPage.photo -> "$called 正在看这张"
+            nowMs - report.tsMs < PAGE_WAIT_MS -> "照片已推给 $called"
+            else -> "照片推过去了，$called 没翻到相册页：固件要 11-27 之后的版本才收图，App 这边已通"
+        }
+        com.carpet.satdemo.app.PhotoOutcome.notConnected -> "圆屏没连上（或握手没完成），这次没推出去；连上后再选一次"
+        com.carpet.satdemo.app.PhotoOutcome.firmwareTooOld -> "这块屏谈的是 v${report.version}，收图要 v3 以上固件：照片没推，去刷 11-27 之后的固件"
+        com.carpet.satdemo.app.PhotoOutcome.tooBig -> "这张压完还是太大，圆屏一次放不下：换一张本地拍的照片再试"
+        com.carpet.satdemo.app.PhotoOutcome.unreadable -> "这张读不出来（可能是云端相册里还没下载的）：换一张本地的"
+        com.carpet.satdemo.app.PhotoOutcome.failed -> "推图失败：${report.detail ?: "未知原因"}。日志里有这一条，再试一次还不行就拍卡面来反馈"
+    }
+}
+
+private const val PAGE_WAIT_MS = 20_000L
+
 @Composable
 private fun AlbumPushCard(app: AppRuntime, acceptScreens: Boolean, petName: String) {
     // PickVisualMedia 不申请存储权限（Photo Picker 系统组件）；老系统退回 GetContent
@@ -351,17 +380,24 @@ private fun AlbumPushCard(app: AppRuntime, acceptScreens: Boolean, petName: Stri
         if (uri != null) app.setAlbumPick(uri)
     }
     val called = petName.ifEmpty { "它" }
+    val report by app.photoReport.collectAsState()
+    val status = app.runtime.status.value
+    val line = albumPushLine(report, status.screenPage, System.currentTimeMillis(), called)
     InkCard(icon = MIcons.photo) {
         CardTitle(
             "给它看你拍的照片",
-            trailing = if (app.runtime.status.value.screenPage == ScreenPage.photo) "$called 正在看相册" else null,
+            trailing = if (status.screenPage == ScreenPage.photo) "$called 正在看相册" else null,
         )
         Text(
             "选一张照片，$called 会立刻看到。照片现选现推，不占手机的体积；$called 翻到相册页时也会把最近这张再看一遍。",
             style = Type.Caption,
             color = Ink.TextLow,
         )
-        val screenOnline = app.runtime.status.value.clients > 0
+        // 推过之后卡上必须有回声：成功说成功、每支失败说清卡在哪一步（不假造的镜像面：不坏说好）
+        line?.let {
+            Text(it, style = Type.Caption, color = Ink.TextMid)
+        }
+        val screenOnline = status.clients > 0
         Button(
             onClick = {
                 pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))

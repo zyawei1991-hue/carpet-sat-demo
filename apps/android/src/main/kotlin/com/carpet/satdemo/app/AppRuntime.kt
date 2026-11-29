@@ -30,7 +30,10 @@ import com.carpet.satdemo.core.link.CellStatus
 import com.carpet.satdemo.core.modem.RawLine
 import com.carpet.satdemo.core.modem.SimulatedModem
 import com.carpet.satdemo.core.modem.TpiTracker
+import com.carpet.satdemo.core.nav.NavGuide
 import com.carpet.satdemo.core.protocol.CommandType
+import com.carpet.satdemo.core.protocol.GeodeticPosition
+import com.carpet.satdemo.core.protocol.NavState
 import com.carpet.satdemo.core.protocol.DialogDir
 import com.carpet.satdemo.core.protocol.DialogOrigin
 import com.carpet.satdemo.core.protocol.DialogPayload
@@ -40,6 +43,7 @@ import com.carpet.satdemo.core.protocol.ScreenMessage
 import com.carpet.satdemo.core.runtime.DemoRuntime
 import com.carpet.satdemo.core.vehicle.ParkingRecorder
 import com.carpet.satdemo.core.vehicle.ParkingSpot
+import com.carpet.satdemo.core.vehicle.ReadingKey
 import com.carpet.satdemo.core.vehicle.XinyeApiFailure
 import com.carpet.satdemo.core.vehicle.XinyeCredentials
 import com.carpet.satdemo.core.vehicle.XinyeDigitalKeyClient
@@ -64,6 +68,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import com.carpet.satdemo.core.link.SosCopy
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -169,6 +174,128 @@ class AppRuntime(
     /** 星历替身。开关切到厂商 SDK 后它就退场，但「模拟未过顶」那个开关还得能改口，所以留着引用 */
     private var simEph: SimulatedEphemerisSource? = null
     private var ephSource: EphemerisSource? = null
+
+    /**
+     * 导航副屏（§3.1）。这个 [NavGuide] 在装配引擎时就注进去，`DemoEngine.snapshot()` 每拍读它的 current。
+     *
+     * **它是演示数据源，不是真导航**：SDK 那一层要 key，key 不在仓库里，接不了默认包。
+     * 但指引/几何/撤帧这一整条链路和接了高德之后逐字段同形，屏侧可以现在就验收。
+     * 界面上必须挂「演示路线」，这是不假造的底线（同 [Availability.Mocked] 那档的规矩）。
+     */
+    private var navGuide: NavGuide? = null
+    private var demoNav: DemoNavFeed? = null
+
+    /** 演示导航那一轮用的几何批次号。换一轮就是新 id，屏手里旧折线当场作废（nav-frame.md §5） */
+    private var demoNavShapeId: String? = null
+    private var demoNavPushedShape: String? = null
+
+    /** 演示导航跑没跑着。UI 用它决定按钮是「开始一段演示导航」还是「停止」 */
+    private val _demoNavOn = MutableStateFlow(false)
+    val demoNavOn: StateFlow<Boolean> = _demoNavOn
+
+    /**
+     * 手机自己那一屏要画的指引。**不走 `runtime.status.snapshot.nav`**：那条要等服务 1 Hz 那圈在跑才有值，
+     * 而导航页打开的那一刻服务可能还没起 —— 点了「开始」而屏幕上什么都没有，就是 owner 说的"没反应"。
+     * 这一根由 [tickDemoNav] 当场填，起导航第一拍就有东西画。
+     */
+    private val _demoNavState = MutableStateFlow<NavState?>(null)
+    val demoNavState: StateFlow<NavState?> = _demoNavState
+
+    /** 这一轮演示路线的点数与帧数，导航页那行小字用它说"底图有没有发出去" */
+    private val _demoNavShape = MutableStateFlow<Pair<Int, Int>?>(null)
+    val demoNavShape: StateFlow<Pair<Int, Int>?> = _demoNavShape
+
+    /** 演示导航自己的走表协程。**只在导航那一轮活着**，停了就取消 —— 平时那圈 1 Hz 还是只有 DemoRuntime 一条 */
+    private var navJob: Job? = null
+
+    /**
+     * 起一轮演示导航。**导航不新起定时器**（§3.4）：节拍挂在 DemoRuntime 已有的 1 Hz 那一圈上，
+     * [tickDemoNav] 由 [startMonitors] 那条循环带着走。
+     */
+    fun startDemoNav(anchor: GeodeticPosition? = null) {
+        if (_demoNavOn.value) return
+        val guide = navGuide ?: NavGuide().also { navGuide = it }
+        val origin = anchor ?: currentOrFallbackPosition()
+        val shapeId = "demo-${System.currentTimeMillis().toString(36)}"
+        demoNav = DemoNavFeed(origin, shapeId)
+        demoNavShapeId = shapeId
+        demoNavPushedShape = null
+        guide.stop()
+        _demoNavOn.value = true
+        runtime.log("演示导航已启动：$DEMO_NAV_ROUTE_NOTE")
+        // 起了就得当场有一帧下去，等满一秒就是"点了没反应"
+        tickDemoNav()
+        runtime.pushState()
+        navJob = scope.launch {
+            while (_demoNavOn.value) {
+                delay(1_000)
+                if (!_demoNavOn.value) break
+                tickDemoNav()
+            }
+        }
+    }
+
+    /** 停车/退出导航页：撤掉这一轮，`state.nav` 整个键从帧里消失，屏自动退回原来那一页 */
+    fun stopDemoNav() {
+        if (!_demoNavOn.value) return
+        _demoNavOn.value = false
+        navJob?.cancel()
+        navJob = null
+        demoNav = null
+        _demoNavState.value = null
+        _demoNavShape.value = null
+        demoNavShapeId = null
+        navGuide?.stop()
+        runtime.log("演示导航已停止")
+        runtime.pushState()
+    }
+
+    /**
+     * 走一拍。**只有 urgent 才在这里自己推帧**，平时那一帧由 DemoRuntime 的 1 Hz publish 带下去：
+     * 两个定时器各推一路 state，屏看到的就是两个节拍互相踩（§3.4 明写"别做成第二个定时器"）。
+     *
+     * @return 这一拍有没有真的走（没起导航时 false，调用方不用管）
+     */
+    fun tickDemoNav(): Boolean {
+        val feed = demoNav ?: return false
+        val guide = navGuide ?: return false
+        val reading = feed.tick(1.0)
+        val tick = guide.onReading(reading)
+        _demoNavState.value = tick.state
+        // 几何只在一轮的第一拍发一次（形状分帧不属于 1 Hz 那一拍，走 command）
+        val shape = demoNavShapeId
+        if (shape != null && shape != demoNavPushedShape) {
+            demoNavPushedShape = shape
+            val frames = feed.shapeMessages(System.currentTimeMillis())
+            _demoNavShape.value = feed.shapePoints.size to frames.size
+            if (frames.isEmpty()) {
+                runtime.log("演示路线的几何一个点都没生成：屏上只有指引、没底图")
+            } else {
+                runtimeRef?.server?.broadcast(frames)
+                runtime.log("演示路线几何已切 ${frames.size} 帧推给屏（同一屏只会留这一条线）")
+            }
+        }
+        if (feed.arrived) {
+            runtime.log("演示导航到站")
+            stopDemoNav()
+        } else if (tick.urgent) {
+            // 抢拍：换动作、进最后 30 米、偏航、到站这几件事不能等下一拍
+            runtime.pushState()
+        }
+        return true
+    }
+
+    /** 手机有定位就用当前位置起演示；没有就退回杭州默认点，和星历桩同一个口径 */
+    private fun currentOrFallbackPosition(): GeodeticPosition {
+        val g = runCatching { runtime.engine.snapshot().gnss }.getOrNull()
+        val lat = g?.lat
+        val lon = g?.lon
+        return if (lat != null && lon != null && (lat != 0.0 || lon != 0.0)) {
+            GeodeticPosition.of(lat, lon)
+        } else {
+            GeodeticPosition.of(30.2741, 120.1551)
+        }
+    }
 
     /**
      * 引擎建在 [CarpetApp] 起来的那一刻，不建在页面里 —— §5.3 硬要求 #2 要的就是这件事。
@@ -552,6 +679,40 @@ class AppRuntime(
         say(if (ok && spot != null) "车位记下了 ${spot.describe()}" else "这次没记上：手机定位无效（到开阔处等一下再点）")
     }
 
+    /**
+     * 「寻车」动作的真身（#21：这颗钮曾经回的是"还没连上车"，那是 #5/#6 落地前的旧账）。
+     * 车机闪灯/鸣笛没有接口，能给的只有车位 —— 说得下地，就不算没反应。
+     */
+    fun findCar() {
+        val spot = _parkingSpot.value
+        say(if (spot != null) {
+            "车停在 ${spot.describe()}。车机闪灯鸣笛还没接，按这个点过去就能找到"
+        } else {
+            "还没记过车位：远程熄火确认后会自动记一次。车就在旁边的话，点「寻车」卡上的「记一次车位」先存一个"
+        })
+    }
+
+    /**
+     * 「报一下车况」：念的是「整车状态」那张卡的同一帧读数（[CardScope.board] 一个源头），
+     * 数据源是演示桩就必须当场说明是示意 —— 念一遍假数不标注，比不念更糟。
+     */
+    fun reportVehicleStatus() {
+        val u = usage()
+        val b = maint.board(u.waiting, u.capacity.takeIf { it > 0 }, maint.quotaReal)
+        val parts = mutableListOf<String>()
+        b.of(ReadingKey.RangeKm)?.let { parts += "续航 %.0f km".format(it.value) }
+        b.of(ReadingKey.FuelFraction)?.let {
+            val n = (it.value * 4).roundToInt().coerceIn(0, 4)
+            parts += if (n == 4) "油量满箱" else if (n == 0) "油量见底" else "油量 $n/4 箱"
+        }
+        b.of(ReadingKey.OdometerKm)?.let { parts += "里程 %,.0f km".format(it.value) }
+        if (parts.isEmpty()) {
+            say("车况读数一栏都还没来（前装数据源没定），「整车状态」卡上的空格就是这件事")
+            return
+        }
+        say("车况（示意数据）：" + parts.joinToString("，"))
+    }
+
     private fun readDigitalKeyCredentials(): XinyeCredentials? {
         if (!digitalKeyFile.isFile) return null
         return try {
@@ -915,6 +1076,9 @@ class AppRuntime(
 
     /** 推一张相册照片。false = 屏不在线，调用方给可见反馈 */
     fun pushPhoto(uri: android.net.Uri): Boolean = photoPush.push(host, uri)
+
+    /** 相册卡读的推图结果（每支因可分辨，见 [PhotoReport]） */
+    val photoReport: StateFlow<PhotoReport?> get() = photoPush.last
 
     /**
      * 屏报 photo 页自动推一组。**只推一次**：屏停在相册页上，每条状态刷新都触发会
@@ -1666,6 +1830,8 @@ class AppRuntime(
             ownerId = DemoRuntime.DEFAULT_OWNER_ID,
             tpi = TpiTracker(modem),
             ephemeris = EphemerisTracker(source, log = { msg -> runtimeRef?.log(msg) }),
+            // 导航指引走构造注入（同 tpi/ephemeris）：没起导航时 guide 里没有 current，state 帧里 nav 键整个不上线
+            nav = navGuide ?: NavGuide().also { navGuide = it },
         )
     }
 
@@ -1757,6 +1923,7 @@ class AppRuntime(
 
     fun release() {
         digitalKeyJob?.cancel()
+        navJob?.cancel()
         location?.stop()
         monitor?.stop()
         ephSource?.release()
@@ -1816,6 +1983,10 @@ class AppRuntime(
          * 场景的卡片清单里也列了它们，所以流里要滤掉 —— 否则首页会出现两张 SOS 卡
          */
         val PINNED = setOf("sos", "link")
+
+        /** 起演示导航时进日志的那句口径：话术和卡片上的「演示路线」是同一件事，两边不许一个说真一个说假 */
+        internal const val DEMO_NAV_ROUTE_NOTE =
+            "路线是编的演示折线（杭州文一西路一带 3.8 km），不是真路况；指引与几何帧的格式和接了导航 SDK 后完全一致"
     }
 }
 

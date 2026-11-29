@@ -115,6 +115,10 @@ fun CardStream(keys: List<String>, scope: CardScope, modifier: Modifier = Modifi
 @Composable
 fun SceneActions(actions: List<String>, app: AppRuntime) {
     var digitalKeyReady by remember { mutableStateOf(app.digitalKeyConfigured()) }
+    // 按钮的去处按场景分：车辆页那三颗现在有真逻辑（寻车读车位、报车况念整车状态）。
+    // 别的场景也挂着"寻车"时不发号施令 —— 那页没接车，照实说
+    val sceneNow by app.scene.collectAsState()
+    val vehicleScene = sceneNow == Scene.Vehicle
     val pickDigitalKey = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) app.importDigitalKey(uri) { digitalKeyReady = it }
     }
@@ -127,9 +131,18 @@ fun SceneActions(actions: List<String>, app: AppRuntime) {
             actions.forEach { a ->
                 OutlinedButton(
                     onClick = {
-                        if (a == "远程熄火") {
-                            if (digitalKeyReady) app.remoteEngineStop() else pickDigitalKey.launch("*/*")
-                        } else app.say("「$a」还没连上车，现在做不了")
+                        when {
+                            a == "远程熄火" -> if (digitalKeyReady) {
+                                app.remoteEngineStop()
+                            } else {
+                                // 弹的是系统文件选择器，不解释一句会被当成"点了没反应"（owner 11-29：不知道怎么用）
+                                app.say("第一次用需要先导入合作方给的数字钥匙配置，现在打开文件选择")
+                                pickDigitalKey.launch("*/*")
+                            }
+                            a == "寻车" && vehicleScene -> app.findCar()
+                            a == "报一下车况" && vehicleScene -> app.reportVehicleStatus()
+                            else -> app.say("「$a」还没连上车，现在做不了")
+                        }
                     },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                     shape = RoundedCornerShape(Round.Chip),
@@ -140,6 +153,13 @@ fun SceneActions(actions: List<String>, app: AppRuntime) {
                     Text(a, style = Type.Body, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+        }
+        if (vehicleScene) {
+            Text(
+                "「寻车」念熄火或手动记下的车位；「报一下车况」念整车状态卡（示意数据）；「远程熄火」第一次点先导入合作方配置。",
+                style = Type.Caption,
+                color = Ink.TextLow,
+            )
         }
     }
 }
