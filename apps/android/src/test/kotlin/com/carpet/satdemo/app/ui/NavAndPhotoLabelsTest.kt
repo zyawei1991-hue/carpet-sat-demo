@@ -1,5 +1,6 @@
 package com.carpet.satdemo.app.ui
 
+import com.carpet.satdemo.app.DemoNavFeed
 import com.carpet.satdemo.app.PhotoOutcome
 import com.carpet.satdemo.app.PhotoReport
 import com.carpet.satdemo.core.protocol.NavFlags
@@ -61,6 +62,36 @@ class NavAndPhotoLabelsTest {
         assertEquals("定位置信度低", navFlagsLine(st.flags))
         assertTrue(navIdleLine(running = false).contains("开始一段演示"))
         assertTrue(navIdleLine(running = true).contains("第一帧"))
+    }
+
+    /** owner 11-30：「只有一个开始一段演示的按钮，并不能实际使用」——按下去之前就得知道这轮是什么 */
+    @Test
+    fun `导航卡把全程与节拍写在按钮旁边`() {
+        assertEquals("全程 3860 米 · 约 5 分 48 秒 · 每 1 秒一拍，到终点自动收", navRunNote(3860, 11.1))
+        assertTrue(navRunNote(DemoNavFeed.routeTotalM(), DemoNavFeed.SPEED_MPS).contains(DemoNavFeed.routeTotalM().toString()))
+    }
+
+    @Test
+    fun `屏那一半的三档说法互不混用`() {
+        assertNull(navScreenLine(0, 4, on = false))
+        assertTrue(navScreenLine(0, 4, on = true)!!.contains("没连"))
+        assertTrue(navScreenLine(1, 3, on = true)!!.contains("11-25"))
+        assertTrue(navScreenLine(1, 4, on = true)!!.contains("屏侧"))
+    }
+
+    @Test
+    fun `数字钥匙接入状态与自检时效`() {
+        assertTrue(dkAccessLine(false, false).contains("appid"))
+        assertTrue(dkAccessLine(false, false).contains("不是应用里能生成的"))
+        assertTrue(dkAccessLine(true, false).contains("已接入"))
+        assertTrue(dkAccessLine(true, true).contains("自检中"))
+        assertTrue(DK_SOURCE_NOTE.contains("合作方"))
+        assertNull(dkProbeAgeLine(null, 10_000))
+        assertNull(dkProbeAgeLine(20_000, 10_000))
+        assertEquals("上次自检 45 秒前", dkProbeAgeLine(10_000 - 45_000, 10_000))
+        assertEquals("上次自检 12 分钟前", dkProbeAgeLine(10_000 - 12 * 60_000, 10_000))
+        assertEquals("上次自检 3 小时前", dkProbeAgeLine(10_000 - 3 * 3600_000, 10_000))
+        assertEquals("上次自检 2 天前", dkProbeAgeLine(10_000 - 2 * 86400_000, 10_000))
     }
 
     private fun report(o: PhotoOutcome, version: Int = 3, detail: String? = null, tsMs: Long = 1_000L) =

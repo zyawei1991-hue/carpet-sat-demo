@@ -57,6 +57,9 @@ object Cards {
             CardDescriptor("vehicle.find", "寻车", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleFindCard(it) },
             CardDescriptor("vehicle.service", "该做的事", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleServiceCard(it) },
             CardDescriptor("vehicle.energy", "能耗", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleEnergyCard(it) },
+            // 未接入时**更要**渲染：这张卡是"配置去哪拿"这个答案唯一的出口，
+            // 按能力把它藏掉，用户就只剩一记会弹系统文件选择器的按钮（owner 11-30 的原话是"不知道怎么用"）
+            CardDescriptor("vehicle.key", "数字钥匙", CardGroup.Vehicle, emptySet()) { DigitalKeyCard(it) },
             CardDescriptor("nav.demo", "导航副屏", CardGroup.Nav, emptySet()) { NavDemoCard(it) },
 
             // 亲子

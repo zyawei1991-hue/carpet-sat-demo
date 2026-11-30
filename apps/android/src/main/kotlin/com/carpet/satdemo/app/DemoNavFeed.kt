@@ -24,7 +24,7 @@ import kotlin.math.sin
 class DemoNavFeed(
     val anchor: GeodeticPosition,
     val shapeId: String,
-    private val speedMps: Double = 11.1,
+    private val speedMps: Double = SPEED_MPS,
 ) {
     /** 一段路：航向（罗盘度）、长度、进入这一段要做的动作、路名、段类型 */
     data class Leg(
@@ -39,7 +39,7 @@ class DemoNavFeed(
     var arrived = false
         private set
 
-    val totalM: Int = LEGS.sumOf { it.lenM }
+    val totalM: Int get() = routeTotalM()
 
     /** 沿路线走到哪了（米）。测试和进度显示都读这个，不再各算一遍 */
     val traveledM: Double get() = distM
@@ -134,6 +134,12 @@ class DemoNavFeed(
         /** 采样步长。屏那圈 240px 装 500 米，10 米一个点已经细到画不出区别 */
         const val SAMPLE_M = 10
         private const val METERS_PER_DEG = 111_320.0
+
+        /** 演示车速：40 km/h，市区均速。界面那一句"约几分几秒"和走表用的是同一个数 */
+        const val SPEED_MPS = 11.1
+
+        /** 全程长度。**界面上那一行读这个**，别在卡片里再手写一遍公里数 —— 改了 LEGS 而文案没跟着改，就是两侧各说各话 */
+        fun routeTotalM(): Int = LEGS.sumOf { it.lenM }
 
         /**
          * 演示路线：一条 3.8 km 的西湖周边折线，六个路口覆盖直行/右转/左转/微左/匝道五档，

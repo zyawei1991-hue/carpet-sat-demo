@@ -43,6 +43,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Task
 import androidx.compose.material.icons.outlined.Today
 import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.outlined.VoiceChat
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material.icons.outlined.Watch
@@ -128,6 +129,9 @@ object MIcons {
 
     /** 导航副屏。Navigation 那枚箭头就是屏上指引格子的形状，语义不用另解释 */
     val nav = Icons.Outlined.Navigation
+
+    /** 数字钥匙。钥匙形就直接是这件事的名字，不需要再配一行解释图标含义的字 */
+    val key = Icons.Outlined.VpnKey
 
     /** 展开/收起。箭头朝向就是"内容往哪走"：向下=还有东西要出来，向上=收回去 */
     val expand = Icons.Outlined.ExpandMore

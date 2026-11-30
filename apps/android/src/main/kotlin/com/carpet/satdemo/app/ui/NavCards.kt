@@ -9,9 +9,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.sp
+import com.carpet.satdemo.app.DemoNavFeed
 import com.carpet.satdemo.core.protocol.NavFlags
 import com.carpet.satdemo.core.protocol.NavManeuver
 import com.carpet.satdemo.core.protocol.NavState
+import kotlin.math.roundToInt
 
 /**
  * 导航副屏卡（车辆页 · 出行段）。
@@ -74,6 +76,27 @@ internal fun navIdleLine(running: Boolean): String =
     if (running) "正在起步，第一帧指引马上到"
     else "点「开始一段演示」：圆屏切到导航页，这张卡跟着同一份数据走"
 
+/**
+ * 全程那一句（owner 11-30：「只有一个开始一段演示的按钮，并不能实际使用」）。
+ * 光有一个"开始"，用户按下去不知道要等多久、在等什么、什么时候算完 ——
+ * 把**距离、时长、节拍**写在按钮旁边，这一轮才读得出是"演示 6 分钟的一条路线"，
+ * 而不是一次按下去没下文的操作。数字全部从 [DemoNavFeed] 算，不在此手写第二份。
+ */
+internal fun navRunNote(totalM: Int, speedMps: Double): String {
+    val sec = (totalM / speedMps).roundToInt()
+    return "全程 $totalM 米 · 约 ${sec / 60} 分 ${sec % 60} 秒 · 每 1 秒一拍，到终点自动收"
+}
+
+/** 屏那一半的实情。**不写成"没反应"**：指引走的是 state 那一拍，几何是另一批帧 */
+internal fun navScreenLine(clients: Int, ver: Int, on: Boolean): String? {
+    if (!on) return null
+    return when {
+        clients == 0 -> "圆屏现在没连：这轮只在手机上走，屏一连上就会收到"
+        ver < 4 -> "这块屏谈到 v$ver：收不到路线底图，指引仍按拍走。要看线需要 11-25 之后的固件"
+        else -> "几何已按 v$ver 推给屏；屏上有没有那一页由屏侧的导航页决定（还没上报给我们）"
+    }
+}
+
 @Composable
 fun NavDemoCard(s: CardScope) {
     val on by s.app.demoNavOn.collectAsState()
@@ -91,7 +114,7 @@ fun NavDemoCard(s: CardScope) {
         CardTitle(
             "导航副屏",
             icon = MIcons.nav,
-            trailing = if (on) "停止" else "开始一段演示",
+            trailing = if (on) "停止演示" else "开始一段演示",
             trailingAction = { if (on) s.app.stopDemoNav() else s.app.startDemoNav() },
         )
         val st = nav
@@ -103,13 +126,19 @@ fun NavDemoCard(s: CardScope) {
         }
         // 文案和 AppRuntime.DEMO_NAV_ROUTE_NOTE 同一个口径，别再各写各的
         Text("演示路线：按当前位置起的一条编的折线（约 3.8 公里），不是真路况。协议 v$ver。", style = Type.Caption, color = Ink.TextLow)
-        if (clients > 0 && ver < 4) {
-            // 收不到几何只影响底图，指引照走 —— 这句必须把"哪半没到"说清，不能含糊成"没反应"
-            Text("这块屏谈的是 v$ver：收不到路线底图，指引仍按拍走。要看线需要 11-25 之后的固件。", style = Type.Caption, color = Ink.TextLow)
+        if (on) {
+            Text(
+                navRunNote(DemoNavFeed.routeTotalM(), DemoNavFeed.SPEED_MPS),
+                style = Type.Caption,
+                color = Ink.TextMid,
+            )
+            st?.let {
+                val done = (DemoNavFeed.routeTotalM() - it.routeM).coerceIn(0, DemoNavFeed.routeTotalM())
+                ProgressBar(done.toFloat() / DemoNavFeed.routeTotalM(), Tone.Sat)
+                Text("已走 $done 米 · 剩 ${it.routeM} 米", style = Type.Mono, color = Ink.TextMid)
+            }
         }
-        if (clients == 0 && on) {
-            Text("圆屏现在没连：这轮只在手机上走，屏一连上就会收到。", style = Type.Caption, color = Ink.TextLow)
-        }
+        navScreenLine(clients, ver, on)?.let { Text(it, style = Type.Caption, color = Ink.TextLow) }
         shape?.let { (pts, frames) ->
             Text("路线底图：$pts 个点，切了 $frames 帧推给屏", style = Type.Mono, color = Ink.TextMid)
         }

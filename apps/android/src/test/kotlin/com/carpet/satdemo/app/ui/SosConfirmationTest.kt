@@ -14,8 +14,8 @@ import com.carpet.satdemo.app.AppRuntime
 import java.time.Duration
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -100,9 +100,9 @@ class SosConfirmationTest {
             compose.waitForIdle()
 
             compose.onNodeWithTag("sos-confirmation").assertDoesNotExist()
-            assertNotNull(
-                "arm=${app.arm.value} log=${app.status.value.log}",
-                app.status.value.lastSos,
+            assertTrue(
+                "等不到 SOS 结果落地：arm=${app.arm.value} log=${app.status.value.log}",
+                waitWhileBusy { app.status.value.lastSos != null },
             )
             assertEquals(1, app.simModem.sent.size)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
@@ -115,5 +115,23 @@ class SosConfirmationTest {
 
     private fun activatedApp(): AppRuntime = AppRuntime(ApplicationProvider.getApplicationContext()).also {
         it.setFlag(it.flags.value.copy(sosActivated = true))
+    }
+
+    /**
+     * 等一个**后台**条件成立，上限 3 秒，到点返回 false 由调用方带着现场信息失败。
+     *
+     * 为什么需要它：`pressSos()` 的发送链在 `DemoRuntime` 的 `Dispatchers.Default` 上
+     * （`DemoRuntime.kt:98`），而 `compose.waitForIdle()` 只保证 UI 线程空了 —— 单跑赶得上，
+     * 全量跑机器一忙就读到 null。这类"绿一次红一次"的断言不能靠重跑赌，
+     * 也不能改成 sleep 一个更大的数：只有等条件本身是有意义的判据。
+     */
+    private fun waitWhileBusy(timeoutMs: Long = 3_000, block: () -> Boolean): Boolean {
+        val until = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < until) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (block()) return true
+            Thread.sleep(10)
+        }
+        return false
     }
 }

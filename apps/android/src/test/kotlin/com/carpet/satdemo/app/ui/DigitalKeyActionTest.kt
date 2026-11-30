@@ -1,7 +1,6 @@
 package com.carpet.satdemo.app.ui
 
 import android.app.Application
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
@@ -101,14 +100,12 @@ class DigitalKeyActionTest {
                 assertTrue(app.snack.value.orEmpty().contains("数字钥匙未配置"))
             }
             compose.onNodeWithText("远程熄火").performClick()
-            // 第一次点必须先说一句"要导入配置"再弹选择器，否则和"点了没反应"分不开（owner 11-29）
+            // 11-30 之后这一记按钮不再私藏文件选择器（"点了像没反应"的来处）：它只把人指到「数字钥匙」卡
             compose.runOnIdle {
-                assertTrue(app.snack.value.orEmpty().contains("导入合作方给的数字钥匙配置"))
+                val line = app.snack.value.orEmpty()
+                assertTrue(line, line.contains("数字钥匙") && line.contains("导入配置"))
             }
-            val picker = shadowOf(compose.activity).nextStartedActivity
-            assertEquals(Intent.ACTION_GET_CONTENT, picker.action)
-            assertTrue(picker.categories?.contains(Intent.CATEGORY_OPENABLE) == true)
-            assertEquals("*/*", picker.type)
+            assertNull(shadowOf(compose.activity).nextStartedActivity)
             assertFalse(configFile.exists())
             compose.onNodeWithText("寻车").performClick()
             compose.runOnIdle {

@@ -685,10 +685,12 @@ class AppRuntime(
      */
     fun findCar() {
         val spot = _parkingSpot.value
-        say(if (spot != null) {
-            "车停在 ${spot.describe()}。车机闪灯鸣笛还没接，按这个点过去就能找到"
-        } else {
-            "还没记过车位：远程熄火确认后会自动记一次。车就在旁边的话，点「寻车」卡上的「记一次车位」先存一个"
+        val cloud = _dk.value.parkAddress?.takeIf { it.isNotBlank() }
+        say(when {
+            // 合作方定位优先：那是"车现在在哪"，手机记的车位只是"最后一次停车时我在哪"
+            cloud != null -> "合作方定位：$cloud（数字钥匙自检拿的）。车机闪灯鸣笛还没接，按这个位置过去"
+            spot != null -> "车停在 ${spot.describe()}。车机闪灯鸣笛还没接，按这个点过去就能找到"
+            else -> "还没记过车位：远程熄火确认后会自动记一次。接入合作方数字钥匙的话，「数字钥匙」卡自检会带定位"
         })
     }
 
@@ -744,6 +746,19 @@ class AppRuntime(
 
     fun digitalKeyConfigured(): Boolean = loadDigitalKeyClient() != null
 
+    /** 「配置可用」的唯一口径：文件在，且那三行读得出凭证。少一次网络、少一次建客户端 */
+    private fun digitalKeyUsable(): Boolean = digitalKeyFile.isFile && readDigitalKeyCredentials() != null
+
+    /**
+     * 界面上"接没接入"的那一盏灯。**不给 UI 直接调 [digitalKeyConfigured]**：那一句会去摸文件系统
+     * （缓存失效时还要解一遍配置），写在 Composable 里就是每帧摸一次。
+     * 而导入成功这件事必须让卡上的措辞当场换掉 —— 否则用户选完文件回到页面，看到的还是"未接入"。
+     */
+    // 冷启动也按"能不能长出客户端"判，但只读到凭证那一层就停：
+    // 构造期建 OkHttpClient 是给启动交一笔没必要的税，客户端留给真要自检时再长
+    private val _digitalKeyConfigured = MutableStateFlow(digitalKeyUsable())
+    val digitalKeyConfiguredFlow: StateFlow<Boolean> = _digitalKeyConfigured
+
     fun importDigitalKey(uri: Uri, onResult: (Boolean) -> Unit) {
         scope.launch(Dispatchers.IO) {
             val text = try {
@@ -785,7 +800,7 @@ class AppRuntime(
     }
 
     internal fun importDigitalKeyText(text: String): Boolean {
-        return try {
+        val ok = try {
             if (text.toByteArray(Charsets.UTF_8).size > DIGITAL_KEY_MAX_BYTES) return false
             XinyeCredentials.fromProperties(text)
             digitalKeyFile.writeText(text, Charsets.UTF_8)
@@ -795,6 +810,10 @@ class AppRuntime(
         } catch (_: Exception) {
             false
         }
+        // 「已接入」说的是这份配置真读得出凭证，不是文件落盘了。写进去一份残缺配置却报已接入，
+        // 卡上那句话就成了假信息。口径只在这一个地方定，别处不再各写一遍
+        _digitalKeyConfigured.value = ok && digitalKeyUsable()
+        return ok
     }
 
     private fun readEngineStopAttempt(): EngineStopAttempt? {
@@ -840,7 +859,7 @@ class AppRuntime(
         }
         val client = loadDigitalKeyClient()
         if (client == null) {
-            say("数字钥匙未配置：点「远程熄火」选择合作方配置文件")
+            say("数字钥匙未配置：在车辆页「数字钥匙」卡点「导入配置」，配置找合作方对接人要")
             return
         }
         val attempt = readEngineStopAttempt()
@@ -1431,7 +1450,7 @@ class AppRuntime(
         if (_dk.value.probing) return
         val credentials = readDigitalKeyCredentials()
         if (credentials == null) {
-            say("数字钥匙未配置：点「远程熄火」选择合作方配置文件")
+            say("数字钥匙未配置：在车辆页「数字钥匙」卡点「导入配置」，配置找合作方对接人要")
             return
         }
         val client = loadDigitalKeyClient()
