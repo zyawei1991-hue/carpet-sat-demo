@@ -19,6 +19,11 @@ import org.junit.jupiter.api.Test
 class NavAndPhotoLabelsTest {
 
     @Test
+    fun `导航页标签与镜像页名一致`() {
+        assertEquals("导航", screenPageLabel(ScreenPage.nav))
+    }
+
+    @Test
     fun `距离三档与置信度打杠`() {
         assertEquals("--", navSegLabel(120, lowConf = true))
         assertEquals("即刻", navSegLabel(30, lowConf = false))

@@ -179,9 +179,9 @@ enum class CommandType {
      * 里的字段就画得出来，所以**这一条绝不能做成导航页整体的前置条件**。
      *
      * 手机侧不重发、不排队：`shape_id` 一变就是新的一轮（偏航重算），旧那轮当场作废。
-     * 和 [photo_chunk] 一样**不做能力协商、不占契约版本**：导航页在屏的页面树里归哪一层
-     * 是屏侧的事（见 `docs/APP-CHANGES-2026-11-25-nav-screen.md` 给屏侧的第一问），
-     * 在那一层报不报上来决定了 `ScreenPage` 要不要加 `nav`，这条先不加。
+     * 和 [photo_chunk] 一样**不做能力协商、不占契约版本**：导航页由屏侧页面树定为 L2，
+     * 通过现有 `page_report` 报 `nav`，App 侧以加性枚举接住（见 [ScreenPage.nav]）；
+     * 老固件不报 `nav` 就当没这页。
      */
     nav_shape,
 }
@@ -194,7 +194,7 @@ enum class CommandType {
  * 这张表存在的唯一理由是手机得知道屏实际在哪儿 —— 首页那块镜像要是写着「屏在状态盘」
  * 而玻璃上正在放孩子的录音，观众先怀疑的是屏坏了，而我们一直在防的就是这种分叉。
  *
- * [face]/[picker] 是 L0/L1（Muse 那张脸、场景选择），其余五页是 L2 场景页。
+ * [face]/[picker] 是 L0/L1（Muse 那张脸、场景选择），其余七页是 L2 场景/功能页（含 [nav]）。
  * **L3 功能页不上报**：屏里第三层是屏自己的排页，手机上没有对应的说法，
  * 每深一层多报一层，换来的是每一次滑动能让两侧各说一遍话。
  *
@@ -202,7 +202,7 @@ enum class CommandType {
  * 换来的只有演示现场一次切不过去（和 [UiCard] 里不放 `image` 同一条理由）。
  */
 @Serializable
-enum class ScreenPage { face, picker, vehicle, kids, avatar, clock, gallery, photo }
+enum class ScreenPage { face, picker, vehicle, kids, avatar, clock, gallery, photo, nav }
 
 /**
  * 圆屏**当前那一页里**此刻该说哪件事。**这一层仍由手机定，固件不许自己挑内容**

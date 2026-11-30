@@ -23,8 +23,8 @@ class AiGateway(
     private val nowMs: () -> Long = System::currentTimeMillis,
     /** §5.1-2：技能话术「先答」要等多久。模型超过这个数还没吐第一个字，本机那句就先开口 */
     private val localFirstMs: Long = 1_500,
-    /** §5.2：会话窗口。同一个人格隔过这个窗再问，算新一轮 —— 旧话不陪跑（owner 11-15 拍：20 秒内算同一段对话） */
-    private val sessionWindowMs: Long = 20_000,
+    /** §5.2：会话窗口。同一个人格隔过这个窗再问，算新一轮 —— 旧话不陪跑（覆盖屏侧 45 秒滑动空闲窗） */
+    private val sessionWindowMs: Long = 120_000,
 ) {
     /** 授予档。默认只读本机 —— 出网和不可逆动作要在设置里明确开（§6 第 3 条同一条思路：取更严的） */
     @Volatile

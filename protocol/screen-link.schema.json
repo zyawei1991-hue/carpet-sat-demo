@@ -157,7 +157,7 @@
               "description": "手机时区相对 UTC 的偏移分钟数（东八区 480）。clock 卡靠它把 ts 那串 Unix 毫秒拆成时分秒 —— 固件**不要去猜时区**：这台设备没有电池-backed RTC，SNTP 在车里那个网上一开放就可能拿不到，猜出来的表比没有表更糟。null 或缺失 = 按 UTC 画并在角上标一个小小的 UTC，让人一眼看出这不是本地时间"
             },
             "page": {
-              "enum": ["face", "picker", "vehicle", "kids", "avatar", "clock", "gallery", "photo", null],
+              "enum": ["face", "picker", "vehicle", "kids", "avatar", "clock", "gallery", "photo", "nav", null],
               "description": "**回声，不是指令**。屏自己按 `command{cmd:page_report, args.page}` 报上来的那一页，手机原样写回来，好让 App 首页那块镜像和屏讲的是同一件事。固件**不许按这个字段切页** —— 切了就把刚交出去的定页权又要回来了，而两侧各自切页的结果是同一块玻璃上两个主人。null / 缺失 = 这一轮屏还没报过页（老固件不会报，重连后也还没补报），屏该继续待在自己实际那一页，手机上那一格显示「屏未上报」而不是上一页"
             }
           }
@@ -300,7 +300,7 @@
         "skill": { "type": ["string", "null"], "description": "命中的技能 id，没有为 null。给工程模式排查用" },
         "origin": { "enum": ["screen", "phone"], "default": "screen", "description": "这一轮是谁先起的。车主想知道「刚才是不是有人在车那边跟屏说话」，所以这个字段必须一路带到手机上那条记录里" },
         "action": {
-          "enum": ["face", "picker", "vehicle", "kids", "avatar", "clock", "gallery", "photo", null],
+          "enum": ["face", "picker", "vehicle", "kids", "avatar", "clock", "gallery", "photo", "nav", null],
           "description": "答这句话的同时把屏**挪到那一页**。只允许挂在 dir=down 上（dir=up 带了也会被手机剥掉再发）；它只做换页这一件事 —— 不是技能口、不是 SOS 口，所以「云端代答的一句话替车主按下了呼救」这类事在这条契约里构造不出来。为什么挂在这帧上而不新开一种帧：跳页永远发生在刚答了一句那一刻，分两帧就得再发明一次 turn_id 关联。对话面不重发，所以**丢了这一条 = 屏停在原页、手机记录仍在**，这正是想要的降级。null / 缺失 = 这句答话不需要换页。**生产者目前还没有**：跳页要靠命中的技能给出一页，而技能表里现在七条全是卫星/车辆那一路，亲子那一条要等 :core/ai 加进表里 —— 屏侧可以先按这张表把接的那一半建好"
         }
       }

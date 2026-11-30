@@ -8,7 +8,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * §5.2 两条口径的单测面：**历史按人格分道** + **会话窗口（20 秒内算同一段对话，出窗即新一轮）**。
+ * §5.2 两条口径的单测面：**历史按人格分道** + **会话窗口（120 秒内算同一段对话，出窗即新一轮）**。
  * 判的都是"发给模型的那份 history"——哨兵假源把每一轮收到的历史原样留下，比对口径就是模型口径。
  */
 class GatewaySessionTest {
@@ -27,7 +27,7 @@ class GatewaySessionTest {
         }
     }
 
-    private class Rig(sessionWindowMs: Long = 20_000) {
+    private class Rig(sessionWindowMs: Long = 120_000) {
         var clock = 1_795_200_000_000L
         val logs = mutableListOf<String>()
         val spy = Spy()
@@ -62,20 +62,29 @@ class GatewaySessionTest {
         r.clock += 5_000
         r.ask("然后呢")
         assertEquals(2, r.spy.seen[1].size, "5 秒后追问，该带上一轮")
-        r.clock += 21_000
+        r.clock += 121_000
         r.ask("你好呀")
-        assertTrue(r.spy.seen[2].isEmpty(), "过了 20 秒窗，旧话不许陪跑：${r.spy.seen[2]}")
+        assertTrue(r.spy.seen[2].isEmpty(), "过了 120 秒窗，旧话不许陪跑：${r.spy.seen[2]}")
         assertContains(r.logs.joinToString(), "会话窗口过了")
+    }
+
+    @Test
+    fun `屏侧空闲窗内追问仍带前文`() {
+        val r = Rig()
+        r.ask("你好呀")
+        r.clock += 45_000
+        r.ask("然后呢")
+        assertEquals(2, r.spy.seen[1].size, "屏侧 45 秒空闲窗内，App 不许先清历史")
     }
 
     @Test
     fun `出窗只清过期那条道 别的人格不受牵连`() {
         val r = Rig()
         r.ask("今天心情不错", TurnScene.family)
-        r.clock += 21_000
+        r.clock += 121_000
         r.ask("你好呀")            // 守护道是空的，无从过期
         r.clock += 5_000
-        // 家族道上一问距"现在"也过了窗（26 秒）——该被清；不是被守护道的动静保着
+        // 家族道上一问距"现在"也过了窗（126 秒）——该被清；不是被守护道的动静保着
         r.ask("娃说了啥", TurnScene.family)
         assertTrue(r.spy.seen.last().isEmpty(), r.spy.seen.last().toString())
         assertFalse(r.logs.any { it.contains("守护") }, "过期日志只报清掉的那条道")

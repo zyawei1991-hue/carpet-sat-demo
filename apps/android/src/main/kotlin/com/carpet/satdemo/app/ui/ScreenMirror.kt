@@ -450,6 +450,7 @@ private fun pageRows(page: ScreenPage): List<Pair<String, Field>> = when (page) 
     ScreenPage.gallery -> listOf("图片" to Field.NONE)
     // photo 页（右滑氛围层·相册轮播）：推图通道没落地前和 gallery 同一句话
     ScreenPage.photo -> listOf("相册" to Field.NONE)
+    ScreenPage.nav -> emptyList()
     else -> emptyList()
 }
 
@@ -460,6 +461,7 @@ private fun pageTitle(page: ScreenPage): String = when (page) {
     ScreenPage.clock -> "时钟"
     ScreenPage.gallery -> "图片播放"
     ScreenPage.photo -> "相册"
+    ScreenPage.nav -> "导航"
     else -> ""
 }
 
@@ -711,6 +713,7 @@ fun screenPageLabel(page: ScreenPage): String = when (page) {
     ScreenPage.clock -> "时钟"
     ScreenPage.gallery -> "图片"
     ScreenPage.photo -> "相册"
+    ScreenPage.nav -> "导航"
 }
 
 @Composable

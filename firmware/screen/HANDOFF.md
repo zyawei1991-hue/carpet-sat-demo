@@ -3226,3 +3226,37 @@ owner 把之前的 1.85 寸 Spotpear 原屏接回电脑，要求刷入最新原�
 - 实屏截图：`D:/dev/tmp/spotpear-latest-ui-20261130.png` 已实看，显示最新小墨车宠 UI、
   `USB POWER`、`NO WI-FI`、`MuseGadget-7A8338`。mic 自检仍为数字静音
   （-100 dBFS），与此前 #83 的硬件死亡结论一致；本轮不把它改判为固件问题。
+
+## 21. 12-01 凌晨：1.75 微雪屏 P0 复测修复收口 —— 导航页 + 滑窗 + 一只真栈溢出
+
+承接 §19 的三项 P0 根修之后，owner 11-30 把 1.75 微雪屏连回来要求复测收口（Qoder 任务
+e0f85e89 #116~#119；原会话 403 配额中断，本会话接手核verified后继续）。四条复测意见里
+屏侧两条（导航副屏不能用、连续对话不稳定）在屏上各落了一处根修，本轮全部上板回归。
+
+- **导航页（§19 遗留的那一档）**：`carpet_nav.c/h` 新入列（本轮 patch 从 45 → 47 节的两个新文件），
+  `carpet_link.c` 增 `nav_shape` 帧接收（≤64 点/帧、anchor 续接、逐帧 CRC、`shape_id` 换轮即弃旧折线），
+  `carpet_page.c` 新增 nav 页（折线 + 指引格 + 距离/ETA），`DemoNavFeed` 那套演示数据走台架注入。
+  高德真路线的接法已按 `docs/AMAP-ROUTE-2026-11-30.md` 定稿（Web 服务，不引 SDK），等 key。
+- **连续对话滑窗**：`muse_voice.c` 空闲窗重设计 —— WIN_IDLE_S 45 / 首答 WIN_FIRST_REPLY_S 30，
+  reply_epoch 挂 `carpet_link_reply_epoch()` 原子量，窗耗尽才收口；App 侧 AiGateway 同步改，
+  `GatewaySessionTest` 6/0、`SchemaDriftTest` 19/0 全绿。
+- **muse_serial 栈溢出（复测夜现场逮到的真 bug，11-30 复测里那几次"莫名重启"的头号嫌疑）**：
+  `>navtest` 一进，`carpet_link_bench_nav()` 的 pts[130]（780B）叠上 `carpet_nav_dump()` 的
+  `carpet_nav_view_t`（points[512]×6B ≈ 3KB）直接顶爆 3584B 的 muse_serial 栈，
+  `A stack overflow in task muse_serial` + RTC_SW_CPU_RST 重启，backtrace 还被冲烂。
+  修：dump 的视图改函数级 static（该口只有 muse_serial 一条任务在调，独占安全）、
+  bench 点表改静态、任务栈 3584→4608（`muse_input.c` serial_task）。`carpet_page.c`
+  nav_refresh 那份 3KB 视图在 LVGL adapter 任务（8KB）上，实测未爆，保留。
+- **回归证据（COM8，修复后固件）**：`D:/dev/tmp/p0-regress-1201/`（boot/nav_page/win_text/nav_off
+  四张 3x 快照 + full.log）。实读：`@navtest 全收 points=130 crc=eda7`、`frames=3 drops=0`、
+  无重启；`>nav off` 后 `ready=0 points=0`（几何清空、字段按设计保留）；`>winbench text` 后
+  `@carpet band=这是一条只用文字送回来的答句`，`reply_epoch=1`。CJK 子集字库 287,124B 五档
+  （28/22/30/76/52px）加载正常。
+- **构建与刷写**：`build-muse-s3-175-carpet` 增量重建，`muse-gadget.bin` 4,063,232B（4M 槽余 3%）；
+  COM8 全片刷写五段哈希全验，NVS 未擦。刷前按规矩确认 owner 23:40 后未在真人测试。
+- **补丁**：重打 `muse-carpet.patch` 19,069 行 / 1,035,104 字节、47 节，SHA-256
+  `dc38461cc61325c286a1eb211009933cb3c2573b8505e5bced48cc30b493d0fb`，
+  空仓 `git apply: OK (47 sections)`、工作树逐字节 47/47 一致。
+- **仍欠**（不藏着）：真 App→WS 的 nav_shape/照片/守护灯 event 三条链路要 owner 热点在线的实机；
+  `opening COM8 会复位板子`（benchsend 6s 稳定等待绕过；fieldtap 不复位，成因未查）；
+  数字钥匙与照片显示两条复测意见属 App 侧，屏侧本轮不越界。
