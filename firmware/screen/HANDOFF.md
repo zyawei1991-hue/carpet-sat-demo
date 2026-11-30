@@ -3197,3 +3197,32 @@ App 合并远端数字钥匙实现后升至 1.29.16，最终回归与产物另�
 2 个 instrument 类按已知不加载跳过。压缩原生库安装时解压 834,760 B；手机安装/升级占用与原生库
 加载仍未称。两张数字钥匙 Compose 截图已重新生成并实看，只证明本地按钮状态。本机无
 `local.properties`，AI/Azure/ASR 字段为空，不是 owner 装机云配置完整包；未对真车发送指令。
+
+## 20. 11-30：Spotpear 1.85 原屏刷最新车宠固件并开机验收
+
+owner 把之前的 1.85 寸 Spotpear 原屏接回电脑，要求刷入最新原屏固件。本轮没有改固件源码，
+只重编、全片刷写并验收当前补丁产物。
+
+- 板型与端口：COM9，ESP32-S3 QFN56 rev v0.2，16MB quad flash，8MB octal PSRAM，
+  MAC `44:bd:8d:7a:83:38`；与此前 Spotpear 刷机记录一致。刷前 `fieldtap` 未运行，
+  `fieldlog.txt` 最后更新仍为 11-19，没有正在进行的 owner 抓包。
+- 源码基线：Muse `cdc169d` + `muse-carpet.patch`；补丁 1,001,062 B、45 节，SHA-256
+  `a44b20d851cb685fc39f3f8b47feb7a47b12f7e40fb0a96479fbff6e1259e9ef`，
+  空仓 apply 与工作树按行尾归一后逐字节 45/45 一致。
+- 构建：`build-muse-spotpear-s3-18-carpet` 重新 configure/build，日志
+  `D:/dev/esp/build-spotpear-latest-20261129.log` 实读 `RECONFIGURE_EXIT=0`、
+  `Project build complete`、`BUILD_EXIT=0`。app 4,067,328 B（`0x3e1000`），4M 槽余
+  `0x1f000`（3%），SHA-256 `ee87ff45a01771b4b8b3669b551ffa73928b8c86d4d1dc29c165d5e533a92eeb`。
+- 刷写：按 `flasher_args.json` 全片写入 bootloader 22,608 B / 分区表 3,072 B /
+  ota 8,192 B / model 291,068 B / app 4,067,328 B；五段均 `Hash of data verified`，
+  RTS 硬复位，`FEXIT=0`。日志 `D:/dev/esp/flash-spotpear-latest-20261130.log`。
+  NVS 偏移未变，未擦除已保存的 Wi-Fi、链路地址和设置。
+- 开机验收：`D:/dev/tmp/spotpear-latest-boot-20261130.bin` 实读 app `999.0.0`、
+  编译时间 `Nov 30 2026 10:54:46`、ESP-IDF `v6.0.1-dirty`、板型
+  `Spotpear ESP32-S3-1.8-Touch-LCD`；8MB PSRAM、两段 256,000 B 上行缓冲、WakeNet
+  「你好小安」、ST77916 360×360、CST816 触摸、LVGL、PCM5100A/MSM261 音频均初始化，
+  日志走到 `muse: ready`，无 panic/assert/重启循环。当前保存的 Mate 60 不在空中，
+  `wifi=down` 属于现场网络状态，不是启动失败。
+- 实屏截图：`D:/dev/tmp/spotpear-latest-ui-20261130.png` 已实看，显示最新小墨车宠 UI、
+  `USB POWER`、`NO WI-FI`、`MuseGadget-7A8338`。mic 自检仍为数字静音
+  （-100 dBFS），与此前 #83 的硬件死亡结论一致；本轮不把它改判为固件问题。
