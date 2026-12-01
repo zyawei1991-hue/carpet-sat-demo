@@ -78,7 +78,7 @@ class TurnTraceTest {
         now = 12_000; t.firstToken("t6")
         now = 13_500; t.firstAudio("t6")
         assertEquals("打点 t6 转写口径：说完→转写全 1800 ms（TTFS），完成信号 有", lines[0])
-        assertTrue(lines[2].endsWith("，说完→首帧推屏 5500 ms（TTFA）"), lines[2])
+        assertTrue(lines[2].endsWith("，说完→首帧推屏 7300 ms（TTFA）"), lines[2])
     }
 
     @Test
@@ -92,7 +92,14 @@ class TurnTraceTest {
     fun `默认调用形状不变（老口径那条不许被我这次改动带歪）`() {
         val t = trace()
         now = 1_000; t.asrDone("t8")
-        assertEquals(1, lines.size, "没给说完信号就不该多打一行：$lines")
+        // 老口径：asrDone 本身不打字（第一行要到 firstToken 才出）
+        assertEquals(0, lines.size, "没给说完信号就不该多打一行：$lines")
+        now = 2_000; t.requestSent("t8")
+        now = 5_000; t.firstToken("t8")
+        now = 6_500; t.firstAudio("t8")
+        assertEquals(2, lines.size, lines.toString())
         assertEquals(0, lines.count { it.contains("转写口径") })
+        assertEquals("打点 t8：识别完→发出 1000 ms，发出→首字回 3000 ms", lines[0])
+        assertEquals("打点 t8：首字回→首帧推屏 1500 ms，全程（识别完→首帧上屏）5500 ms", lines[1])
     }
 }

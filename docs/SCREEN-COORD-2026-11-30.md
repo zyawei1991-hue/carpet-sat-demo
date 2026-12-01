@@ -261,7 +261,9 @@ App 侧这轮已经做的（不需要屏侧配合，但屏侧可以拿来对齐�
 
 ### 7.3 这一格到手，两边各得到什么（App 已经备好，屏侧不用等我）
 
-App 侧 `TurnTrace.asrDone(turnId, spokeEndMs, finalSignal)` 本轮已改完并出数（core 471 测绿）：
+App 侧 `TurnTrace.asrDone(turnId, spokeEndMs, finalSignal)` 本轮已改完（core 全量绿；
+**先红过两条，红的是我自己写错的期望**：TTFA 我按 5500 断言、实际应是 13500−6200=7300；
+另一条我断言 `asrDone` 默认形状下该打一行，而老口径 `asrDone` 本来不打字——都不该动实现）：
 屏侧一报 `spoke_end_ts`，这几格当场出数，**不用再改 App**：
 
 | 出数 | 名字 | 现在能不能出 |
