@@ -1,5 +1,6 @@
 package com.carpet.satdemo.core.ai
 
+import com.carpet.satdemo.core.vehicle.Reading
 import kotlinx.serialization.Serializable
 
 /**
@@ -67,6 +68,18 @@ data class SkillContext(
      * 空 list 是"屏上还没说过话"，这是一句能说的实话；不是 null 那种"没有这个源"。
      */
     val screenTalk: List<String> = emptyList(),
+    /**
+     * 车况读数（续航 / 里程 / 胎压 / 停放天数 / 上次保养 / 车上有没有孩子）。
+     *
+     * **和 [screenTalk] 同一条规矩：不由 [skillContext] 那个宿主填**，由持有板子的一方盖 ——
+     * 读数住在 App 的 MaintStore（彩排台另有自己的板子），而 `DemoRuntime.status` 里没有这一组。
+     * 空 list = 一块读数都没有，事实表里那一整段不出现，而不是写一句「车况未知」占位。
+     *
+     * 为什么要进表：模型手里原本只有链路状态，问车况只能靠猜或说不知道 ——
+     * 「回复傻傻的」里最大的一刀不是提示词，是**它根本不认识这辆车**。
+     * 每条读数自带的 `source` 会一起进表（示意/推算/你填的），假源的数不许被当成真源说出口。
+     */
+    val vehicle: List<Reading> = emptyList(),
 )
 
 /** Skill 的取数结果。[fields] 是给模型的结构化上下文，也是日志与单测要比对的东西 */

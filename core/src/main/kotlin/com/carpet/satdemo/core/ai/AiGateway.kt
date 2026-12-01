@@ -1,6 +1,8 @@
 package com.carpet.satdemo.core.ai
 
 import com.carpet.satdemo.core.link.SosCopy
+import com.carpet.satdemo.core.vehicle.Reading
+import com.carpet.satdemo.core.vehicle.ReadingKey
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
@@ -92,7 +94,7 @@ class AiGateway(
         if (skill == null) {
             // 没命中关键词也要能答：走模型，但事实表里只有状态机给得出的东西。
             // 事实表按人格取材 —— 亲子/助手态不喂卫星，模型手里没卫星料就绕不回卫星
-            val facts = summarize(ctx, persona)
+            val facts = summarize(ctx, persona, nowMs())
             val out = model(facts, q, persona, onSentence = onSentence)
             return record(
                 if (out != null) AiReply(guard(out), skill = null, source = ReplySource.Model)
@@ -145,7 +147,7 @@ class AiGateway(
                 }
             } else null
             val answer = model(
-                facts + summarize(ctx, persona), q, persona,
+                facts + summarize(ctx, persona, nowMs()), q, persona,
                 fallbackNote = "用技能自己的话术兜底", onSentence = streamGate,
             )
             job?.cancel()
@@ -198,7 +200,13 @@ class AiGateway(
         fallbackNote: String? = null,
         onSentence: (String) -> Unit = {},
     ): String? {
-        if (!provider.live) return null
+        if (!provider.live) {
+            // 探针。原来这一句一声不响就 return，于是现场看到的"手机按规则答的"分不清是
+            // **压根没接模型**还是**接了这次没答上** —— 界面那侧早就分得开（HomeShell.sourceLabel 看端点填齐），
+            // 日志这侧没有。owner 12-01 说"回复傻傻的"，第一步就得能判断这句是谁写的
+            log("端点没配齐（${provider.label}）：这一轮不试模型，说的是本机话术")
+            return null
+        }
         val t0 = nowMs()
         // 首句时刻在 IO 线程上写、协程恢复后在别的线程读：用一个数说清，不靠可见性运气
         val firstMs = AtomicLong(-1L)
@@ -249,8 +257,14 @@ class AiGateway(
 
         /** 发给模型的事实表。null 一律写成「未知」，不留给模型自由发挥的空位。
          *  卫星/链路那一组只在守护人格下进表（owner 11-15：对话别全绕着卫星） */
-        fun summarize(c: SkillContext, persona: Persona = Persona.Guardian): String = buildString {
-            append("场景=").append(c.scene)
+        fun summarize(
+            c: SkillContext,
+            persona: Persona = Persona.Guardian,
+            nowMs: Long = System.currentTimeMillis(),
+        ): String = buildString {
+            // 「现在几点/今天星期几」以前必挂：表里没有钟，模型只能编或说不知道。
+            // 本机钟是真源，没理由不给
+            append("现在=").append(clockText(nowMs)).append(" 场景=").append(c.scene)
             if (persona.satelliteFacts) {
                 append(" 相位=").append(c.phase ?: "未知")
                 append(" 距下次过顶=").append(c.secondsToNextPass?.toString() ?: "未知").append("秒")
@@ -265,9 +279,38 @@ class AiGateway(
                 append(" 在线圆屏=").append(c.screensOnline?.toString() ?: "未知").append("台")
             }
             append(" 手机电量=").append(c.phoneBattery?.toString() ?: "未知").append("%")
+            // 车况按读数自己说话：示意/推算/你填的那三个来源标一起进表。
+            // 不给它们洗成"看着像真源"的数字 —— 界面上那条规矩（badge 由数据自己说）到这里同样成立
+            val veh = c.vehicle.filter { it.key != ReadingKey.QuotaWaiting && it.key != ReadingKey.QuotaCapacity }
+            if (veh.isNotEmpty()) {
+                append(" 车况=")
+                veh.joinToString(separator = " ") { r ->
+                    r.key.label + "=" + readingText(r) + (r.source.badge?.let { "（$it）" } ?: "")
+                }.let { append(it) }
+            }
             // 屏上那几句原话必须一起给模型：不给的话"娃在屏上说了啥"到了真模型那一侧只能编，
             // 而编出来的那句会以"远端模型"的名义永久留在车主的对话记录里
             if (c.screenTalk.isNotEmpty()) append(" 屏上说过=").append(c.screenTalk.joinToString(" | "))
+        }
+
+        /** 开关量说人话；整数量不带 `.0`（模型照念"412.0 公里"是台架味），小数留一位 */
+        private fun readingText(r: Reading): String {
+            if (r.key == ReadingKey.HasFirstAidKit || r.key == ReadingKey.HasChild) {
+                return if (r.value == 1.0) "是" else "否"
+            }
+            val v = if (r.value == r.value.toLong().toDouble()) r.value.toLong().toString()
+            else "%.1f".format(r.value)
+            return v + r.key.unit
+        }
+
+        /** 中文星期：`EEE` 跟着 JVM 的 locale 跑，彩排台和手机上可能出 "Tue"，不能用 */
+        private val WEEK_CN = arrayOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+
+        private fun clockText(ms: Long): String {
+            val t = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime()
+            return "%04d-%02d-%02d %02d:%02d %s".format(
+                t.year, t.monthValue, t.dayOfMonth, t.hour, t.minute, WEEK_CN[t.dayOfWeek.value - 1],
+            )
         }
     }
 }

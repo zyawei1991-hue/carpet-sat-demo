@@ -1,5 +1,7 @@
 package com.carpet.satdemo.core.vehicle
 
+import kotlinx.serialization.Serializable
+
 /**
  * 一条车况读数是**哪来的**。
  *
@@ -71,6 +73,7 @@ enum class ReadingKey(val label: String, val unit: String) {
 
 val TIRE_KEYS = listOf(ReadingKey.TireFl, ReadingKey.TireFr, ReadingKey.TireRl, ReadingKey.TireRr)
 
+@Serializable
 data class Reading(
     val key: ReadingKey,
     val value: Double,
@@ -90,6 +93,9 @@ class ReadingBoard(readings: List<Reading>) {
     private val byKey: Map<ReadingKey, Reading> = readings.associateBy { it.key }
 
     fun of(key: ReadingKey): Reading? = byKey[key]
+
+    /** 整帧读数。给"要全部端出去"的调用方（对话事实表就是这种），不该按 key 一个个猜 */
+    fun all(): List<Reading> = byKey.values.toList()
 
     fun value(key: ReadingKey): Double? = byKey[key]?.value
 

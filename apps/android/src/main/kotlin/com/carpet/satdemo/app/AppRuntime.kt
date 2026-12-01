@@ -1555,6 +1555,48 @@ class AppRuntime(
     }
 
     /**
+     * 这把 key 在网关上**能点哪些模型**（`GET /models`），连同「点一下就换」一起摆进工程模式。
+     *
+     * 摆出来的理由：「回复傻傻的」最大一条成因是出包时烧进去的那一档是闪速档，而端点/模型
+     * 自 V1.18 起不在界面露出。换一档就得重新打包，于是 owner 那句「你换个模型试试」根本没法执行。
+     * 清单向网关要，不靠我们抄别人的模型名 —— 错一个字母就是 404，和断网在界面上长一个样。
+     */
+    private val _aiModels = MutableStateFlow<List<String>>(emptyList())
+    val aiModels: StateFlow<List<String>> = _aiModels
+
+    fun loadAiModels() {
+        if (!_endpoint.value.configured) {
+            _aiModels.value = emptyList()
+            _aiError.value = missingOf(_endpoint.value)
+            runtime.log("模型清单：端点没配齐（${missingOf(_endpoint.value)}），没处可问")
+            return
+        }
+        scope.launch {
+            val ids = aiProvider.listModels()
+            _aiModels.value = ids
+            runtime.log(
+                if (ids.isEmpty()) "模型清单：网关没给（${aiProvider.lastError ?: "没返回 /models"}）"
+                else "模型清单：${ids.size} 个可点，工程模式里点一下就换",
+            )
+        }
+    }
+
+    /**
+     * 只换模型名 —— 端点和密钥一个字节不动（也不打印）。不顺手发自检：
+     * 那会在单测里打真网络。换完下一句问话就用新档，要当场验就点上面那颗自检键。
+     */
+    fun setAiModel(model: String) {
+        val m = model.trim()
+        val current = _endpoint.value
+        if (m.isEmpty() || m == current.model) return
+        val next = current.copy(model = m)
+        _endpoint.value = next
+        aiProvider.setEndpoint(next)
+        prefs.edit().putString(KEY_AI_MODEL, next.model).apply()
+        runtime.log("模型名 → ${next.model}（端点与密钥没动；直接问一句就按这档答）")
+    }
+
+    /**
      * 数字钥匙（风控在线）只读自检状态，不进圆屏下行协议。
      * 区间里程不是总表、油量缺少油箱容量标定，所以不把云端数字换算进车况卡。
      */
@@ -1860,9 +1902,16 @@ class AppRuntime(
     /** 注册表 id → 人话名字。界面上只许出现后者：`dock.pair` 是我们的键名，不是车主的词 */
     fun skillTitle(id: String): String = ai.skills.all.firstOrNull { it.id == id }?.title ?: id
 
-    /** 事实表：本体在 `core/ai/Facts`，和桌面彩排台共用同一份实现 */
-    fun aiContext(): SkillContext =
-        runtime.skillContext(_scene.value.label, _endpoint.value.configured)
+    /**
+     * 事实表：本体在 `core/ai/Facts`，和桌面彩排台共用同一份实现。
+     * 车况那一组由这里盖上去 —— 读数住在 [maint]，不在 runtime 的快照里（同 screenTalk 住在桥里）。
+     */
+    fun aiContext(): SkillContext {
+        val u = usage()
+        return runtime.skillContext(_scene.value.label, _endpoint.value.configured).copy(
+            vehicle = maint.board(u.waiting, u.capacity.takeIf { it > 0 }, maint.quotaReal).all(),
+        )
+    }
 
     /** 主动扫描。10 秒一轮，够快也不至于把对话刷屏 */
     private fun startAiLoop() {

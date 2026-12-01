@@ -153,6 +153,18 @@ fun EngineerScreen(app: AppRuntime, onBack: () -> Unit) {
         // 这两颗键把"模型通不通"和"引擎有没有声"从圆屏那条链里拆出来。
         // 之前只能靠真问一句去猜，而那句若命中技能就根本轮不到模型
         EngButton("模型端点自检（直接发一句最小请求）", Ink.Track) { app.probeModel() }
+        // 换模型档不该等重新出包：清单向网关要，点一下就换（只动模型名，端点和密钥不碰）
+        EngButton("列出这把 key 能点的模型", Ink.Track) { app.loadAiModels() }
+        val aiEndpoint by app.aiEndpoint.collectAsState()
+        Text("当前模型：${aiEndpoint.model.ifBlank { "未配" }}", style = Type.Caption, color = Ink.TextMid)
+        val aiModels by app.aiModels.collectAsState()
+        if (aiModels.isNotEmpty()) {
+            Text("点一个就换，换完直接问一句生效", style = Type.Caption, color = Ink.TextMid)
+            aiModels.take(12).forEach { m ->
+                val using = m == aiEndpoint.model
+                EngButton(if (using) "$m（在用）" else m, if (using) Ink.Ok else Ink.Track) { app.setAiModel(m) }
+            }
+        }
         val engine by app.voiceEngine.collectAsState()
         Text("答句引擎：${engine ?: "还没报上来（初始化中或不可用）"}", style = Type.Caption, color = Ink.TextMid)
         EngButton("在手机上试听一句（不经过圆屏）", Ink.Track) { app.previewVoice() }

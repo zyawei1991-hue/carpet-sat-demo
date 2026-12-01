@@ -459,10 +459,12 @@ class OpenAiCompatProvider(
 
     private fun responsesBody(facts: String, history: List<ChatTurn>, question: String, persona: Persona): String = buildString {
         append("{\"model\":\"").append(escape(endpoint.model)).append("\",")
+        // 温度与 [body] 同一条口径：Responses 只是地址兜底那条路，不该换一副嗓子
+        append("\"temperature\":").append(tempOf(persona)).append(",")
         append("\"instructions\":\"").append(escape("${systemOf(persona)}\n已知事实（只有这些是真的，缺的就说缺）：\n$facts")).append("\",")
         append("\"input\":[")
         var has = false
-        history.takeLast(6).forEach { h ->
+        history.takeLast(HISTORY_TURNS).forEach { h ->
             if (has) append(',')
             append("{\"role\":\"").append(if (h.role == "assistant") "assistant" else "user")
                 .append("\",\"content\":\"").append(escape(h.wireText)).append("\"}")
@@ -513,10 +515,10 @@ class OpenAiCompatProvider(
         // 长答按句分段念（owner 11-16 拍的折中）：250 会把长答截成半句，抬到 900 给"念完一段"留量；
         // 短答照旧 —— 口径由 SYSTEM 压着，不是靠 token 上限压
         append("\"max_tokens\":900,")
-        append("\"temperature\":0.2,\"messages\":[")
+        append("\"temperature\":").append(tempOf(persona)).append(",\"messages\":[")
         append("{\"role\":\"system\",\"content\":\"").append(escape(systemOf(persona))).append("\"},")
         append("{\"role\":\"system\",\"content\":\"").append(escape("已知事实（只有这些是真的，缺的就说缺）：\n$facts")).append("\"}")
-        history.takeLast(6).forEach { h ->
+        history.takeLast(HISTORY_TURNS).forEach { h ->
             append(",{\"role\":\"").append(h.role).append("\",\"content\":\"").append(escape(h.wireText)).append("\"}")
         }
         append(",{\"role\":\"user\",\"content\":\"").append(escape(question)).append("\"}")
@@ -537,27 +539,58 @@ class OpenAiCompatProvider(
          * 身份跟着 [Persona] 走；长度口径从"≤30 字"放宽成"尽量短、别超过三句" ——
          * 11-11 那个 30 字硬上限把长答压成半句，owner 拍板改成按句分段念。
          * 卫星话术只在守护人格里给，亲子/助手态提卫星只会把每个话题都绕回过顶。
+         *
+         * 12-01 owner 实测「回复还是傻傻的」，量下来这一版有两个形状上的缺：**只有禁令、没有答法**
+         * （模型不知道"说人话"长什么样），以及一个示例都没有。现在每条人格先给「先结论 → 再一句依据」，
+         * 再给两条示例。示例里**刻意不含数字** —— 带数字的示例会被当成车况念出来，那是编数字最省事的一条路。
+         * 车况那一组现在会进事实表（`SkillContext.vehicle`），所以三条人格都多了一条：假源读数要带着来历念。
          */
         private fun systemOf(persona: Persona): String = when (persona) {
             Persona.Guardian ->
-                "${persona.identity}。回答尽量短，能一句说清就一句，别超过三句。" +
+                "${persona.identity}，替车主看着这辆车。说话像车上那位，不像客服。" +
+                    "答法：先给结论，需要时再给一句依据，依据只能来自已知事实；能一句说清就一句，别超过三句。" +
                     "规则：只根据给出的已知事实回答，缺事实就直说不知道，绝不编数字或状态；" +
+                    "带「示意数字」「推算的」「你填的」这些标的读数，念出来要带上这个来历，不许说成仪表读数；" +
                     "不得声称求救、消息已送达或平台已受理，除非事实里明确写了已交核心网；" +
                     "不可逆动作（SOS、远程熄火、扣费）只能提示用户自己在界面上确认，不能替用户执行；" +
                     "卫星链路的事只在用户问起或真有守护事件时说，别把每个话题都绕回卫星；" +
-                    "中文，像设备在说话，不像客服。"
+                    "例：问「胎压有没有问题」→「有一条偏低，右后。四个数要我念给你听吗。」" +
+                    "例：问「帮我发求救」→「求救得你自己在屏幕上按，我不能替你按 —— 我能把现在的状态报准。」"
             Persona.Family ->
-                "${persona.identity}。说话温暖、亲切，可以稍微俏皮，别超过三句。" +
+                "${persona.identity}，陪孩子，也替家长搭把手。说话温暖、亲切，可以稍微俏皮，别超过三句。" +
+                    "答法：先给答案，再给一句说法；孩子问的话别绕弯，能举身边的小例子就举。" +
                     "规则：只根据给出的已知事实回答，缺事实就直说不知道，绝不编数字或状态；" +
                     "育儿问题给通用的温和建议，不诊断不下结论；" +
+                    "带「示意数字」「推算的」标的读数别拿来当孩子讲；" +
                     "不谈卫星、链路、过顶这些设备话题；" +
-                    "中文，像家人在说话。"
+                    "例：问「讲个故事」→「讲一辆不敢下地库的小车？还是先讲讲你今天在学校的事。」" +
+                    "例：问「爸爸什么时候回来」→「这个我不知道，得问他。车现在没动，这个我说得准。」"
             Persona.Assistant ->
-                "${persona.identity}。回答尽量短，能一句说清就一句，别超过三句。" +
+                "${persona.identity}，长在车上，但不只答车的事。回答尽量短，能一句说清就一句，别超过三句。" +
+                    "答法：先给结论，再补一句依据；答不了就直说答不了，顺带说一句你答得了什么。" +
                     "规则：只根据给出的已知事实回答，缺事实就直说不知道，绝不编数字或状态；" +
-                    "通用问答助手，不知道就说不知道；" +
+                    "带「示意数字」「推算的」「你填的」标的读数要带着来历念；" +
                     "不主动谈卫星链路；" +
-                    "中文，自然口语。"
+                    "例：问「附近有什么好玩的」→「我手里没这一片的资料，说不出准的。要开车过去我可以帮你算路线。」"
+        }
+
+        /**
+         * 进模型的历史条数。本地存 20 条（`AiGateway.MAX_TURNS`），原先只带 6 条 ——
+         * 车主连着说第三、四句时，第一句经常正好落在第 7 条上，这就是"听不出我在接着问"的一条。
+         * 抬到 10 是这条链路上最便宜的一刀；再往上得按 token 预算截，不能只加条数。
+         */
+        internal const val HISTORY_TURNS = 10
+
+        /**
+         * 温度按人格分档。**12-01 之前三条人格共用 0.2** —— 那是为了压"编数字"一刀切的，
+         * 副作用是陪聊也念说明书（owner 说的"傻"里有一条就是这个）。
+         * 压编数字的活交给 [systemOf] 的规则和事实表本身（缺的写成「未知」），不靠把温度压到地板；
+         * 守护档仍取最严 —— 它报的是车况和链路数字，宁可平一点。
+         */
+        internal fun tempOf(persona: Persona): Double = when (persona) {
+            Persona.Guardian -> 0.3
+            Persona.Family -> 0.6
+            Persona.Assistant -> 0.5
         }
 
         val json = Json { ignoreUnknownKeys = true }
