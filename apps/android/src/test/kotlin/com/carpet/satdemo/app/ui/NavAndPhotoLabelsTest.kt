@@ -1,8 +1,11 @@
 package com.carpet.satdemo.app.ui
 
+import com.carpet.satdemo.app.AMapRoute
+import com.carpet.satdemo.app.AppRuntime
 import com.carpet.satdemo.app.DemoNavFeed
 import com.carpet.satdemo.app.PhotoOutcome
 import com.carpet.satdemo.app.PhotoReport
+import com.carpet.satdemo.core.protocol.GeodeticPosition
 import com.carpet.satdemo.core.protocol.NavFlags
 import com.carpet.satdemo.core.protocol.NavManeuver
 import com.carpet.satdemo.core.protocol.NavState
@@ -65,16 +68,34 @@ class NavAndPhotoLabelsTest {
         // 卡片渲染要能在低置信度下把距离打成杠，而不是续上一个值
         assertEquals("--", navSegLabel(st.segM, st.flags and NavFlags.LOW_CONF != 0))
         assertEquals("定位置信度低", navFlagsLine(st.flags))
-        assertTrue(navIdleLine(running = false).contains("开始一段演示"))
-        assertTrue(navIdleLine(running = true).contains("第一帧"))
+        assertTrue(navIdleLine(running = false, planning = false).contains("开始一段演示"))
+        assertTrue(navIdleLine(running = false, planning = false).contains("算路去车位"))
+        assertTrue(navIdleLine(running = true, planning = false).contains("第一帧"))
+        assertTrue(navIdleLine(running = false, planning = true).contains("在算路线"))
     }
 
     /** owner 11-30：「只有一个开始一段演示的按钮，并不能实际使用」——按下去之前就得知道这轮是什么 */
     @Test
     fun `导航卡把全程与节拍写在按钮旁边`() {
-        assertEquals("全程 3860 米 · 约 5 分 48 秒 · 每 1 秒一拍，到终点自动收", navRunNote(3860, 11.1))
-        assertTrue(navRunNote(DemoNavFeed.routeTotalM(), DemoNavFeed.SPEED_MPS).contains(DemoNavFeed.routeTotalM().toString()))
+        assertEquals("全程 3860 米 · 约 5 分 48 秒 · 每 1 秒一拍，到终点自动收", navRunNote(3860, 348L))
+        val demo = demoFeed()
+        assertTrue(navRunNote(demo.totalM, demo.totalSec).contains(DemoNavFeed.routeTotalM().toString()))
     }
+
+    /** 演示与真路线必须一眼分得开：卡上那句来源由源自己说，两边不许混成一句话 */
+    @Test
+    fun `演示路线与真路线的说法不共用一句`() {
+        val demo = demoFeed()
+        assertTrue(demo.sourceNote.startsWith("演示路线："))
+        // 公里数从 LEGS 现算，改了路线这句话自己跟着变（原来那处 const 写死 3.8 就是隐患）
+        assertTrue(demo.sourceNote.contains("${"%.1f".format(DemoNavFeed.routeTotalM() / 1000.0)} km"))
+        assertNull(navRoutePlanLine(AppRuntime.RoutePlan.Idle))
+        assertEquals("正在向高德算路线…", navRoutePlanLine(AppRuntime.RoutePlan.Planning))
+        val failed = navRoutePlanLine(AppRuntime.RoutePlan.Failed(AMapRoute.Reason.INVALID_KEY.line()))
+        assertTrue(failed.orEmpty().contains("10001"))
+    }
+
+    private fun demoFeed() = DemoNavFeed(GeodeticPosition.of(30.2741, 120.1551), "demo-y")
 
     @Test
     fun `屏那一半的三档说法互不混用`() {

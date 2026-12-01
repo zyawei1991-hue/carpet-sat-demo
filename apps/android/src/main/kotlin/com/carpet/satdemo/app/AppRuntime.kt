@@ -110,6 +110,22 @@ internal fun engineStopOutcome(response: String?): String {
 }
 
 /**
+ * 从 `BuildConfig` 长出内置的数字钥匙凭证（值只落根目录 `local.properties`，`.gitignore` 挡着不进仓库）。
+ * 三项缺一就算没配：宁可不接入，也不要拿一份残缺配置去发车辆指令。
+ */
+internal fun bakedDigitalKey(): XinyeCredentials? = try {
+    val license = BuildConfig.DIGITALKEY_LICENSE.takeIf { it.isNotBlank() }
+    val imei = BuildConfig.DIGITALKEY_IMEI.takeIf { it.isNotBlank() }
+    if (BuildConfig.DIGITALKEY_APPID.isBlank() || BuildConfig.DIGITALKEY_KEY.isBlank() || (license == null && imei == null)) {
+        null
+    } else {
+        XinyeCredentials(BuildConfig.DIGITALKEY_APPID, BuildConfig.DIGITALKEY_KEY, license, imei)
+    }
+} catch (_: Exception) {
+    null
+}
+
+/**
  * **连接层持有者，不属于任何页面。**
  *
  * §5.3 硬要求 #2 说"切场景时链路不能断"，靠的就是这件事：runtime、蜂窝/定位监听、
@@ -122,6 +138,13 @@ internal fun engineStopOutcome(response: String?): String {
  */
 class AppRuntime(
     private val host: Application,
+    /** 算路 key。默认烧在 `BuildConfig`（来自根目录 `local.properties` 的 `amap.key`），测试另给一个 */
+    private val amapKey: String = BuildConfig.AMAP_KEY,
+    /** 算路的取数口子（URL → 响应正文）。null = 走真 OkHttp；注一个假的就能不联网验完六种失败 */
+    private val routeFetcher: ((String) -> String)? = null,
+    /** 编进包的正式数字钥匙凭证。测试传 null，免得某台机器配了 local.properties 就把单测口径改掉 */
+    private val embeddedDigitalKey: XinyeCredentials? = bakedDigitalKey(),
+    /** 必须放最后：那批数字钥匙单测全靠 `AppRuntime(ctx) { credentials -> … }` 的尾随 lambda 写法 */
     private val digitalKeyClientFactory: ((XinyeCredentials) -> XinyeDigitalKeyClient)? = null,
 ) {
 
@@ -178,75 +201,97 @@ class AppRuntime(
     /**
      * 导航副屏（§3.1）。这个 [NavGuide] 在装配引擎时就注进去，`DemoEngine.snapshot()` 每拍读它的 current。
      *
-     * **它是演示数据源，不是真导航**：SDK 那一层要 key，key 不在仓库里，接不了默认包。
-     * 但指引/几何/撤帧这一整条链路和接了高德之后逐字段同形，屏侧可以现在就验收。
-     * 界面上必须挂「演示路线」，这是不假造的底线（同 [Availability.Mocked] 那档的规矩）。
+     * 一轮导航的数据源是 [navFeed]：演示源 [DemoNavFeed]（写死的杭州网格，不要 key）和真源
+     * [RouteNavFeed]（高德算出的折线 + 每拍定位投影）**顶同一个接口**，
+     * 所以归一化、抢拍、几何分帧、撤帧这一整条链路只有一条 —— 换来源不换验收。
+     * 卡上必须写清这一轮是哪个来源，这是不假造的底线（同 [Availability.Mocked] 那档的规矩）。
      */
     private var navGuide: NavGuide? = null
-    private var demoNav: DemoNavFeed? = null
 
-    /** 演示导航那一轮用的几何批次号。换一轮就是新 id，屏手里旧折线当场作废（nav-frame.md §5） */
-    private var demoNavShapeId: String? = null
-    private var demoNavPushedShape: String? = null
+    /** 这一轮的数据源。null = 没在导航。UI 读它的 [NavFeed.sourceNote] 和 [NavFeed.totalM]，不再自己写文案 */
+    private val _navFeed = MutableStateFlow<NavFeed?>(null)
+    val navFeed: StateFlow<NavFeed?> = _navFeed
 
-    /** 演示导航跑没跑着。UI 用它决定按钮是「开始一段演示导航」还是「停止」 */
-    private val _demoNavOn = MutableStateFlow(false)
-    val demoNavOn: StateFlow<Boolean> = _demoNavOn
+    /** 这一轮导航的几何批次号。换一轮就是新 id，屏手里旧折线当场作废（nav-frame.md §5） */
+    private var navShapeId: String? = null
+    private var navPushedShape: String? = null
 
-    /**
-     * 手机自己那一屏要画的指引。**不走 `runtime.status.snapshot.nav`**：那条要等服务 1 Hz 那圈在跑才有值，
+    /** 导航跑没跑着 = [navFeed] 有没有值，不留第二根状态（两根迟早各说各话）。
+     *
+     * 手机自己那一屏要画的指引**不走 `runtime.status.snapshot.nav`**：那条要等服务 1 Hz 那圈在跑才有值，
      * 而导航页打开的那一刻服务可能还没起 —— 点了「开始」而屏幕上什么都没有，就是 owner 说的"没反应"。
-     * 这一根由 [tickDemoNav] 当场填，起导航第一拍就有东西画。
+     * [navState] 由 [tickNav] 当场填，起导航第一拍就有东西画。
      */
-    private val _demoNavState = MutableStateFlow<NavState?>(null)
-    val demoNavState: StateFlow<NavState?> = _demoNavState
+    private val _navState = MutableStateFlow<NavState?>(null)
+    val navState: StateFlow<NavState?> = _navState
 
-    /** 这一轮演示路线的点数与帧数，导航页那行小字用它说"底图有没有发出去" */
-    private val _demoNavShape = MutableStateFlow<Pair<Int, Int>?>(null)
-    val demoNavShape: StateFlow<Pair<Int, Int>?> = _demoNavShape
+    /** 这一轮路线的点数与帧数，导航页那行小字用它说"底图有没有发出去" */
+    private val _navShape = MutableStateFlow<Pair<Int, Int>?>(null)
+    val navShape: StateFlow<Pair<Int, Int>?> = _navShape
 
-    /** 演示导航自己的走表协程。**只在导航那一轮活着**，停了就取消 —— 平时那圈 1 Hz 还是只有 DemoRuntime 一条 */
+    /** 算路这件事走到哪儿了。六种失败六种说法，全落在这根流上（§5「失败原因必须可分辨」） */
+    private val _routePlan = MutableStateFlow<RoutePlan>(RoutePlan.Idle)
+    val routePlan: StateFlow<RoutePlan> = _routePlan
+
+    /** 导航自己的走表协程。**只在导航那一轮活着**，停了就取消 —— 平时那圈 1 Hz 还是只有 DemoRuntime 一条 */
     private var navJob: Job? = null
+
+    /** 算路用的 HTTP 客户端。**留给真要算路那一刻再长**：构造期建它是给启动交税（同数字钥匙那条口径） */
+    private var routeClient: okhttp3.OkHttpClient? = null
+
+    /** 这台包有没有配算路服务。没配是事实、不是错误：演示路线照跑，卡上照实说 */
+    val amapConfigured: Boolean get() = amapKey.isNotBlank()
+
+    /** 这一轮要去的点。偏航自动重算靠它；没它（演示路线）就只报偏航、不重算 */
+    private var navDest: GeodeticPosition? = null
+    private var navDestLabel = ""
+    private var replans = 0
+    private var lastReplanMs = 0L
+    private var yawAnnounced = false
 
     /**
      * 起一轮演示导航。**导航不新起定时器**（§3.4）：节拍挂在 DemoRuntime 已有的 1 Hz 那一圈上，
-     * [tickDemoNav] 由 [startMonitors] 那条循环带着走。
+     * [tickNav] 由 [startMonitors] 那条循环带着走。
      */
-    fun startDemoNav(anchor: GeodeticPosition? = null) {
-        if (_demoNavOn.value) return
+    fun startDemoNav() {
+        if (_navFeed.value != null) return
+        beginNav(DemoNavFeed(currentOrFallbackPosition(), "demo-${System.currentTimeMillis().toString(36)}"))
+    }
+
+    private fun beginNav(feed: NavFeed) {
+        if (_navFeed.value != null) stopNav()
         val guide = navGuide ?: NavGuide().also { navGuide = it }
-        val origin = anchor ?: currentOrFallbackPosition()
-        val shapeId = "demo-${System.currentTimeMillis().toString(36)}"
-        demoNav = DemoNavFeed(origin, shapeId)
-        demoNavShapeId = shapeId
-        demoNavPushedShape = null
+        _navFeed.value = feed
+        navShapeId = feed.shapeId
+        navPushedShape = null
         guide.stop()
-        _demoNavOn.value = true
-        runtime.log("演示导航已启动：$DEMO_NAV_ROUTE_NOTE")
+        runtime.log("导航已启动：${feed.sourceNote}")
         // 起了就得当场有一帧下去，等满一秒就是"点了没反应"
-        tickDemoNav()
+        tickNav()
         runtime.pushState()
         navJob = scope.launch {
-            while (_demoNavOn.value) {
+            while (_navFeed.value != null) {
                 delay(1_000)
-                if (!_demoNavOn.value) break
-                tickDemoNav()
+                if (_navFeed.value == null) break
+                tickNav()
             }
         }
     }
 
     /** 停车/退出导航页：撤掉这一轮，`state.nav` 整个键从帧里消失，屏自动退回原来那一页 */
-    fun stopDemoNav() {
-        if (!_demoNavOn.value) return
-        _demoNavOn.value = false
+    fun stopNav() {
+        val feed = _navFeed.value ?: return
+        _navFeed.value = null
         navJob?.cancel()
         navJob = null
-        demoNav = null
-        _demoNavState.value = null
-        _demoNavShape.value = null
-        demoNavShapeId = null
+        _navState.value = null
+        _navShape.value = null
+        navShapeId = null
         navGuide?.stop()
-        runtime.log("演示导航已停止")
+        navDest = null
+        replans = 0
+        yawAnnounced = false
+        runtime.log("导航已停止（${feed.sourceNote}）")
         runtime.pushState()
     }
 
@@ -256,46 +301,182 @@ class AppRuntime(
      *
      * @return 这一拍有没有真的走（没起导航时 false，调用方不用管）
      */
-    fun tickDemoNav(): Boolean {
-        val feed = demoNav ?: return false
+    fun tickNav(): Boolean {
+        val feed = _navFeed.value ?: return false
         val guide = navGuide ?: return false
+        // 每拍先把当前定位交给源：演示源用不上，真源靠它把车贴到折线上
+        feed.onPosition(currentPosition())
         val reading = feed.tick(1.0)
         val tick = guide.onReading(reading)
-        _demoNavState.value = tick.state
+        _navState.value = tick.state
         // 几何只在一轮的第一拍发一次（形状分帧不属于 1 Hz 那一拍，走 command）
-        val shape = demoNavShapeId
-        if (shape != null && shape != demoNavPushedShape) {
-            demoNavPushedShape = shape
+        val shape = navShapeId
+        if (shape != null && shape != navPushedShape) {
+            navPushedShape = shape
             val frames = feed.shapeMessages(System.currentTimeMillis())
-            _demoNavShape.value = feed.shapePoints.size to frames.size
+            _navShape.value = feed.shapePoints.size to frames.size
             if (frames.isEmpty()) {
-                runtime.log("演示路线的几何一个点都没生成：屏上只有指引、没底图")
+                runtime.log("这一轮的几何一个点都没生成：屏上只有指引、没底图")
             } else {
                 runtimeRef?.server?.broadcast(frames)
-                runtime.log("演示路线几何已切 ${frames.size} 帧推给屏（同一屏只会留这一条线）")
+                runtime.log("路线几何已切 ${frames.size} 帧推给屏（同一屏只会留这一条线）")
             }
         }
         if (feed.arrived) {
-            runtime.log("演示导航到站")
-            stopDemoNav()
-        } else if (tick.urgent) {
-            // 抢拍：换动作、进最后 30 米、偏航、到站这几件事不能等下一拍
-            runtime.pushState()
+            runtime.log("导航到站")
+            stopNav()
+        } else {
+            if (reading.yawing) noticeYaw()
+            if (tick.urgent) {
+                // 抢拍：换动作、进最后 30 米、偏航、到站这几件事不能等下一拍
+                runtime.pushState()
+            }
         }
         return true
     }
 
-    /** 手机有定位就用当前位置起演示；没有就退回杭州默认点，和星历桩同一个口径 */
-    private fun currentOrFallbackPosition(): GeodeticPosition {
+    /**
+     * 偏航就重算，但**带节流**（`docs/AMAP-ROUTE-2026-11-30.md` §5）：一轮最多 [MAX_REPLAN] 次、
+     * 两次至少隔 [REPLAN_COOLDOWN_MS]。没节流的话，一条算错的线会让车每秒发一次 HTTP 请求刷爆配额，
+     * 而现场看到的仍是"重新规划中"永远不结束。超了就照实说一句不再重算。
+     */
+    private fun noticeYaw() {
+        val dest = navDest ?: return
+        val now = System.currentTimeMillis()
+        if (replans >= MAX_REPLAN || now - lastReplanMs < REPLAN_COOLDOWN_MS) {
+            if (!yawAnnounced) {
+                yawAnnounced = true
+                runtime.log("已偏离路线，但这一轮不再自动重算（已重算 $replans 次）：停止后重新「算路去车位」")
+            }
+            return
+        }
+        replans++
+        lastReplanMs = now
+        runtime.log("偏航：重新算路（这一轮第 $replans 次）")
+        planRoute(dest, navDestLabel, auto = true)
+    }
+
+    /**
+     * 算一次路（高德 Web 服务）并顺手起一轮真路线。
+     * **只在点「开始导航」这一刻算**：个人 key 有日配额与 QPS 上限，不在冷启动算、不做后台刷新（§5）。
+     *
+     * 失败不合成一句"算路失败"：[AMapRoute.Reason] 每一档指向不同的下一步，
+     * 合成一句，owner 就只能把五种病当一种病复测。
+     */
+    fun planRoute(dest: GeodeticPosition, destLabel: String, auto: Boolean = false) {
+        if (!amapConfigured) {
+            failRoute(AMapRoute.Reason.NO_KEY)
+            return
+        }
+        val origin = currentPosition()
+        if (origin == null) {
+            routeFailed("现在没有定位，算不出路线：到能收到 GPS 的地方再点，或先走演示路线")
+            return
+        }
+        if (!auto) {
+            navDest = dest
+            navDestLabel = destLabel
+            replans = 0
+            yawAnnounced = false
+        }
+        _routePlan.value = RoutePlan.Planning
+        if (!auto) say("在算路线…")
+        scope.launch(Dispatchers.IO) {
+            val outcome = try {
+                fetchRouteBody(AMapRoute.requestUrl(amapKey, origin, dest))
+            } catch (_: Exception) {
+                AMapRoute.Outcome.Failed(AMapRoute.Reason.NETWORK, "请求没出去")
+            }
+            withContext(Dispatchers.Main) {
+                when (outcome) {
+                    is AMapRoute.Outcome.Ok -> {
+                        _routePlan.value = RoutePlan.Ready(outcome.route, destLabel)
+                        // 高德一次能回好几条（strategy 10–20），我们取第一条 —— 这个数必须说出口
+                        val line = "路线算好了：${outcome.route.totalM} 米，约 ${(outcome.route.etaSec + 30) / 60} 分钟" +
+                            "（高德给了 ${outcome.route.candidates} 条，用的第 1 条；前往「$destLabel」）"
+                        val feed = RouteNavFeed(
+                            origin,
+                            "route-${System.currentTimeMillis().toString(36)}",
+                            outcome.route,
+                        )
+                        if (auto) applyReplanned(feed, line) else {
+                            say(line)
+                            beginNav(feed)
+                        }
+                    }
+                    is AMapRoute.Outcome.Failed -> failRoute(outcome.reason, outcome.info, outcome.code)
+                }
+            }
+        }
+    }
+
+    /** 取一版算路正文。非 2xx 记成 NETWORK 而不是 BAD_JSON —— 网络和结构是两种病 */
+    private fun fetchRouteBody(url: String): AMapRoute.Outcome {
+        routeFetcher?.let { return AMapRoute.parse(it(url)) }
+        val client = routeClient ?: okhttp3.OkHttpClient().also { routeClient = it }
+        val request = okhttp3.Request.Builder().url(url).build()
+        return client.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) AMapRoute.Outcome.Failed(AMapRoute.Reason.NETWORK, "HTTP ${resp.code}")
+            else AMapRoute.parse(resp.body?.string().orEmpty())
+        }
+    }
+
+    /**
+     * 重算成功：换一轮几何（新 `shape_id`，屏手里旧折线当场作废）但**不停表、不另起协程** ——
+     * 起了第二个定时器就是两个节拍互相踩（§3.4）。
+     */
+    private fun applyReplanned(feed: NavFeed, line: String) {
+        if (_navFeed.value == null) {
+            // 重算回来时导航已经停了：只报这一句，不偷偷起一轮新的
+            say(line)
+            return
+        }
+        say(line)
+        _navFeed.value = feed
+        navShapeId = feed.shapeId
+        navPushedShape = null
+        tickNav()
+        runtime.pushState()
+    }
+
+    /** 导航到"上次记下的车位" —— 车位是 WGS-84 原始值，和寻车共用同一份数据，不再另造假目的地 */
+    fun navToSavedSpot() {
+        val spot = _parkingSpot.value
+        if (spot == null) {
+            routeFailed("还没记过车位：先在车辆页记一个车位，或走演示路线")
+            return
+        }
+        planRoute(GeodeticPosition.of(spot.latDegrees, spot.lonDegrees), "车位 ${spot.describe()}")
+    }
+
+    private fun failRoute(reason: AMapRoute.Reason, info: String = "", code: String = "") =
+        routeFailed(reason.line(info, code))
+
+    private fun routeFailed(line: String) {
+        _routePlan.value = RoutePlan.Failed(line)
+        runtime.log(line)
+        say(line)
+    }
+
+    /** 算路这件事的状态 */
+    sealed class RoutePlan {
+        object Idle : RoutePlan()
+        object Planning : RoutePlan()
+        data class Ready(val route: PlannedRoute, val destLabel: String) : RoutePlan()
+        data class Failed(val line: String) : RoutePlan()
+    }
+
+    /** 手机现在的定位（WGS-84 原始值）。拿不到就返回 null，**不许编一个杭州点冒充 GPS** */
+    private fun currentPosition(): GeodeticPosition? {
         val g = runCatching { runtime.engine.snapshot().gnss }.getOrNull()
         val lat = g?.lat
         val lon = g?.lon
-        return if (lat != null && lon != null && (lat != 0.0 || lon != 0.0)) {
-            GeodeticPosition.of(lat, lon)
-        } else {
-            GeodeticPosition.of(30.2741, 120.1551)
-        }
+        return if (lat != null && lon != null && (lat != 0.0 || lon != 0.0)) GeodeticPosition.of(lat, lon) else null
     }
+
+    /** 起导航时的锚点：有定位用当前位置，没有退回杭州默认点（和星历桩同一个口径） */
+    private fun currentOrFallbackPosition(): GeodeticPosition =
+        currentPosition() ?: GeodeticPosition.of(30.2741, 120.1551)
 
     /**
      * 引擎建在 [CarpetApp] 起来的那一刻，不建在页面里 —— §5.3 硬要求 #2 要的就是这件事。
@@ -715,6 +896,17 @@ class AppRuntime(
         say("车况（示意数据）：" + parts.joinToString("，"))
     }
 
+    /**
+     * 数字钥匙凭证的唯一来源：**导入的文件优先，没有就用编译期内置的那一份**。
+     *
+     * owner 11-30 在多维表里下的令是「正式的就是之前发你的，直接写入APP」——现场每台手机
+     * 手导一次配置文件是白送的失败面（谁手上有那个文件、括号是全角还是半角，都会变成"没接入"）。
+     * 值仍只落根目录 `local.properties`（`.gitignore` 第 5 行），仓库里不出现，日志也不回显。
+     * 要换车或轮换 KEY，导入那份文件就覆盖内置，这条口子留着。
+     */
+    private fun currentDigitalKeyCredentials(): XinyeCredentials? =
+        readDigitalKeyCredentials() ?: embeddedDigitalKey
+
     private fun readDigitalKeyCredentials(): XinyeCredentials? {
         if (!digitalKeyFile.isFile) return null
         return try {
@@ -725,19 +917,14 @@ class AppRuntime(
     }
 
     private fun loadDigitalKeyClient(): XinyeDigitalKeyClient? {
-        if (!digitalKeyFile.isFile) {
+        val credentials = currentDigitalKeyCredentials() ?: run {
             digitalKeyClient = null
             digitalKeyFileStamp = null
             return null
         }
-        val stamp = DigitalKeyFileStamp(digitalKeyFile.lastModified(), digitalKeyFile.length())
+        // 缓存只在"文件那一份"上算：内置凭证是编译期常量，不会中途变，直接复用同一个客户端
+        val stamp = if (digitalKeyFile.isFile) DigitalKeyFileStamp(digitalKeyFile.lastModified(), digitalKeyFile.length()) else null
         digitalKeyClient?.let { if (digitalKeyFileStamp == stamp) return it }
-        val credentials = readDigitalKeyCredentials()
-        if (credentials == null) {
-            digitalKeyClient = null
-            digitalKeyFileStamp = null
-            return null
-        }
         return (digitalKeyClientFactory?.invoke(credentials) ?: defaultDigitalKeyClient(credentials)).also {
             digitalKeyClient = it
             digitalKeyFileStamp = stamp
@@ -746,8 +933,18 @@ class AppRuntime(
 
     fun digitalKeyConfigured(): Boolean = loadDigitalKeyClient() != null
 
-    /** 「配置可用」的唯一口径：文件在，且那三行读得出凭证。少一次网络、少一次建客户端 */
-    private fun digitalKeyUsable(): Boolean = digitalKeyFile.isFile && readDigitalKeyCredentials() != null
+    /**
+     * 现在用的凭证是**导入的那份**还是**编进包的那份**。
+     * 现场"换了文件却没生效"、"这台包怎么自己就通了"，靠这一句分清，不用回来问我。
+     */
+    fun digitalKeySourceLabel(): String = when {
+        readDigitalKeyCredentials() != null -> "导入的配置文件"
+        embeddedDigitalKey != null -> "内置（编译期烧进包）"
+        else -> "无"
+    }
+
+    /** 「配置可用」的唯一口径：拿得出凭证（导入的文件或内置的任一份）。少一次网络、少一次建客户端 */
+    private fun digitalKeyUsable(): Boolean = currentDigitalKeyCredentials() != null
 
     /**
      * 界面上"接没接入"的那一盏灯。**不给 UI 直接调 [digitalKeyConfigured]**：那一句会去摸文件系统
@@ -810,9 +1007,9 @@ class AppRuntime(
         } catch (_: Exception) {
             false
         }
-        // 「已接入」说的是这份配置真读得出凭证，不是文件落盘了。写进去一份残缺配置却报已接入，
-        // 卡上那句话就成了假信息。口径只在这一个地方定，别处不再各写一遍
-        _digitalKeyConfigured.value = ok && digitalKeyUsable()
+        // 「已接入」说的是这份凭证真能长出客户端，不是文件落盘了。写进去一份残缺配置却报已接入，
+        // 卡上那句话就成了假信息；反过来，导入失败也不该把内置那份说成没接入。口径只在这一处定
+        _digitalKeyConfigured.value = digitalKeyUsable()
         return ok
     }
 
@@ -1448,7 +1645,7 @@ class AppRuntime(
 
     fun probeDigitalKey() {
         if (_dk.value.probing) return
-        val credentials = readDigitalKeyCredentials()
+        val credentials = currentDigitalKeyCredentials()
         if (credentials == null) {
             say("数字钥匙未配置：在车辆页「数字钥匙」卡点「导入配置」，配置找合作方对接人要")
             return
@@ -2003,9 +2200,11 @@ class AppRuntime(
          */
         val PINNED = setOf("sos", "link")
 
-        /** 起演示导航时进日志的那句口径：话术和卡片上的「演示路线」是同一件事，两边不许一个说真一个说假 */
-        internal const val DEMO_NAV_ROUTE_NOTE =
-            "路线是编的演示折线（杭州文一西路一带 3.8 km），不是真路况；指引与几何帧的格式和接了导航 SDK 后完全一致"
+        /** 一轮导航最多自动重算几次。个人 key 的日配额是硬账，算错的线不能靠反复请求蒙对 */
+        internal const val MAX_REPLAN = 2
+
+        /** 两次自动重算的最小间隔（毫秒）。1 Hz 的拍里偏航会连着成立几十拍，没这个就会秒秒请求 */
+        internal const val REPLAN_COOLDOWN_MS = 20_000L
     }
 }
 

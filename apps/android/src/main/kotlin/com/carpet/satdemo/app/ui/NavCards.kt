@@ -9,19 +9,20 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.sp
+import com.carpet.satdemo.app.AppRuntime
 import com.carpet.satdemo.app.DemoNavFeed
+import com.carpet.satdemo.app.NavFeed
 import com.carpet.satdemo.core.protocol.NavFlags
 import com.carpet.satdemo.core.protocol.NavManeuver
 import com.carpet.satdemo.core.protocol.NavState
-import kotlin.math.roundToInt
 
 /**
  * 导航副屏卡（车辆页 · 出行段）。
  *
  * 卡上只画协议里真有的字段（`state.nav`，〔nav-frame.md §2〕），一处不添：
  * 手机这屏是圆屏导航页的镜像，两边读同一份 [NavState] —— 不是"两只嘴念同一句"，
- * 是同一句话画在两个地方。演示数据的诚实义务在文案里：标题挂「演示路线」，
- * 说明行直接抄 [AppRuntime.DEMO_NAV_ROUTE_NOTE]，不写"实时路况"那种词。
+ * 是同一句话画在两个地方。演示数据的诚实义务在文案里：那句"这是演示的"由 [NavFeed.sourceNote] 说，
+ * 卡上不写死公里数、不写"实时路况"那种词。
  */
 
 /** 动作 → 中文。表按 [NavManeuver] 声明序写全，enum 新加值时这里的 when 会编译不过 —— 那是故意的 */
@@ -72,18 +73,20 @@ internal fun navFlagsLine(flags: Int): String? {
 }
 
 /** 卡片主行：没有指引时说什么。每句都得是"下一步"，不是"这里空着" */
-internal fun navIdleLine(running: Boolean): String =
-    if (running) "正在起步，第一帧指引马上到"
-    else "点「开始一段演示」：圆屏切到导航页，这张卡跟着同一份数据走"
+internal fun navIdleLine(running: Boolean, planning: Boolean): String = when {
+    running -> "正在起步，第一帧指引马上到"
+    planning -> "在算路线：高德回来那一刻就起导航"
+    else -> "「开始一段演示」跑一条写死的折线；「算路去车位」走高德真路线"
+}
 
 /**
  * 全程那一句（owner 11-30：「只有一个开始一段演示的按钮，并不能实际使用」）。
  * 光有一个"开始"，用户按下去不知道要等多久、在等什么、什么时候算完 ——
- * 把**距离、时长、节拍**写在按钮旁边，这一轮才读得出是"演示 6 分钟的一条路线"，
- * 而不是一次按下去没下文的操作。数字全部从 [DemoNavFeed] 算，不在此手写第二份。
+ * 把**距离、时长、节拍**写在按钮旁边，这一轮才读得出下一步。数字全部从 [NavFeed] 算，
+ * 不在此手写第二份：写死的那一处改了、这一处没改，就是两侧各说各话。
  */
-internal fun navRunNote(totalM: Int, speedMps: Double): String {
-    val sec = (totalM / speedMps).roundToInt()
+internal fun navRunNote(totalM: Int, totalSec: Long): String {
+    val sec = totalSec.toInt()
     return "全程 $totalM 米 · 约 ${sec / 60} 分 ${sec % 60} 秒 · 每 1 秒一拍，到终点自动收"
 }
 
@@ -97,11 +100,22 @@ internal fun navScreenLine(clients: Int, ver: Int, on: Boolean): String? {
     }
 }
 
+/** 算路这件事在卡上怎么说。每种失败一句话说清下一步，不许合成一句"算路失败" */
+internal fun navRoutePlanLine(plan: AppRuntime.RoutePlan): String? = when (plan) {
+    AppRuntime.RoutePlan.Idle -> null
+    AppRuntime.RoutePlan.Planning -> "正在向高德算路线…"
+    is AppRuntime.RoutePlan.Ready -> null
+    is AppRuntime.RoutePlan.Failed -> plan.line
+}
+
 @Composable
 fun NavDemoCard(s: CardScope) {
-    val on by s.app.demoNavOn.collectAsState()
-    val nav by s.app.demoNavState.collectAsState()
-    val shape by s.app.demoNavShape.collectAsState()
+    val feed by s.app.navFeed.collectAsState()
+    val nav by s.app.navState.collectAsState()
+    val shape by s.app.navShape.collectAsState()
+    val plan by s.app.routePlan.collectAsState()
+    val spot by s.app.parkingSpot.collectAsState()
+    val on = feed != null
     val clients = s.app.runtime.status.value.clients
     val ver = s.app.screenProtocol
     val tone = when {
@@ -114,27 +128,38 @@ fun NavDemoCard(s: CardScope) {
         CardTitle(
             "导航副屏",
             icon = MIcons.nav,
-            trailing = if (on) "停止演示" else "开始一段演示",
-            trailingAction = { if (on) s.app.stopDemoNav() else s.app.startDemoNav() },
+            trailing = if (on) "停止" else "开始一段演示",
+            trailingAction = { if (on) s.app.stopNav() else s.app.startDemoNav() },
         )
         val st = nav
         if (st == null) {
-            // arrived 那一拍 AppRuntime 当场 stopDemoNav，nav 随即清空，这里的 null 分支就是收尾态
-            Text(navIdleLine(on), style = Type.Caption, color = Ink.TextLow)
+            // arrived 那一拍 AppRuntime 当场 stopNav，nav 随即清空，这里的 null 分支就是收尾态
+            Text(navIdleLine(on, plan is AppRuntime.RoutePlan.Planning), style = Type.Caption, color = Ink.TextLow)
         } else {
             NavGuideLines(st)
         }
-        // 文案和 AppRuntime.DEMO_NAV_ROUTE_NOTE 同一个口径，别再各写各的
-        Text("演示路线：按当前位置起的一条编的折线（约 3.8 公里），不是真路况。协议 v$ver。", style = Type.Caption, color = Ink.TextLow)
-        if (on) {
-            Text(
-                navRunNote(DemoNavFeed.routeTotalM(), DemoNavFeed.SPEED_MPS),
-                style = Type.Caption,
-                color = Ink.TextMid,
-            )
+        // 真路线与演示路线的分别由源自己说（NavFeed.sourceNote），卡上不写死公里数
+        val f = feed
+        Text(
+            (f?.sourceNote ?: "演示路线：" + DemoNavFeed.routeNote()) + " · 协议 v$ver",
+            style = Type.Caption,
+            color = Ink.TextLow,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
+            KeyAction(if (spot == null) "算路去车位（先记车位）" else "算路去车位") {
+                s.app.navToSavedSpot()
+            }
+        }
+        if (!s.app.amapConfigured) {
+            Text("这台包没配算路服务的 key（local.properties 的 amap.key）：真路线点不动，演示路线照跑。",
+                style = Type.Caption, color = Ink.TextLow)
+        }
+        navRoutePlanLine(plan)?.let { Text(it, style = Type.Caption, color = Ink.TextLow) }
+        if (f != null) {
+            Text(navRunNote(f.totalM, f.totalSec), style = Type.Caption, color = Ink.TextMid)
             st?.let {
-                val done = (DemoNavFeed.routeTotalM() - it.routeM).coerceIn(0, DemoNavFeed.routeTotalM())
-                ProgressBar(done.toFloat() / DemoNavFeed.routeTotalM(), Tone.Sat)
+                val done = (f.totalM - it.routeM).coerceIn(0, f.totalM)
+                ProgressBar(done.toFloat() / f.totalM.coerceAtLeast(1), Tone.Sat)
                 Text("已走 $done 米 · 剩 ${it.routeM} 米", style = Type.Mono, color = Ink.TextMid)
             }
         }

@@ -83,13 +83,14 @@
 
 ## 3. App 侧还没做（下一步，需要外部条件）
 
-1. **导航 SDK 适配器** —— 这是唯一真正阻塞上屏的一件。要做的是：
-   - 高德 `AMapNavi` 的 `onNaviInfoUpdate(NaviInfo)` → 填一个 `NavReading`。
-     **码表映射表写在这层**（`nav-frame.md` §3 那张对齐表），别漏进 `core`。
-   - 偏航重算回调（`onCalculateRouteFailure` / yaw）→ `yawing = true`，重算完成换 `shape_id`。
-   - **需要 API key**，key 不在仓库里，也不该在。所以这一层在 `apps/android`，
-     `core` 一行都不引 SDK —— 否则 `DemoEngine` 那条「纯 JVM 跑完整条业务链」当场作废，
-     导航就没法在单测里验。
+1. **导航 SDK 适配器** —— **11-30 改走 Web 服务，这条按新方案落地了一半**：
+   `apps/android/…/app/AMapRoute.kt`（算路 + `action`→`NavManeuver` 映射表，就落在这层，
+   `core` 一个字不引高德）+ `AMapGeo.kt`（GCJ-02↔WGS-84）+ `RouteNavFeed.kt`（GPS 投影到折线）。
+   **不装 SDK 的两条理由**：aar+so 是十兆量级，直接破「APK 不许变大」；SDK 类型进不了 `core`，
+   否则 `DemoEngine` 那条「纯 JVM 跑完整条业务链」当场作废。代价说清：HTTP 只给一条算好的路线，
+   没有实时引导拍，所以"车走到哪儿"是我们自己把定位投影到折线上算的。
+   方案、坑（`extensions=all`、经度在前、GCJ-02 偏移 50~700 m）、配额与条款边界见
+   **`docs/AMAP-ROUTE-2026-11-30.md`**。剩下的只是 owner 的 key 一到位就能真算。
 2. **路线点采样**：SDK 给的是整条路线的 `coordList`，要按走廊裁窗（建议以车为心、
    前后各 ~500 米、约 5 米采样 ≈ 200 点）再喂 `NavShapes.project`。
    `MAX_POINTS = 512`、超 int16 范围整条丢，这两条已经钉在生成侧。

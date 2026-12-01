@@ -35,8 +35,11 @@ import org.robolectric.annotation.GraphicsMode
  * 「数字钥匙」这张整合卡（owner 11-30：「应该把数字钥匙功能整合到一起，现在还是太乱了。
  * 然后说要上传配置文件是啥意思？哪里去搞配置文件？」）。
  *
- * 三件事在这里各测一次：**入口唯一**（导入配置在卡上，不在常用操作那记按钮后面偷偷弹选择器）、
+ * 三件事在这里各测一次：**入口唯一**（导入配置在卡上，不在常用操作那按钮后面偷偷弹选择器）、
  * **答案在屏**（配置从哪来这句话必须看得见，不是等人问）、**未接入也渲染**（藏掉它，用户连"要什么"都看不到）。
+ *
+ * 每处都传 `embeddedDigitalKey = null`：正式凭据现在编在包里，不掐掉的话"未接入"这几条
+ * 只在没配 `local.properties` 的机器上才绿 —— 单测不该看构建机的配置改口。
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -57,7 +60,7 @@ class DigitalKeyCardTest {
     @Test
     fun unconfiguredCardStatesWhereTheConfigComesFromAndOwnsTheImporter() {
         configFile.delete()
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
         try {
             compose.setContent {
                 CarpetTheme { DigitalKeyCard(CardScope(app, app.status.value)) }
@@ -85,7 +88,7 @@ class DigitalKeyCardTest {
     /** 配置导入后卡上的措辞必须当场换掉——还写着"未接入"就等于告诉用户刚才那一下没生效 */
     @Test
     fun importedConfigFlipsTheCardWithoutEchoingTheKey() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
         try {
             configFile.delete()
             compose.setContent {
@@ -109,7 +112,7 @@ class DigitalKeyCardTest {
     @Test
     fun sceneActionsPointsAtTheCardInsteadOfLaunchingAPicker() {
         configFile.delete()
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
         try {
             compose.setContent {
                 CarpetTheme { SceneActions(listOf("寻车", "远程熄火", "报一下车况"), app) }
@@ -130,7 +133,7 @@ class DigitalKeyCardTest {
     /** 寻车优先念合作方定位：那是"车现在在哪"，手机记的车位只是"我上次停在哪" */
     @Test
     fun findCarPrefersThePartnerPositionOverTheManualSpot() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
         try {
             compose.setContent { CarpetTheme { androidx.compose.material3.Text("ready") } }
             compose.runOnIdle { app.findCar() }
@@ -141,7 +144,7 @@ class DigitalKeyCardTest {
             app.release()
         }
         // 走真那条自检路（假 transport，不出网）拿到定位，再问一次寻车
-        val wired = AppRuntime(ApplicationProvider.getApplicationContext()) { credentials ->
+        val wired = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { credentials ->
             XinyeDigitalKeyClient(credentials, transport = { request ->
                 when (request.url.encodedPath) {
                     "/api/auth" -> response(

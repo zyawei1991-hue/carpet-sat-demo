@@ -89,6 +89,7 @@ fun DigitalKeyCard(s: CardScope) {
         )
         Text(dkAccessLine(configured, dk.probing), style = Type.Caption, color = Ink.TextLow)
         if (!configured) Text(DK_SOURCE_NOTE, style = Type.Caption, color = Ink.TextMid)
+        else Text("凭证来源：" + s.app.digitalKeySourceLabel(), style = Type.Caption, color = Ink.TextMid)
         Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
             KeyAction(if (configured) "换一份配置" else "导入配置") {
                 app.say(if (configured) "换配置：新文件读不到会保留原来那份" else "选择合作方给的配置文本文件（appid / key / imei）")
@@ -152,7 +153,7 @@ fun DigitalKeyCard(s: CardScope) {
 
 /** 48dp 触摸下限的同一条纪律（见 SceneShell 的 MiniAction）：文字动作要撑到手指够得着 */
 @Composable
-private fun KeyAction(label: String, onClick: () -> Unit) {
+internal fun KeyAction(label: String, onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
         modifier = Modifier.defaultMinSize(minHeight = 48.dp),

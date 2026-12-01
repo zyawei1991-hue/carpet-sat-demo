@@ -83,7 +83,7 @@ class DigitalKeyActionTest {
     @Test
     fun remoteEngineStopUsesRealActionAndMissingConfigIsVisible() {
         configFile.delete()
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
         try {
             compose.setContent { CarpetTheme { SceneActions(listOf("寻车", "远程熄火", "报一下车况"), app) } }
             compose.waitForIdle()
@@ -121,7 +121,7 @@ class DigitalKeyActionTest {
     @Test
     fun configuredFileChangesOnlyTheEngineStopStatus() {
         configFile.writeText(validConfig)
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
         try {
             compose.setContent { CarpetTheme { SceneActions(listOf("寻车", "远程熄火", "报一下车况"), app) } }
             compose.waitForIdle()
@@ -135,7 +135,7 @@ class DigitalKeyActionTest {
 
     @Test
     fun configImportRejectsInvalidAndOversizedFilesWithoutReplacingGoodConfig() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
         try {
             assertTrue(app.importDigitalKeyText(validConfig))
             assertEquals(validConfig, configFile.readText())
@@ -152,7 +152,7 @@ class DigitalKeyActionTest {
     fun ambiguousEngineStopNeverResendsUntilPermissionIsCycled() {
         configFile.writeText(validConfig)
         val sends = AtomicInteger()
-        fun fakeApp() = AppRuntime(ApplicationProvider.getApplicationContext()) { credentials ->
+        fun fakeApp() = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { credentials ->
             XinyeDigitalKeyClient(credentials, transport = { request ->
                 when {
                     request.url.encodedPath.endsWith("/auth") -> response(
@@ -215,7 +215,7 @@ class DigitalKeyActionTest {
         configFile.writeText(validConfig)
         val sends = AtomicInteger()
         val receipts = AtomicInteger()
-        fun fakeApp() = AppRuntime(ApplicationProvider.getApplicationContext()) { credentials ->
+        fun fakeApp() = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { credentials ->
             XinyeDigitalKeyClient(credentials, transport = { request ->
                 when {
                     request.url.encodedPath.endsWith("/auth") -> response(
@@ -272,7 +272,7 @@ class DigitalKeyActionTest {
         val sends = AtomicInteger()
         val sendEntered = CountDownLatch(1)
         val releaseSend = CountDownLatch(1)
-        fun fakeApp() = AppRuntime(ApplicationProvider.getApplicationContext()) { credentials ->
+        fun fakeApp() = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { credentials ->
             XinyeDigitalKeyClient(credentials, transport = { request ->
                 when {
                     request.url.encodedPath.endsWith("/auth") -> response(
@@ -321,7 +321,7 @@ class DigitalKeyActionTest {
         configFile.writeText(validConfig)
         val sends = AtomicInteger()
         lateinit var app: AppRuntime
-        app = AppRuntime(ApplicationProvider.getApplicationContext()) { credentials ->
+        app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { credentials ->
             XinyeDigitalKeyClient(
                 credentials,
                 transport = { request ->
@@ -364,7 +364,7 @@ class DigitalKeyActionTest {
     @Test
     fun engineStopConfirmationDrivesParkingSpotAndStaysHonestWithoutFix() {
         configFile.writeText(validConfig)
-        val app = AppRuntime(ApplicationProvider.getApplicationContext()) { credentials ->
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { credentials ->
             XinyeDigitalKeyClient(credentials, transport = { request ->
                 when {
                     request.url.encodedPath.endsWith("/auth") -> response(
@@ -404,7 +404,7 @@ class DigitalKeyActionTest {
     fun configImportSelfCheckIsReadOnlyAndNeverSendsAnInstruction() {
         configFile.writeText(validConfig + "\nimei=863082071686561\n")
         val paths = mutableListOf<String>()
-        val app = AppRuntime(ApplicationProvider.getApplicationContext()) { credentials ->
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { credentials ->
             assertEquals("863082071686561", credentials.imei)
             XinyeDigitalKeyClient(credentials, transport = { request ->
                 paths += request.url.encodedPath
@@ -441,7 +441,7 @@ class DigitalKeyActionTest {
     fun historyIdOnlyAttemptDoesNotPretendToQueryReceipt() {
         configFile.writeText(validConfig)
         val paths = mutableListOf<String>()
-        val app = AppRuntime(ApplicationProvider.getApplicationContext()) { credentials ->
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { credentials ->
             XinyeDigitalKeyClient(credentials, transport = { request ->
                 paths += request.url.encodedPath
                 when (request.url.encodedPath) {
@@ -481,7 +481,7 @@ class DigitalKeyActionTest {
     fun persistedAttemptWithoutUuidSourceNeverQueriesReceipt() {
         configFile.writeText(validConfig)
         val paths = mutableListOf<String>()
-        val app = AppRuntime(ApplicationProvider.getApplicationContext()) { credentials ->
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { credentials ->
             XinyeDigitalKeyClient(credentials, transport = { request ->
                 paths += request.url.encodedPath
                 error("回执编号来源不明时不得出网")

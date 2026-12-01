@@ -3,17 +3,20 @@
 > 出处：owner 2026-11-30 在群里说「高德 key 你需要就接呗，我可以帮你收手机号验证码」。
 > 这一篇是接法本身，顺带记一处**对已批准方案的偏差**：`APP-CHANGES-2026-11-25-nav-screen.md` §3.1
 > 写的是高德 `AMapNavi.onNaviInfoUpdate`，这里改成 Web 服务 HTTP 接口。理由在 §1。
-> 规矩不变：不假造、`core` 不引外部 SDK、失败原因必须可分辨。（「APK 不许变大」这条已于
-> 11-30 由 owner 取消——「Apk不许变大是谁定的啊，取消这条，继续接入高德」；§1 的体积红线相应作废，
-> 只作历史记录。）
+> 规矩不变：不假造、`core` 不引外部 SDK、失败原因必须可分辨。
+> **11-30 13:18 owner 在多维表取消「APK 不许变大」这条**（原话：「Apk不许变大是谁定的啊，取消这条，继续接入高德」），
+> 所以 §1 第 1 条从"红线"降级成"权衡"——写在这篇里是为了让下一个读的人知道当时是按什么做的判断。
 
 ## 1. 为什么不是导航 SDK（这一节就是偏差说明）
 
 §3.1 当初按 `AMapNavi` 设计，是因为它是唯一能给"实时引导回调"的那一层。真到要接的时候有三件事挡在前面：
 
-1. **体积红线**。当前 debug 包 **19,294,074 B**，仓库基线 19,829,210 B —— 余量 53 万字节。
-   高德导航 SDK 是"地图 + 定位 + 引导 + 渲染"一整包（aar 带 native `.so`），量级在十兆以上。
-   装它必然破红线，而这条线是硬口径，不是"这次特殊情况可以"。
+1. **体积（owner 已取消这条）**。当时 debug 包 **19,294,074 B**，仓库基线 19,829,210 B —— 余量 53 万字节，
+   高德导航 SDK 那"地图 + 定位 + 引导 + 渲染"一整包（aar 带 native `.so`，十兆量级）必然顶穿，
+   而这条当时是硬口径。**现在它不是口径了**，于是这一条只剩"值不值得为省十兆放弃一次算路"的权衡意思。
+   剩下两条不受影响，所以这一版仍然先交 Web 服务；要上 SDK 拿实时引导，需要的是
+   **Android 平台的 key（包名 `com.carpet.satdemo.app` + 签名 SHA1）**，和 §8 让用户建的那把 Web 服务 key 不是同一把。
+
 2. **`core` 的纯度**。§3.1 已经钉死「`core` 一行都不引 SDK，否则 `DemoEngine` 那条『纯 JVM 跑完整条业务链』当场作废」。
    SDK 类型一旦漏进 `NavReading`，导航就没法在单测里验。
 3. **Web 服务只需要已经在用的东西**。`core/build.gradle.kts` 里 `api com.squareup.okhttp3:okhttp:4.12.0`
@@ -110,6 +113,10 @@
    每次定位一算，1 Hz 下开销可忽略。
 2. **只在两处转**：① 把起终点转成 GCJ02 再发给高德；② 把 GPS 的 WGS84 转成 GCJ02 再投影到高德的折线上。
    折线本身不转换、不回写、不进协议 —— 存出去的一律还是 WGS84，别把偏移灌进 `GeodeticPosition`。
+   **落地时这一条收成"一处转"**：`RouteNavFeed` 在拿到回包那一刻把整条折线 `gcjToWgs` 一次，
+   此后投影、锚点、`NavShapes` 全在 WGS-84 里，每拍不再做任何偏移。
+   代价是反向近似的 <1 m 残差进了几何本身（相对 10 米采样可忽略）；
+   换来的是**少一处能写反方向的每拍转换，且 GCJ-02 出不了那一层** —— 屏、协议、日志看到的坐标一律 WGS-84。
 3. 境外点不偏移（算法自带"是否在中国范围外"的判断，不要自己写死边界）。
 4. 反向（GCJ02→WGS84）用"正向偏移量取负、再迭代一次"的近似，误差 <1 m，够投影用。
 
@@ -131,8 +138,9 @@
 
 ## 6. key 放在哪儿（口径：不进仓库、不回显）
 
-- 编译期从 `apps/android/local.properties` 读 `AMAP_KEY=`。`.gitignore` 第 5 行已经挡了 `local.properties`，
-  所以 key 天然不进仓库。读不到就 `BuildConfig` 给空串，界面照实说"这台包没配路线服务"。
+- 编译期从**根目录** `local.properties` 读 `amap.key=`（和 `maomao.apiKey` / `azure.speechKey` 同一套 `bakedField`），
+  落进 `BuildConfig.AMAP_KEY`。`.gitignore` 第 5 行已经挡了 `local.properties`，所以 key 天然不进仓库。
+  读不到就 `BuildConfig` 给空串，界面照实说"这台包没配路线服务"、只给演示路线。
 - **界面、日志、报错、崩溃堆栈都不许出现 key 原文**。URL 是敏感的，日志只打 host + path，不打 query。
 - 一个要 owner 拍的取舍：编进 APK 的 key，反编译能拿走，靠控制台配额和随时停用兜。
   如果不接受，改成走数字钥匙那张「导入配置」私有目录（APK 永不含 key，代价是现场每台手导一次）。
@@ -141,20 +149,39 @@
 
 ## 7. 落地顺序（每步都带自证）
 
-1. `AMapGeo.kt` —— WGS84↔GCJ02，纯函数 + §4 那三条测试。**没有它后面全是错的，所以先做它。**
-2. `AMapRoute.kt` —— URL 构造、`polyline` 解析（经度在前）、`action`/`assistant_action` 映射、
-   `status/info` 分类。**解析器和映射写成纯函数**，用 §2.1 的语料和文档样例测，不联网也能全绿。
-3. `NavFeed` 接口 —— 把 `DemoNavFeed` 现在被 `tickDemoNav()` 用到的那几个成员提成接口，
-   `RouteNavFeed` 顶同一位置。`tickDemoNav()` 每拍先把当前定位喂给 feed（演示源忽略，真源用它投影）。
-4. `AppRuntime.planRoute()` —— OkHttp 真调用、失败四张脸、无 key 直说。
-5. 导航卡文案 —— 有真路线时标题那行从「演示路线」换成真路线并写清起终点；无 key 时保持现在的文案。
-   **两个来源不许混成一句话**：卡上写的是真算出来的米数还是写死的 3860 米，必须一眼能分。
-6. 出包后 `assembleDebug` 称体积。预期增量 <10 KB；真涨了说明依赖被谁顺带拉进来了，回来查这一步。
+1. ✅ `AMapGeo.kt` —— WGS84↔GCJ02，纯函数 + §4 那三条测试（杭州偏移 100~900 m 且不为 0、巴黎原样、
+   往返 <1 m、杭州与北京偏移不同）。`AMapGeoTest` 4 条绿。
+2. ✅ `AMapRoute.kt` —— URL 构造（带 `extensions=all`）、`polyline` 解析（经度在前）、
+   `action`/`assistant_action` 映射、`status/info` 分类，全是纯函数；`logLine()` 单独一条测试钉住"日志里不许有 key="。
+   `AMapRouteTest` 14 条绿：14 个动作词 + 37 个辅助动作全覆盖、认不出的词回 null、
+   **十种失败面两两不同句**、两条 path 时报 `candidates=2`。
+3. ✅ `NavFeed` 接口（`apps/android/…/app/NavFeed.kt`）—— `anchor / shapeId / totalM / totalSec / arrived /
+   shapePoints / sourceNote / tick / shapeMessages / onPosition`。`DemoNavFeed` 与 `RouteNavFeed` 都实现它，
+   `AppRuntime.tickNav()` 每拍先 `feed.onPosition(currentPosition())` 再 `feed.tick(1.0)`：
+   演示源忽略定位，真源靠它把车贴到折线上。**一条链路两个来源**，不是两条代码路径。
+   `RouteNavFeedTest` 5 条绿，其中「同一辆车在路上却报偏航」那条就是坐标系没折回的探测器。
+4. ✅ `AppRuntime.planRoute(dest, destLabel, auto)` —— `Dispatchers.IO` 上真调用，
+   `RoutePlan`（Idle / Planning / Ready / Failed）一根流说到底；无 key、无定位、HTTP 非 2xx、
+   解析失败各自一句。**取数注了口子**（构造参数 `routeFetcher`，同数字钥匙的 `transport` 注入法），
+   所以四种失败面和偏航节流都能在 JVM 里验，不必联网。
+   偏航这一版**会**自动重算，但带节流：一轮最多 `MAX_REPLAN = 2` 次、两次至少隔 20 秒，
+   超了就在日志里说明"不再自动重算" —— 屏上那句「重新规划中」因此是有下文的话，不是空头 promise。
+   重算成功换的是**新 `shape_id` 的一轮**（屏手里旧折线当场作废），且复用同一条 1 Hz 协程，不起第二个定时器。
+   目的地这一版接的是**已记下的车位**（`navToSavedSpot()`）——
+   那是仓库里真有的 WGS-84 数据，和寻车同源，不再另造一个假目的地。
+   **没做**：§5 说的进程内算路缓存。这版每点一次算一次，因为现场更需要看得清的是调用次数本身。
+5. ✅ 导航卡文案 —— 那句来源由 `NavFeed.sourceNote` 说，卡上**不再写死 3.8 公里**
+   （原来 `AppRuntime.DEMO_NAV_ROUTE_NOTE` 那个 const 已删：改了 LEGS 而文案没跟着改就是两侧各说各话）；
+   全程与时长读 `totalM`/`totalSec`，无 key 时明说"这台包没配算路服务的 key…演示路线照跑"。
+6. ⏳ 出包后 `assembleDebug` 称体积。**这条从"红线"降成"照旧称"**（owner 11-30 13:18 取消体积口径，
+   见 `APP-CHANGES-2026-11-30.md` §1），但增量仍是有效信息：预期 <10 KB，真涨说明依赖被谁顺带拉进来了。
 
 ## 8. 需要 owner 做的三件事
 
 1. 注册/登录 `https://console.amap.com`（手机号 + 验证码）。
 2. **实名认证** —— 个人认证要身份证和人脸，这一步只能本人点，我代不了。
 3. 应用管理 → 创建应用 → 添加 Key，**服务平台选「Web 服务」**。
-   不要选"Android 平台"：那一档要包名 + 签名 SHA1，是给 SDK 用的，我们走 HTTP 用不上。
+   这一把就是本篇接口要的那把。**别选"Android 平台"**：那一档要包名 + 签名 SHA1，是给 SDK 用的，
+   现在这套 HTTP 用不上。（11-30 更新：体积口径取消后，**实时引导**这条路要的就是那把 Android key——
+   如果您要，同一个应用下再加一把即可，包名 `com.carpet.satdemo.app`、SHA1 我从签名 keystore 取给您。）
    key 请**私信**发我 —— 群里发会留在聊天记录里，而"key 不回显"是硬口径。

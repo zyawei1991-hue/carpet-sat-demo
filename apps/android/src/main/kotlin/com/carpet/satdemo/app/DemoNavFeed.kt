@@ -22,10 +22,10 @@ import kotlin.math.sin
  * 屏上收到的 `state.nav` 和接了高德之后逐字段同形。界面上挂着「演示路线」，不许装作真导航（不假造）。
  */
 class DemoNavFeed(
-    val anchor: GeodeticPosition,
-    val shapeId: String,
+    override val anchor: GeodeticPosition,
+    override val shapeId: String,
     private val speedMps: Double = SPEED_MPS,
-) {
+) : NavFeed {
     /** 一段路：航向（罗盘度）、长度、进入这一段要做的动作、路名、段类型 */
     data class Leg(
         val headingDeg: Double,
@@ -36,10 +36,14 @@ class DemoNavFeed(
     )
 
     private var distM = 0.0
-    var arrived = false
+    override var arrived = false
         private set
 
-    val totalM: Int get() = routeTotalM()
+    override val totalM: Int get() = routeTotalM()
+
+    override val totalSec: Long get() = (routeTotalM() / speedMps).roundToInt().toLong()
+
+    override val sourceNote: String get() = "演示路线：" + routeNote()
 
     /** 沿路线走到哪了（米）。测试和进度显示都读这个，不再各算一遍 */
     val traveledM: Double get() = distM
@@ -81,7 +85,7 @@ class DemoNavFeed(
     }
 
     /** 每拍调用一次：车往前开 speed×dt，返回这一拍的读数；到终点后置 arrived */
-    fun tick(dtSec: Double): NavReading {
+    override fun tick(dtSec: Double): NavReading {
         if (arrived) return reading()
         distM += speedMps * dtSec
         if (distM >= totalM) {
@@ -112,11 +116,11 @@ class DemoNavFeed(
     }
 
     /** `nav_shape` 的载荷：锚点 ENU 投影。超 int16 或超点数上限会得空表，调用方照实报 */
-    val shapePoints: List<NavPoint> by lazy {
+    override val shapePoints: List<NavPoint> by lazy {
         NavShapes.project(anchor, routePath, LEGS.flatMap { leg -> List(pointsPerLeg(leg.lenM)) { leg.type } })
     }
 
-    fun shapeMessages(tsMs: Long): List<ScreenMessage> =
+    override fun shapeMessages(tsMs: Long): List<ScreenMessage> =
         NavShapes.commands(shapeId, anchor, shapePoints, tsMs)
 
     private fun pointsPerLeg(lenM: Int) = ceil(lenM / SAMPLE_M.toDouble()).roundToInt()
@@ -140,6 +144,14 @@ class DemoNavFeed(
 
         /** 全程长度。**界面上那一行读这个**，别在卡片里再手写一遍公里数 —— 改了 LEGS 而文案没跟着改，就是两侧各说各话 */
         fun routeTotalM(): Int = LEGS.sumOf { it.lenM }
+
+        /**
+         * 那句"这是演示的"的话术。**日志和卡片都读它**，公里数从 [routeTotalM] 现算 ——
+         * 手写一个 3.8 而 LEGS 改了，就是两侧各说各话（`AppRuntime` 里原来那份 const 就是这么个隐患）。
+         */
+        fun routeNote(): String =
+            "路线是编的演示折线（杭州文一西路一带 ${"%.1f".format(routeTotalM() / 1000.0)} km），" +
+                "不是真路况；指引与几何帧的格式和接了高德之后完全一致"
 
         /**
          * 演示路线：一条 3.8 km 的西湖周边折线，六个路口覆盖直行/右转/左转/微左/匝道五档，

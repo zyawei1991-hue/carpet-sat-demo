@@ -27,8 +27,8 @@ android {
         // 星历 SDK 要 26（基础通信 SDK 只要 24），装到 24/25 上是 native 库起不来，不是少个功能
         minSdk = 26
         targetSdk = 34
-        versionCode = 129190
-        versionName = "1.29.19"
+        versionCode = 129200
+        versionName = "1.29.20"
 
         // 星历 aar 只带 arm64-v8a 的 libdecodeutil.so。真机都是 arm64，
         // 但别在这里加 abiFilters 之外的假设：换了 SoC 就得回来改
@@ -42,11 +42,26 @@ android {
         // 密钥因此进得了 APK，这是刻意的取舍：它原本就要落到手机上才能用。
         val baked = Properties().apply {
             rootProject.file("local.properties").takeIf { it.exists() }?.let { f ->
-                f.inputStream().use { load(it) }
+                // 必须按 UTF-8 读：`Properties.load(InputStream)` 只会解 ISO-8859-1 和 \uXXXX，
+                // 数字钥匙的 appid 是中文登录名（全角括号），走 InputStream 会把名字烧成乱码，
+                // 于是鉴权静默 10004 —— 看着像 key 不对，其实是编码不对
+                f.reader(Charsets.UTF_8).use { load(it) }
             }
         }
-        fun bakedField(key: String): String =
-            "\"" + (baked.getProperty(key) ?: "").replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        fun bakedField(key: String): String {
+            val sb = StringBuilder("\"")
+            (baked.getProperty(key) ?: "").forEach { c ->
+                when {
+                    c == '\\' -> sb.append("\\\\")
+                    c == '"' -> sb.append("\\\"")
+                    // 非 ASCII 一律出 \uXXXX：BuildConfig 是 javac 编出来的，别让中文登录名
+                    // 依赖源文件编码；javac 认 \uXXXX，任何编码下都是同一个字
+                    c.code > 0x7f -> sb.append("\\u").append("%04X".format(c.code))
+                    else -> sb.append(c)
+                }
+            }
+            return sb.append('"').toString()
+        }
         buildConfigField("String", "AI_BASE_URL", bakedField("maomao.baseUrl"))
         buildConfigField("String", "AI_API_KEY", bakedField("maomao.apiKey"))
         buildConfigField("String", "AI_MODEL", bakedField("maomao.model"))
@@ -57,6 +72,18 @@ android {
         // 硅基流动 ASR（手机侧语音输入）：同上只落 local.properties，没配就退成空串，
         // 麦克风按钮退回"未接"的提示语，链路自动跳过
         buildConfigField("String", "SILICONFLOW_ASR_KEY", bakedField("siliconflow.asrKey"))
+        // 高德路径规划（Web 服务）的 key：同上只落 local.properties（gitignore 第 5 行）。
+        // 没配就退成空串，导航卡照实说"这台包没配路线服务"、只给演示路线，
+        // 不许悄悄把算路失败显示成"正在算"（docs/AMAP-ROUTE-2026-11-30.md §6）
+        buildConfigField("String", "AMAP_KEY", bakedField("amap.key"))
+        // 数字钥匙正式凭据：owner 11-30 在多维表下令「正式的就是之前发你的，直接写入APP」，
+        // 现场就不必每台手机手导一次配置文件（那是白送的失败面）。值仍只落 local.properties，
+        // 仓库里不出现；应用私有目录里那份导入配置若存在则覆盖内置，换车/轮换 KEY 走这条路。
+        // 风险照实记在 docs/APP-CHANGES-2026-11-30.md：反编译能拿走这把能熄火的钥匙
+        buildConfigField("String", "DIGITALKEY_APPID", bakedField("digitalkey.appid"))
+        buildConfigField("String", "DIGITALKEY_KEY", bakedField("digitalkey.key"))
+        buildConfigField("String", "DIGITALKEY_IMEI", bakedField("digitalkey.imei"))
+        buildConfigField("String", "DIGITALKEY_LICENSE", bakedField("digitalkey.licenseNumber"))
     }
 
     signingConfigs {
