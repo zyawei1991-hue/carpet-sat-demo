@@ -156,7 +156,7 @@
 - **转写/推屏打点加了两个锚点**（`docs/PIPECAT-BORROW-APPLIED-2026-12-01.md` §3）：
   `TurnTrace.asrDone(turnId, spokeEndMs?, finalSignal)` 出 TTFS、`firstAudio` 一并出 TTFA；
   屏侧没报「说完时刻」就明写「TTFS 未称」，不拿识别完冒充说完；默认调用形状不变（老口径不多打一行）。
-  `ai` 包 136 条 0 红（新转写口径 3 条**先红过**：红的是我自己写错的期望——TTFA 我按 5500 断言、实际 13500−6200=7300；另一条我断言默认形状下 `asrDone` 该打一行，而老口径 `asrDone` 本来不打字。两处都改测试、不动实现）。全量 :core:test + :app:testDebugUnitTest 见本节末。
+  `ai` 包 136 条 0 红（新转写口径 3 条**先红过**：红的是我自己写错的期望——TTFA 我按 5500 断言、实际 13500−6200=7300；另一条我断言默认形状下 `asrDone` 该打一行，而老口径 `asrDone` 本来不打字。两处都改测试、不动实现）。全量重跑结果：**core 470 条 0 红**（`core/build/test-results`，16:37 那批）；**app 142 条里 1 条红**：`SosConfirmationTest.confirmationBlocksTabsAndBackCancels`，报 `AppNotIdleException: Compose did not get idle after 1 attempts in 60 SECONDS` —— 是 Compose 空闲超时的 UI 测试抖动（这台机器上同时挂着几个被我杀掉的 gradle worker），和本轮改动无关（我只动了 `:core` 的 TurnTrace 与它的测试）。**但单独重跑还没绿之前，我不写「app 全绿」这句话**。
 - **判停接缝与评测骨架已在包里但不接链**：`TurnAnalyzer` / `TwoPathTurnAnalyzer`（b473c00）住 `:core`，
   `core` 一行外部 SDK 都不引；现状 App 侧仍是松手即发（`MicRecorder` 只有 start/stop/cancel），
   尾静音 850 ms 在屏固件里，所以**故意还没接到说话路径**——等车内 20–30 轮真录音称出数再接。
