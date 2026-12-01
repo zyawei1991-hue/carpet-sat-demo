@@ -185,3 +185,16 @@
    现在这套 HTTP 用不上。（11-30 更新：体积口径取消后，**实时引导**这条路要的就是那把 Android key——
    如果您要，同一个应用下再加一把即可，包名 `com.carpet.satdemo.app`、SHA1 我从签名 keystore 取给您。）
    key 请**私信**发我 —— 群里发会留在聊天记录里，而"key 不回显"是硬口径。
+
+### 8.1 第 3 件事本来想代点：被浏览器扩展挡着（12-01 实测）
+
+用 WebBridge 驱动您那台浏览器（**Edge**，不是 Chrome）走到 `console.amap.com/dev/key/app`，
+`navigate`/`list_tabs` 通，但 `snapshot`/`evaluate`/`click`/`screenshot`/`network` **全部**报同一句：
+页面上有**别的扩展**开了它自己的面板，Chrome/Edge 在面板开着时整页禁止自动化。
+- 不是高德的控制台面板：新开的 `example.com` 标签页同样被挡 —— 说明是**每个页面都会挂面板**的那个扩展。
+- 本机 Edge 装了 21 个扩展，带侧栏/弹窗的嫌疑按顺序是：**Kimi 浏览器助手**（`cgenbhab…`，v1.1.3，`sidePanel`）、
+  **千问-语音转文字/划词翻译**（`hbfhdcde…`）、**侧边翻译**、**Monica**、**Felo**。
+  真正连着 daemon 的是另一个：**Kimi**（`bnlffdbc…`，v2.0.37，有 `debugger` 权限）—— 名字像但不是同一个东西。
+- 修法（您那边点，我不动您的浏览器配置）：`edge://extensions` 里只留 **Kimi** 一个开，其余带面板的先关；
+  或者把页面右侧那条面板手动收掉。改完回一个字，我立刻接着点"创建应用 → 添加 Key（Web 服务）"。
+- 扩展版本 2.0.37 而 daemon 是 v2.0.39，不是这次失败的原因（报错没要求更新），但顺手升到同版更稳。
