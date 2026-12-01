@@ -177,3 +177,42 @@
 2. 再做 `TurnAnalyzer` 接缝（照 `BaseSmartTurn` 的形状：`append_audio(buffer, is_speech)` / `analyze_end_of_turn()` / `update_vad_start_secs()` / `clear()`，模型跑在独立线程；上游常量 `PRE_SPEECH_MS=500`、`STOP_SECS=3`、`MAX_DURATION_SECONDS=8` 作初值），假实现 + 单测，**双路先到先判 + 超时兜底**，事件名按 §7.1 的 RTVI 词表。
 3. 称出数再决定放不放 8 MB 模型进包；不好看就如实写「不划算」。**core 一行不引外部 SDK**，`onnxruntime` 只出现在 app 层。
 4. §7.3 / §7.4 / §7.5 是**设计输入**，不改当前批次代码，等相应行立项时落。
+
+## 9. 12-01 下午：接缝和称法骨架已落，模型可达性也称了
+
+owner 12-01 点了「你说的这个可以做」，所以 §8 的第 1、2 刀当天就做了。**只做台架，没吹现场**。
+
+### 9.1 落了什么
+
+- `core/src/main/kotlin/com/carpet/satdemo/core/ai/TurnAnalyzer.kt`
+  - `interface TurnAnalyzer`：`appendAudio(pcm, isSpeech, nowMs)` / `analyzeEndOfTurn(nowMs)` / `updateVadStartMs(ms)` / `clear()`，形状照上游 `BaseSmartTurn`（方法一一对得上，换实现不动调用方）
+  - `TurnState { OPEN, PROBABLE, CLOSED }`：`CLOSED` = 允许发 RTVI 那个 `user-stopped-speaking`
+  - `TurnLimits`：`PRE_SPEECH_MS=500`、`HARD_STOP_MS=3000`、`MAX_SEGMENT_MS=8000`（上游同值），**顺手称出一条巧合**：我们屏侧上行那条硬上限 `MicUplink.MAX_FRAMES=100 × 2560 B @16k` 算出来正好也是 8 秒 —— 两边同一口径，接缝不用再翻译
+  - `TimeGateTurnAnalyzer`：把**现状口径（只看尾静音到点）显式写成代码**，之前它散在松手/超时里没法测；同时它就是双路的兜底那一路
+  - `TwoPathTurnAnalyzer`：语义路 + 时间路**先到先判**，`lastDecider` 记是谁判的（口径那条「失败原因必须可分辨」）
+  - **core 一行没引外部 SDK**，`onnxruntime` 只允许出现在 `:app`
+- `core/src/test/.../TurnCompletionHarness.kt` + `TurnCompletionHarnessTest.kt` + `TurnAnalyzerTest.kt`
+  - 结构照上游 `evals/classifiers/measure_turn_completion.py`：**带标注轮次逐条按真实轮次路径回放**，报一致率 + 每条耗时。差别两条照实记：上游用 YAML，我们没 YAML 依赖所以用 TSV；上游回概率，我们回「第几毫秒收的口」
+  - 样本集 `core/src/test/resources/turn_completion/in-car.tsv`：**现在 0 条**，表头和录法写在文件里。跑起来会打印「判停样本 0 条 —— 未称」，不会挤出一个像结论的数
+  - 三个数：**判对**（收到口**且不早于真说完**——在人声段里收口是抢答，不算快）、**判停延迟 median/p95/max**、**提前收口条数**。标了 WAV 路径但文件读不到 → 单独记「缺录音」，**绝不悄悄降级成合成数**
+- 称法本身是**合成样本自证**的：467 条 core 单测全绿（原 449 + 新 18），`./gradlew :core:test` 实跑。
+  合成包络那条能算出「尾静音 700ms → 判停延迟 680ms」，是把称法跑通的证据，**不是车内体验的数字**
+
+### 9.2 还没动的两条，别当成已完成
+
+- **没接线**：手机侧现在是按住松手（`MicRecorder` 只有 start/stop/cancel，AppRuntime:1705 起），**判停本来就发生在屏侧固件**，App 这一路没有尾静音逻辑可换。所以接缝先站着，等 (a) 车内样本称出数、(b) 屏侧协同单那格事件位谈定，再决定谁调它。这条更正很重要：**我上轮把病灶 1 说成「现在是尾静音超时」，对我们自己这条 App 链路其实是「靠松手」，靠时间的超时在屏那侧**。
+- **模型没进包**，也没跑过推理
+
+### 9.3 8 MB 模型拿不拿得到（本轮实称，别再靠猜）
+
+| 通道 | 结果 |
+|---|---|
+| `huggingface.co` 直连 | **不通**：443 连不上，21.6 s 超时（`curl` 实报 `Failed to connect ... port 443`） |
+| `hf-mirror.com` | **通**：`pipecat-ai/smart-turn-v3` 文件清单能拉到，含 `smart-turn-v3.2-cpu.onnx` / `-gpu.onnx` |
+| 真下了一段 | 区间请求 `206`，拿回 65,536 B，头 8 字节 `\x08\n\x12\ronnx` —— **是真 ONNX 不是错误页** |
+| 体积 | `Content-Length: 8,679,182` = **8.28 MB**，和上游自报「int8 量化 8 MB」对得上 |
+| 速度（这台机器此刻） | 65,536 B / 9.2 s ≈ **7.1 KB/s** → 整份下载 **≈ 20 分钟** |
+
+结论照实：**模型在咱们这边是拿得到的，但只有 hf-mirror 这一条路，且慢**。这直接决定一件事 ——
+**别做首启联网下载**（用户在车里等 20 分钟不是设计），要做就**随 APK 内置**（8.3 MB 资产，体积红线已取消，但要在台账里称明）。
+这条在拿到车内样本称出划算之前不动包。

@@ -1,0 +1,7 @@
+# 判停称法的车内轮次集（真录）。填这张表之前，判停这一格的状态是「未称」。
+# 录法：熄火静止 + 行驶各半，每轮录一整段 WAV（16k 单声道 s16le，和上行同一口径），
+#       标「用户真说完」的时刻（speech_ms），说完到录音结束那截就是 observe_ms。
+# 目标 20–30 条，完整轮 / 句中喘气轮各占一半；条数不够就别引用这份数下结论。
+# 列：id	label	speech_ms	observe_ms	mid_pause_ms	pcm	note
+#	label 只能是 complete / incomplete；pcm 填本机 WAV 绝对路径，空着 = 用合成包络（只算台架自证）
+id	label	speech_ms	observe_ms	mid_pause_ms	pcm	note
