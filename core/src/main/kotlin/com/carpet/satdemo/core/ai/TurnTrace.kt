@@ -18,6 +18,8 @@ class TurnTrace(
         var asrDoneMs: Long? = null
         var requestMs: Long? = null
         var firstTokenMs: Long? = null
+        /** 「用户说完」的绝对时刻。只有屏侧把判停那一格报上来才有，缺就不假装 */
+        var spokeEndMs: Long? = null
     }
 
     // 有锁的一张小表：打点来自三个线程（IO 转写、桥的协程、screen-voice worker），
@@ -31,9 +33,23 @@ class TurnTrace(
         }
     }
 
-    /** 屏上那句话转写成文字的那一刻（手机起头的一轮没有这一段，日志就不假装它有） */
-    fun asrDone(turnId: String) {
-        touch(turnId).asrDoneMs = nowMs()
+    /**
+     * 屏上那句话转写成文字的那一刻（手机起头的一轮没有这一段，日志就不假装它有）。
+     *
+     * 口径对齐 Pipecat 那两个名（`docs/PIPECAT-BORROW-APPLIED-2026-12-01.md` §3）：
+     * **TTFS** = 用户说完 → 本轮转写给全；**finalSignal** = 转写服务有没有明确告诉我们"这就是最后一段"。
+     * 没有完成信号的服务，用户实际吃到的是 P99 而不是 median —— 所以这一格必须记下来，
+     * 否则"慢"归因归不到转写头上。`spokeEndMs` 缺省时只记时刻、不出 TTFS 数（不假造）。
+     */
+    fun asrDone(turnId: String, spokeEndMs: Long? = null, finalSignal: Boolean = true) {
+        val d = touch(turnId)
+        d.asrDoneMs = nowMs()
+        d.spokeEndMs = spokeEndMs
+        val ttfs = spokeEndMs?.let { d.asrDoneMs!! - it }
+        if (ttfs != null || !finalSignal) {
+            val ttfsTxt = ttfs?.let { "说完→转写全 $it ms（TTFS）" } ?: "TTFS 未称（屏侧没报说完时刻）"
+            sink("打点 $turnId 转写口径：$ttfsTxt，完成信号 ${if (finalSignal) "有" else "无 → 每轮按 P99 体验算"}")
+        }
     }
 
     fun requestSent(turnId: String) {
@@ -63,7 +79,8 @@ class TurnTrace(
         val d = synchronized(this) { dots.remove(turnId) } ?: return
         val r = d.firstTokenMs ?: return
         val tail = d.asrDoneMs?.let { "，全程（识别完→首帧上屏）${t - it} ms" } ?: ""
-        sink("打点 $turnId：首字回→首帧推屏 ${t - r} ms$tail")
+        val ttfa = d.spokeEndMs?.let { "，说完→首帧推屏 ${t - it} ms（TTFA）" } ?: ""
+        sink("打点 $turnId：首字回→首帧推屏 ${t - r} ms$tail$ttfa")
     }
 
     companion object {

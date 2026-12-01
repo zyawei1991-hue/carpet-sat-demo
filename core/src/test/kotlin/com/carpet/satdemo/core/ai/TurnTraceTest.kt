@@ -69,4 +69,30 @@ class TurnTraceTest {
         t.firstAudio("t19")
         assertEquals(1, lines.size)
     }
+
+    @Test
+    fun `屏侧报了说完时刻 TTFS 和 TTFA 就一起出数`() {
+        val t = trace()
+        now = 8_000; t.asrDone("t6", spokeEndMs = 6_200L)
+        now = 9_000; t.requestSent("t6")
+        now = 12_000; t.firstToken("t6")
+        now = 13_500; t.firstAudio("t6")
+        assertEquals("打点 t6 转写口径：说完→转写全 1800 ms（TTFS），完成信号 有", lines[0])
+        assertTrue(lines[2].endsWith("，说完→首帧推屏 5500 ms（TTFA）"), lines[2])
+    }
+
+    @Test
+    fun `没有说完时刻时明写未称，不拿识别完冒充说完`() {
+        val t = trace()
+        now = 1_000; t.asrDone("t7", finalSignal = false)
+        assertEquals("打点 t7 转写口径：TTFS 未称（屏侧没报说完时刻），完成信号 无 → 每轮按 P99 体验算", lines[0])
+    }
+
+    @Test
+    fun `默认调用形状不变（老口径那条不许被我这次改动带歪）`() {
+        val t = trace()
+        now = 1_000; t.asrDone("t8")
+        assertEquals(1, lines.size, "没给说完信号就不该多打一行：$lines")
+        assertEquals(0, lines.count { it.contains("转写口径") })
+    }
 }
