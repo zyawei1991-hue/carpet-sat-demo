@@ -89,3 +89,91 @@
 - 代价一条：那是个**新 profile，没登录**。要我自己建 key，请在那个新开的 Edge 窗口里登一次高德
   （手机号 + 验证码）；登完我就能一路点到「创建应用 → 添加 Key（Web 服务）」。
   我**没有**也不动您原来那个 Edge profile 的任何状态。
+
+## 6. 先更正我上一条群消息里的一处错
+
+我在群里说过「App 是 Kotlin，**Pipecat 没有 Kotlin 运行时**」。**这句不对**，按它 org 的权威清单（本轮 `api.github.com/orgs/pipecat-ai/repos` 实拉，75 个仓库）：
+
+| 仓库 | 语言 | 许可 | ⭐ | 是什么 |
+|---|---|---|---|---|
+| `pipecat-client-android` | **Kotlin** | BSD-2 | 31 | Maven 坐标 `ai.pipecat:client:1.0.0`，RTVI 会话的核心类型与事件回调；基类 `PipecatClient` 不含传输层，传输另装包 |
+| `pipecat-client-android-transports` | Kotlin | BSD-2 | 4 | 上面的传输层包 |
+| `pipecat-esp32` ⚠️pushed **2025-10-06**（14 个月没动） | **C++** | **MIT** | 116 | ESP32 客户端 SDK，明确支持 **ESP32-S3-BOX-3、M5Stack CoreS3** |
+| `pipecat-client-cxx` | C++ | BSD-2 | 45 | 桌面/嵌入式 C++ 客户端 |
+| `pipecat-client-ios` / `-react-native-transports` | Swift / TS | BSD-2 | 27 / 20 | 其余端 |
+
+所以准确的说法是：**客户端各端都有官方 SDK，服务端编排才是 Python-only**。这条更正对咱们有两处实际影响：
+1. **事件名不用我自己造**——照 RTVI 标准命名，屏侧和 App 侧将来要对标外部生态有现成词汇表（见 §7 借 2′）。
+2. **屏侧（微雪 1.75 / ESP32-S3）在生态里是有先例档位的**，不是「我们这种屏没人做过」。
+
+## 7. P1/P2 逐行对照：还能借什么（全部按台账行号）
+
+本轮新核到的可借件，按「值不值得动我们现有代码」排序。事实来源都写了，没实装的一律标「未称」。
+
+### 7.1 借 2′：判停/说话事件词汇 —— 直接用 RTVI 2.x 的官方名（替换我上轮自造的三个名字）
+
+实拉 `src/pipecat/processors/frameworks/rtvi/models.py`（50,741 B）里的消息名，与咱们病灶直接对上的这些：
+
+`user-started-speaking` · `vad-user-started-speaking` · `user-stopped-speaking` · `vad-user-stopped-speaking` · `bot-started-speaking` · `bot-stopped-speaking` · `bot-interrupted` · `bot-tts-started/stopped/text` · `stt-raw-text` · `user-transcription` · `bot-ready` · `error-response` · `flow-node-entered`
+
+要点是它把 **VAD 派生** 和 **语义/模型派生** 的说话起止**分成两套事件名**（`vad-user-*` vs `user-*`）。这正是我们「判停靠时间不靠语义」的病灶解法的词汇底座：
+屏侧那一格不用听我口头描述，认名字即可。**约束不变**：不加新下行 frame `t`，这些只作**上行状态位/既有帧的枚举值**，且四张表一起改（协同单已按此走）。
+
+### 7.2 借 1 的称法有了现成的，不用自造评测器
+
+上游 `evals/classifiers/measure_turn_completion.py`（7,761 B，本轮已读原文件）做的事：
+> 把**带标注的用户轮次**逐条按真实轮次路径回放给判停器，报告**与标注一致率**和**每条答复耗时**；标注集来自旁边的 `turn_completion.yaml` 加发布场景脚本里每一句用户话（天然完整轮）；支持 `--no-context`、`--repeat 3`。
+
+我上轮说「录 20–30 条车内中文样本离线称误判率」——**照这个结构抄一份中文车内版**即可（YAML 标注 + 逐条回放 + 一致率/耗时两个数），不必自己发明指标口径。这仍然是**我们车内的数**，不是它的 88.57%。
+
+### 7.3 `reczz28dbAZs4wq1` 数字分身（完整记忆）P1：有现成分层可参照，但不引它的服务
+
+上游源码树里跟「记忆/上下文」相关的实现就是三层，路径已核到（同一棵树，2,660 条路径，`truncated=False`）：
+
+- `src/pipecat/processors/aggregators/llm_context.py` —— 轮次聚合进 LLM 上下文（我们现在散在人格分轨 + 20 s 窗口两处，**这个对象该收敛成一个**）
+- `processors/aggregators/llm_context_summarizer.py`（含 `SummaryAppliedEvent`）+ `utils/context/llm_context_summarization.py` —— **会话内超长就摘要替换原文**，并有「替换已发生」这个事件
+- `services/mem0/memory.py`（`Mem0MemoryService`）—— **跨会话长期记忆外包给 Mem0**，另有 `examples/persistent-context/*` 11 个、`examples/context-summarization/*` 4 个可跑样例
+
+结论：**「完整记忆」不是一个功能，是这两层（会话内摘要 + 跨会话事实库）**。立项时按这两层设计，`core` 只做接口和本地 SQLite，**不引 mem0 SDK、不引任何外部服务**（口径不变）。是否接外部记忆服务，等层切分定了再说——未称。
+
+### 7.4 `reczz28damGo10mI` 家长端管控三件套 P1（进行中）：`GatedLLMContextAggregator` 是现成模式
+
+`processors/aggregators/gated_llm_context.py`（docstring：**"Gated LLM context aggregator for controlled message flow"**）= 「受控消息流」的门控聚合器。
+这跟草案 A 内容档 / C 出网闸是同一个形状：**进门的是门控（哪些上下文允许进模型），出门的是闸（哪些字段允许出网）**。所以 A/C 两项**共用一个 gate 抽象**，不另起炉灶——这条我会写进那份需求草案的修订里，等您圈定 3 个问题时一并圈。
+
+### 7.5 `reczz28dbAZs6CY9` 体征同步 TK8 P1 + `reczz28damLsqxtY` 英语陪练 P1 + `reczz28damLssJFh` 广告嵌入 P1：借 **RCS 记法**，别开新帧
+
+新核到的最对味的一件。`realtime-context-standard-demo`（43⭐，**仓库本身无 license 声明**，pushed 2026-10-29）写的 **Real-time Context Standard (RCS)**：
+> 语音代理是一串模型：STT 转写 → LLM 写答 → TTS 念。它们之间只传文本，**用户是怎么说的、这句该怎么念，一路丢掉了。RCS 把这些上下文放进同一条文本流**，链上任何模型都能产出、能读。
+
+它给的示例记法就是把读法挂在用户那句话头部：`([emotion angry=0.81, neutral=0.12],[sarcasm value=0.04]) Where's my order?`，答复侧则用投递标签 `<<sympathetic>> I'm so sorry about the wait.`
+背后的 `pipecat-tone`（BSD-2，**代码、两个模型和训练数据全开**；但 ⭐0、pushed 2026-10-29 = **刚发出来，没有社区使用量可参照**，这是它最大的不确定）：两个「毫秒级 CPU 小模型」，reader 听情绪/反讽给 LLM，tagger 给 TTS 标投递；它自报 tone-bench 上 **90.9 vs 裸模型 57.9**。
+
+对咱们的用法（**只借记法，模型一个都不搬**）：
+- **TK8 体征**：心率/血氧作为非词上下文**并进现有上行文本流头部**，天然满足「下行不加新 frame `t`」；
+- **英语陪练**：把「学员愿意度/卡壳」按同一记法喂进去，比另开字段便宜；
+- **广告自然嵌入**：广告句的语气用投递标签表达，不靠另写一套话术分支。
+风险照实：Tone 模型是**英文电话语料**训的，中文车内**没称过**，所以这条**不进当前批次**，只做设计输入。另外 demo 里那个 `detect_backchannels` 开关值得记一笔：**用户「嗯/对」这类附和到底算打断还是不算**，它是做成会话启动项的——这正是我们「两只嘴」和亲子插话要拍板的那一格。
+
+### 7.6 `reczz28damLsqpA0` 遥测收集 P2：指标口径直接抄，不写新代码
+
+`stt-benchmark`（143⭐，BSD-2，pushed 2026-11-26 仍活跃，结果表 138 行实数据）最有价值的不是榜单，是这两条定义和一个坑：
+- **TTFS** = 用户说完 → 本轮最后一段转写到达；**Semantic WER** = 只算会影响 LLM 理解的错字（标点、语气词、同义写法不计）。
+- 坑（它自己写在正文里）：**没有完成信号的服务，用户实际吃到的是 P99 而不是 median**；两条同 median 的服务体验可以差很多。**这一句把我们「判停靠尾静音超时」的代价量化了**——我们现在每轮都在付 P99。
+- 它的可信阈值也一并借：**WER 差 <0.25pp、TTFS 差 <15 ms 不足以排序**，别拿小数点后的数吹。
+咱们 §5.1 已有四段打点，缺的只是「按有无完成信号分桶」+ 这几个名字。
+
+### 7.7 明确不借 / 没对标物（避免您以为我漏了）
+
+- `pipecat-flows`（628⭐）/`pipecat-flows-editor`：仍是**不实装**；只有 `flow-node-entered` 这个事件名值得留档。
+- `whisker`（137⭐ 流水线调试器）、`tail`（69⭐ 终端看板）、`housecat`（管道可视化）：都**绑 Python 运行时**，我们没跑它的 pipeline，只能用不了；可观测性自己按 §7.6 的指标做。
+- `pipecat-esp32`（MIT/S3）：**不接**（引它等于屏侧换协议，违反「屏侧改动走远端仓库、协议 CONTRACT 不动」）；**留作屏侧音频链路对照读物**（它 14 个月没更新，见上表 ⚠️，只能当参考资料不能当依赖），将来要重做上行时才翻。
+- `reczz28dbAZs6PIy` 消息发送管理页（自定义发什么/何时发）：**这个 org 里没有对标物**，它是定时/条件外发，不是对话框架的事。别为了「有出处」硬凑。
+- `reczz28damLstORS` 定位/监护逻辑、`reczz28damGnzqLW` CI/CD、`reczz28damGo0XkI` 车况卡增强：与 Pipecat 无关，不在这轮讨论内。
+
+## 8. 这轮之后批次怎么排（借 1 已获批）
+
+1. **先做 §7.2 的评测骨架**：`turn_completion.yaml` 式标注文件 + 逐条回放 + 一致率/耗时两个输出。**这一步不需要模型**，录完样本就能出数。
+2. 再做 `TurnAnalyzer` 接缝（照 `BaseSmartTurn` 的形状：`append_audio(buffer, is_speech)` / `analyze_end_of_turn()` / `update_vad_start_secs()` / `clear()`，模型跑在独立线程；上游常量 `PRE_SPEECH_MS=500`、`STOP_SECS=3`、`MAX_DURATION_SECONDS=8` 作初值），假实现 + 单测，**双路先到先判 + 超时兜底**，事件名按 §7.1 的 RTVI 词表。
+3. 称出数再决定放不放 8 MB 模型进包；不好看就如实写「不划算」。**core 一行不引外部 SDK**，`onnxruntime` 只出现在 app 层。
+4. §7.3 / §7.4 / §7.5 是**设计输入**，不改当前批次代码，等相应行立项时落。
