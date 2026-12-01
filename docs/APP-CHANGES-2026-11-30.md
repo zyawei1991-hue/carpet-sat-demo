@@ -141,3 +141,24 @@
   这条挂账结掉；仍要说一句老实话：**这些数是 debug 包的**，release 包（1.29.9/1.29.15/1.29.16）另算。
 - 没做，且不是忘了：`AMAP` 文档 §5 说的**进程内算路缓存**这版没上——
   现场更需要看得清的是调用次数本身；SDK 实时引导等 owner 点。
+
+## 6. 12-01 下午增量（1.29.21，versionCode 129210）
+
+- **高德 Web 服务 key 烘进包里了**（owner 令「你继续」之后我自己走完的）：控制台里在应用
+  `xibaogrow` 下新建 key 名 `carpet_nav`（类型 Web 服务），值走 gitignore 的 `local.properties` →
+  `BuildConfig.AMAP_KEY`。**key 原文不在仓库、不在日志、不在台账、不发群**，文档只留 sha256 前 12 位
+  `0f45bbfb3ae9` 供核对（口径见 `docs/AMAP-ROUTE-2026-11-30.md` §6/§6.1）。
+  本机 `curl` 称过 `infocode=10000`、distance 16,781 m、polyline 经度在前。
+  **没称的**：真机点「算路去车位」屏上那条线画得对不对（现场称）。
+- **包小了 40 万，不是掉了功能**：19,334,726 B，比 1.29.20 的 19,741,158 B 少 406,432 B，
+  正落在 §1 那次 zip-diff 的结论上——1.29.20 里那 8 条约 40 万的对齐填充记录这次重新整包打没了。
+  仍是 debug 包口径。
+- **转写/推屏打点加了两个锚点**（`docs/PIPECAT-BORROW-APPLIED-2026-12-01.md` §3）：
+  `TurnTrace.asrDone(turnId, spokeEndMs?, finalSignal)` 出 TTFS、`firstAudio` 一并出 TTFA；
+  屏侧没报「说完时刻」就明写「TTFS 未称」，不拿识别完冒充说完；默认调用形状不变（老口径不多打一行）。
+  `:core:test` 471 绿（新转写口径 3 条）、`:app:testDebugUnitTest` 142 绿。
+- **判停接缝与评测骨架已在包里但不接链**：`TurnAnalyzer` / `TwoPathTurnAnalyzer`（b473c00）住 `:core`，
+  `core` 一行外部 SDK 都不引；现状 App 侧仍是松手即发（`MicRecorder` 只有 start/stop/cancel），
+  尾静音 850 ms 在屏固件里，所以**故意还没接到说话路径**——等车内 20–30 轮真录音称出数再接。
+- 本轮同步推的文档：协同单 §7（向屏侧要 `spoke_end_ts`+`stop_by`，上行 args、不加新下行帧）、
+  家长管控 §1.1（A/C 共用 gate）、`docs/MEMORY-LAYERS-2026-12-01.md`（数字分身三层设计，不实装）。
