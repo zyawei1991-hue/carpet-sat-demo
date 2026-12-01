@@ -3260,3 +3260,57 @@ e0f85e89 #116~#119；原会话 403 配额中断，本会话接手核verified后�
 - **仍欠**（不藏着）：真 App→WS 的 nav_shape/照片/守护灯 event 三条链路要 owner 热点在线的实机；
   `opening COM8 会复位板子`（benchsend 6s 稳定等待绕过；fieldtap 不复位，成因未查）；
   数字钥匙与照片显示两条复测意见属 App 侧，屏侧本轮不越界。
+
+## 22. 12-01 下午：相册入口修复 —— owner 实测「圆屏上没有入口点到相册看历史图片」
+
+承接 §21 收口后，owner 12-01 15:23 复测照片链路（手机发图 → 圆屏显示 ✓），但在多维表照片记录下补了一句：
+**「但是圆屏上好像没有入口可以点到相册里查看圆屏历史推过来的图片」**。这条的根不在缺功能，在**入口被占位页挡住**：
+
+- 右滑氛围层的轮换是 `clock → gallery → photo`，而 gallery 这页从 11 月起就是张占位页（标题「图片播放」、
+  一条死条目、备注「还没接上 · 不放假数据」）—— 右滑两次先撞进这张「没接上」，真相册在它后面第三下，
+  体感就是"没有相册入口"。
+- 约束：`PAGE_NAMES` 是两侧契约（App `ScreenLink.kt:205` 的 `ScreenPage` 九页 + `SchemaDriftTest` 扫补丁里的
+  PAGE_NAMES），**名字和页数都不能动**，gallery 页删不得，只能改内容/改轮换。
+
+屏侧落了四处（`carpet_page.c` ×5 + `carpet_photo.c/h`）：
+
+1. **轮换收敛成 时钟↔相册 两页**：氛围层右滑 `PG_CLOCK ⇄ PG_PHOTO`，gallery 不再夹在中间。
+2. **时钟页自报门**：环里有照片时，时钟页文本列第四行露「相册 N 张 · 右滑看」（`clock_refresh` 读
+   `carpet_photo_view()`；没照片这行不存在、高度回到原 186）。露出行高 32，总高 218，
+   半径 sqrt(150²+109²)=186 < 233 仍在圆内。台架 A/B 像素差实证：空环快照 vs 1 张快照，
+   净增一band 居中文本（屏 y 304-323、x 141-324，中心 232.5 ≈ 屏心 233）。
+3. **gallery 改成 App 跳页门厅**：App 下发跳页（dialog.action "gallery"）才落到这页，标题改「相册」、
+   条目改「看照片 →」直跳真相册、备注改「手机推来的照片 · 断电会清空」（把持久化真相说在门上）。
+4. **跳页条目右侧不再摆字段值**：tick 行循环里 `target>=0` 的行画「→」（之前导航那行因为 field=F_NONE
+   一直摆着「还没接」—— 把能进的页说成没接，同一类病根）； Vehicle 全页唯一 F_NONE 行就是导航跳行，
+   这下「还没接」在车载页彻底画不出来。
+
+**相册容量 3→8**（`carpet_photo.c` `PHOTO_SLOTS`）：owner 要翻"历史推过来的图"，3 槽顶不了几轮；
+槽按图实际大小现拿（App PhotoPush 上限 1 MB），8 张 472² q85 ≈ 300KB 量级 PSRAM；拿不到内存整张不收、
+留日志，不挤语音那 2 MB。断电即清的真相写在 gallery 门厅备注 + `carpet_photo.h`（再早的历史要么 App 重推、
+要么将来上 flash 持久化）。字库子集重出（新增「→」U+2192 入集）：287,124 → **288,200 B**，缺的码点仍是
+注释/串口专用（⇒−✓・），不上屏。
+
+**构建/刷写/回归证据（COM8）**：
+- `build-muse-s3-175-carpet` 增量重建 `muse-gadget.bin` 4,067,328 B（app 0x3e1000、余 3%），app-flash 哈希校验。
+- 相册回归 `D:/dev/tmp/album-1201/`（9 张 3x 快照 + full.log/hint.log）：
+  `>phototest`×2 各 8 块 16,125 B 全收 + UI 自动跳 `@photo auto page=photo awake=1 gen=1/2`；
+  右滑链 `右滑 → 氛围（clock）→ 氛围页右滑 → 轮换到 photo → 轮换到 clock`（gallery 已不在轮换里）；
+  `>amb photo` + 右滑 = 直接落相册（「默认氛围用相册」设置那条路没动）；相册页整帧出图
+  （采样 109,032 亮点 / 104 色）；环 `2/8`→`4/8` 槽、`帧=32 drops=0`、psram_free 5.4 MB；
+  时钟页 A/B 像素差如上。**无 panic/无重启**（两份日志 grep rst/panic/overflow = 0）。
+- 老回归同跑：`@navtest 全收 points=130 crc=eda7`、`frames=3 drops=0`、`>nav off` 后 `ready=0 points=0`；
+  `>winbench text` → `@window open idle=45s first_reply=30s` + `@window reply text` + band 上屏、`reply_epoch=1`；
+  LVGL 栈最少剩 2728 B 与上轮持平。
+- 补丁重打：47 节 / 19,122 行 / 1,038,765 B，SHA-256 `e440c6e5ee390dd397ffe2845db05f7262029c788e891c476bbc30e23f7019e5`，
+  空仓 `git apply: OK (47 sections)`、工作树逐字节 47/47 一致；README §2 总数已同步。
+
+**台架注（不藏）**：§21 那条「opening COM8 会复位板子」继续坐实是**概率性的** —— 本轮 flash 硬复位后的
+首轮序列正常，但同一脚本第二次开串口不复位，且上轮 `>winbench text` 收尾后屏进了某个状态，
+合成手势不再产生分类日志（真手指未验证；`>power` 报 `sleeps:0` 不像熄屏）。`>power.reset` 名不副实
+（只清电量计，不重启板子）；真重启要靠 RTS 脉冲（`reset.py`）。成因未查，留待下次现场。
+
+**仍欠**：真 App 推真照片（非 16 KB 台架 JPEG）下 8 槽的内存账要实称一轮；App 侧照片/相册入口的对应文案
+（若 App 也要提示"屏上右滑看历史"）属 App 侧本轮不越界；SCREEN-COORD §1/§3/§4/§5 的答复已并入本轮
+多维表评论（nav 是功能层页走 page_report、`>navtest` 可探；协议数以连上后 `ack.protocols` 日志为准；
+滑窗 45s/30s 锚在 turn 发出、放完留 45s 空档；守护灯读的是 event 帧待读，不是 `state.sentinel.armed`）。
