@@ -102,7 +102,10 @@ class NavAndPhotoLabelsTest {
         assertNull(navScreenLine(0, 4, on = false))
         assertTrue(navScreenLine(0, 4, on = true)!!.contains("没连"))
         assertTrue(navScreenLine(1, 3, on = true)!!.contains("11-25"))
-        assertTrue(navScreenLine(1, 4, on = true)!!.contains("屏侧"))
+        // 屏报了页才算互证。三档各说各的，不许在没报过时谎称"在导航页"，也不许谎称"不在"
+        assertTrue(navScreenLine(1, 4, on = true)!!.contains("没报过"))
+        assertTrue(navScreenLine(1, 4, on = true, page = ScreenPage.kids)!!.contains("亲子"))
+        assertTrue(navScreenLine(1, 4, on = true, page = ScreenPage.nav)!!.contains("屏自己报了"))
     }
 
     @Test

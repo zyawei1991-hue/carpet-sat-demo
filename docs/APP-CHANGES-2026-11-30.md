@@ -99,18 +99,28 @@
 
 ## 5. 自证与体积
 
-- 单测：`:core` 448 + `:app` 141 = **589 条全绿**（含 `AMapGeoTest` 4、`AMapRouteTest` 14、`RouteNavFeedTest` 5、
+- 单测：`:core` 449 + `:app` 142 = **591 条全绿**（含 `AMapGeoTest` 4、`AMapRouteTest` 14、`RouteNavFeedTest` 5、
   `RoutePlanningTest` 6、`DigitalKeyCardTest` 4、`DigitalKeyActionTest` 12、`NavAndPhotoLabelsTest` 9）。
   `RoutePlanningTest` 里三条是这轮新添的探测器：**「没有定位时不许编一个起点算路」**、
   **「贴不住折线时不许判到站」**、**「偏航重算这一轮最多 2 次」**。
+  （**注**：这 591 是 rebase 到 origin/main `4fcde21` **之后**重称的数。第一次跑出的 589 是 rebase 前的树，
+  屏侧那批改动动了 `ScreenLink`/`AiGateway`/同名用例，旧数不作数——**任何跨两侧的批次都必须重称**。）
 - **顺带修掉一个会误导人的判定**（`RouteNavFeed.onPosition`/`tick`）：车贴不到折线时，投影被夹在折线端点，
   `totalM - distM` 会假得只剩几米，于是报「到站」、`stopNav()`、屏和语音一起收工。
   实测夹具是"路线画在北京、车在杭州"，一称就称出来了。现在**偏航优先于到站**：`yawing` 为真不判到站。
   这条不写清楚，下次现场"导航自己结束了"还会被当成屏的问题。
+- **导航卡上那句"屏侧还没上报导航页"改成按屏实际报的页说实话**（`ui/NavCards.kt:navScreenLine`）：
+  `4fcde21` 起 `ScreenPage` 有了 `nav`、导航页定在 **L2** 走现有 `page_report`，两侧已经能互证，
+  那句在写它的时候是事实、现在会变成假话。三档各说各的：屏报 `nav` → 「屏自己报了『导航』这一页」；
+  **没报过（`page == null`）→ 只说"这块屏没报过它在第几页"，不许谎称在、也不许谎称不在**；
+  报的是别的页 → 「屏现在报的是「亲子」，导航页归屏自己切（L2）」。用例同步钉住这三档不混用。
 - 数字钥匙那批用例每处显式传 `embeddedDigitalKey = null`：否则"未接入"那几条
   只在没配 `local.properties` 的机器上才绿——单测不该看构建机的配置改口。
-- 体积（红线已取消，但照旧称，因为"涨了多少"仍是有效信息）：1.29.20 = **19,330,978 B**，
-  比 1.29.19 的 19,301,066 B **多 29,912 B（+29.2 KB，0.15%）**；依赖新增 **0 个**——
-  这一批全是自己写的代码（`AMapGeo`/`AMapRoute`/`RouteNavFeed` + 数字钥匙烧值），没进任何库。
+- 体积（红线已取消，但照旧称，因为"涨了多少"仍是有效信息）：1.29.20 = **19,741,158 B**，
+  比 1.29.19 的 19,301,066 B **多 440,092 B（+2.3%）**；依赖新增 **0 个**（这批 build 文件里
+  没加任何 library，`META-INF` 全量比对也只剩原来那批 androidx/compose/kotlin/okhttp）。
+  **这 44 万字节我没归因清楚**，不写成结论：涨在 dex（`classes16.dex` 单独就 4.6 MB 压缩后），
+  第一嫌疑是 main 代码增量 + debug 包 dex 切分重排，而不是某个新功能。中间那次 rebase 前的
+  19,330,978 B 不作数。**下个包带 zip-diff 对一次**，说不清就还挂着这条。
 - 没做，且不是忘了：`AMAP` 文档 §5 说的**进程内算路缓存**这版没上——
   现场更需要看得清的是调用次数本身；SDK 实时引导等 owner 点。

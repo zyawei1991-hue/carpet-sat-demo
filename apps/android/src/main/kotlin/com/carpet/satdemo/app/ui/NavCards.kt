@@ -15,6 +15,7 @@ import com.carpet.satdemo.app.NavFeed
 import com.carpet.satdemo.core.protocol.NavFlags
 import com.carpet.satdemo.core.protocol.NavManeuver
 import com.carpet.satdemo.core.protocol.NavState
+import com.carpet.satdemo.core.protocol.ScreenPage
 
 /**
  * 导航副屏卡（车辆页 · 出行段）。
@@ -90,13 +91,21 @@ internal fun navRunNote(totalM: Int, totalSec: Long): String {
     return "全程 $totalM 米 · 约 ${sec / 60} 分 ${sec % 60} 秒 · 每 1 秒一拍，到终点自动收"
 }
 
-/** 屏那一半的实情。**不写成"没反应"**：指引走的是 state 那一拍，几何是另一批帧 */
-internal fun navScreenLine(clients: Int, ver: Int, on: Boolean): String? {
+/**
+ * 屏那一半的实情。**不写成"没反应"**：指引走的是 state 那一拍，几何是另一批帧。
+ *
+ * `page` 是屏自己经 `page_report` 报上来的那一页（`4fcde21` 起导航页定在 L2、会报 `nav`）。
+ * 传进来而不是写死"由屏侧决定"：那句在两侧能互证之后就成了假话。null 有两种、都是实话
+ * （老 build 不报、重连后还没补报），所以只能说"没报过"，不许说"不在导航页"。
+ */
+internal fun navScreenLine(clients: Int, ver: Int, on: Boolean, page: ScreenPage? = null): String? {
     if (!on) return null
     return when {
         clients == 0 -> "圆屏现在没连：这轮只在手机上走，屏一连上就会收到"
         ver < 4 -> "这块屏谈到 v$ver：收不到路线底图，指引仍按拍走。要看线需要 11-25 之后的固件"
-        else -> "几何已按 v$ver 推给屏；屏上有没有那一页由屏侧的导航页决定（还没上报给我们）"
+        page == ScreenPage.nav -> "几何已按 v$ver 推给屏；屏自己报了「导航」这一页"
+        page == null -> "几何已按 v$ver 推给屏；这块屏没报过它在第几页（老 build 不报 nav），屏上要那一页得它自己切"
+        else -> "几何已按 v$ver 推给屏；屏现在报的是「${screenPageLabel(page)}」，导航页归屏自己切（L2）"
     }
 }
 
@@ -117,6 +126,7 @@ fun NavDemoCard(s: CardScope) {
     val spot by s.app.parkingSpot.collectAsState()
     val on = feed != null
     val clients = s.app.runtime.status.value.clients
+    val screenPage = s.app.runtime.status.value.screenPage
     val ver = s.app.screenProtocol
     val tone = when {
         nav?.flags?.and(NavFlags.YAWING) != 0 -> Tone.Wait
@@ -163,7 +173,7 @@ fun NavDemoCard(s: CardScope) {
                 Text("已走 $done 米 · 剩 ${it.routeM} 米", style = Type.Mono, color = Ink.TextMid)
             }
         }
-        navScreenLine(clients, ver, on)?.let { Text(it, style = Type.Caption, color = Ink.TextLow) }
+        navScreenLine(clients, ver, on, screenPage)?.let { Text(it, style = Type.Caption, color = Ink.TextLow) }
         shape?.let { (pts, frames) ->
             Text("路线底图：$pts 个点，切了 $frames 帧推给屏", style = Type.Mono, color = Ink.TextMid)
         }

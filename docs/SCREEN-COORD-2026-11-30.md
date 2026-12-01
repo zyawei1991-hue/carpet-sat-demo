@@ -22,8 +22,9 @@ App 侧的路线源、归一化、抢拍、分帧都在这轮落地了（`core/n
 `state.nav` 每 1 秒一拍下去，`nav_shape` 一轮 7 帧。**卡上当时明写**：
 "屏上有没有那一页由屏侧的导航页决定（还没上报给我们）" —— 这句在写它的时候是事实：
 `ScreenPage` 里只有 `face/picker/vehicle/kids/avatar/clock/gallery/photo`，**没有 `nav`**。
-（**12-01 起这句过期了**，见本节末：`4fcde21` 已把 `nav` 加进枚举并定为 L2。卡上那句文案
-下一轮要改成"取决于这块屏的 build 报不报 nav 页"，不改代码口径就变成一句假话。）
+（**12-01 起这句过期了**，见本节末：`4fcde21` 已把 `nav` 加进枚举并定为 L2。卡上那句
+已在 1.29.20 改掉：现在按屏 `page_report` 实际报的页说三档实话，屏没报过时只说"没报过"，
+不许谎称在、也不许谎称不在。）
 
 请屏侧回三句话，每句都能落成一次可核对的读法：
 
@@ -40,8 +41,8 @@ App 侧的路线源、归一化、抢拍、分帧都在这轮落地了（`core/n
 > （origin/main `4fcde21`，`firmware/screen/HANDOFF.md` §21）
 > - **问 1 有答案了：定成 L2**。`ScreenPage` 加了 `nav`（`core/protocol/ScreenLink.kt:205`），
 >   走**现有** `page_report` 上报、加性枚举、老固件不报就当没这页 —— 不占契约版本、不做能力协商，
->   和 `photo_chunk` 同一条纪律。所以"两侧互证屏在导航页"这条路已经通了，App 侧要做的只是
->   把卡上那句"还没上报给我们"改掉（见本节开头）。
+>   和 `photo_chunk` 同一条纪律。所以"两侧互证屏在导航页"这条路已经通了，App 侧那句卡面文案
+>   也照此改了（1.29.20，见本节开头）。
 > - **问 2 有读数了**：`carpet_nav.c/h` 入列、`carpet_link.c` 收 `nav_shape`
 >   （≤64 点/帧、anchor 续接、逐帧 CRC、`shape_id` 换轮即弃旧折线）、`carpet_page.c` 新增导航页；
 >   台架实读 `@navtest 全收 points=130 crc=eda7`、`frames=3 drops=0`、`>nav off` 后 `ready=0 points=0`。
