@@ -5,7 +5,9 @@ import android.content.Context
 import android.net.Uri
 import com.carpet.satdemo.core.ai.AiEndpoint
 import com.carpet.satdemo.core.ai.AiGateway
+import com.carpet.satdemo.core.ai.AiProvider
 import com.carpet.satdemo.core.ai.AzureSpeech
+import com.carpet.satdemo.core.ai.CozeProvider
 import com.carpet.satdemo.core.ai.DialogBridge
 import com.carpet.satdemo.core.ai.MicUplink
 import com.carpet.satdemo.core.ai.OpenAiCompatProvider
@@ -1381,11 +1383,30 @@ class AppRuntime(
     private val aiProvider = OpenAiCompatProvider(_endpoint.value)
 
     /**
+     * 扣子后端（owner 12-02 拍板：五项能力光接大模型跑不通，走托管智能体先跑通）。
+     * **同一套"没烤进包就自动跳过"的纪律**：token/bot_id 只落 `local.properties`（gitignore），
+     * 公开仓库里退成空串 → [CozeProvider.live] 为 false → 网关照旧走下面那条 OpenAI 兼容端点（maomao）。
+     * 烤上了就用扣子拿语义/联网/知识库/工具/记忆；**不可逆动作（SOS、远程熄火）不住在扣子里**，
+     * 命中的永远是本地 [SkillRegistry] + 屏幕确认，§6.1 文案闸与 §4 进模型闸门一条不松。
+     */
+    private val cozeProvider = CozeProvider(
+        token = BuildConfig.COZE_TOKEN,
+        botId = BuildConfig.COZE_BOT_ID,
+        apiBase = BuildConfig.COZE_API_BASE,
+    )
+
+    /** 工程模式/首页要能说出"这句到底是谁写的"：配了扣子这一路就标扣子 */
+    val cozeConfigured: Boolean get() = cozeProvider.live
+
+    /** 实际喂给网关的 provider：配了扣子用扣子，否则退回原来的 OpenAI 兼容端点。装配期定死，demo 不做运行时热切 */
+    private val activeProvider: AiProvider = if (cozeProvider.live) cozeProvider else aiProvider
+
+    /**
      * 权限档默认只到 [PermissionTier.ReadLocal]：**能说话不等于能动手**。
      * 出网发送和不可逆动作要在「我的」里明确放开，SOS 那一档就算放开也不许由对话触发（§6.1）。
      */
     private val ai = AiGateway(
-        provider = aiProvider,
+        provider = activeProvider,
         initialGranted = runCatching {
             PermissionTier.valueOf(prefs.getString(KEY_AI_TIER, PermissionTier.ReadLocal.name) ?: "ReadLocal")
         }.getOrDefault(PermissionTier.ReadLocal),
@@ -1659,6 +1680,26 @@ class AppRuntime(
     fun probeModel(quiet: Boolean = false) {
         if (_aiProbing.value) return
         probedOnce = true
+        // 配了扣子：自检问的是扣子那一路，不是原来那条 OpenAI 兼容端点（后者此时可能压根没配）
+        if (cozeConfigured) {
+            _aiProbing.value = true
+            _aiError.value = null
+            scope.launch {
+                runtime.log("模型自检：用扣子 Bot 发一句最小请求")
+                val answer = cozeProvider.complete(
+                    facts = "（自检请求，不是真实车况）",
+                    history = emptyList(),
+                    question = "只回两个字：在。",
+                )
+                _aiProbing.value = false
+                _aiError.value = cozeProvider.lastError
+                runtime.log(
+                    if (answer != null) "模型自检：扣子通了，回了「${answer.take(24)}」"
+                    else "模型自检：扣子没通 —— ${cozeProvider.lastError ?: "原因未知"}",
+                )
+            }
+            return
+        }
         if (!_endpoint.value.configured) {
             // 冷启动时不把"还没配"写成红色报错：空态由卡片上那句中性提示负责，
             // 红线只留给"配了也通不了"（那才是用户需要动手的）
@@ -1708,6 +1749,12 @@ class AppRuntime(
     val aiModels: StateFlow<List<String>> = _aiModels
 
     fun loadAiModels() {
+        // 走扣子这一路时，模型档在扣子控制台里选（发布 + 换 Bot 里的模型），不在这台 App 换 /models
+        if (cozeConfigured) {
+            _aiModels.value = emptyList()
+            runtime.log("模型清单：这一路是扣子 Bot，模型在扣子控制台调，本机不列清单")
+            return
+        }
         if (!_endpoint.value.configured) {
             _aiModels.value = emptyList()
             _aiError.value = missingOf(_endpoint.value)

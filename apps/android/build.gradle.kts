@@ -27,8 +27,8 @@ android {
         // 星历 SDK 要 26（基础通信 SDK 只要 24），装到 24/25 上是 native 库起不来，不是少个功能
         minSdk = 26
         targetSdk = 34
-        versionCode = 129250
-        versionName = "1.29.25"
+        versionCode = 129260
+        versionName = "1.29.26"
 
         // 星历 aar 只带 arm64-v8a 的 libdecodeutil.so。真机都是 arm64，
         // 但别在这里加 abiFilters 之外的假设：换了 SoC 就得回来改
@@ -72,6 +72,14 @@ android {
         // 硅基流动 ASR（手机侧语音输入）：同上只落 local.properties，没配就退成空串，
         // 麦克风按钮退回"未接"的提示语，链路自动跳过
         buildConfigField("String", "SILICONFLOW_ASR_KEY", bakedField("siliconflow.asrKey"))
+        // 扣子 Coze 智能体（owner 12-02 拍板：五项能力走托管智能体先跑通）。
+        // token=个人中心 PAT（pat_ 开头）、bot_id=发布并开了 Agent-as-API 的那个 Bot。
+        // 同样只落 local.properties（gitignore），公开仓库里退成空串 → CozeProvider.live=false →
+        // 网关自动退回上面那条 maomao OpenAI 兼容端点，编得过、也能演示（只是没有那五项）。
+        buildConfigField("String", "COZE_TOKEN", bakedField("coze.token"))
+        buildConfigField("String", "COZE_BOT_ID", bakedField("coze.botId"))
+        // 区域基址：国内 api.coze.cn、海外 api.coze.com；留空时代码用国内默认
+        buildConfigField("String", "COZE_API_BASE", bakedField("coze.apiBase"))
         // 高德路径规划（Web 服务）的 key：同上只落 local.properties（gitignore 第 5 行）。
         // 没配就退成空串，导航卡照实说"这台包没配路线服务"、只给演示路线，
         // 不许悄悄把算路失败显示成"正在算"（docs/AMAP-ROUTE-2026-11-30.md §6）
