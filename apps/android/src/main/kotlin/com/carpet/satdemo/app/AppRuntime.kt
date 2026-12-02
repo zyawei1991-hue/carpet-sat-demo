@@ -1344,7 +1344,8 @@ class AppRuntime(
     // ─────────────────────────────────────────────────────────────────────────────
 
     private val _endpoint = MutableStateFlow(loadEndpoint())
-    val aiEndpoint: StateFlow<AiEndpoint> = _endpoint
+    // 对外暴露的「当前端点」挪到下面 Coze 块之后声明（要用到 cozeProvider，不能前置引用）。
+    // 见那里 [aiEndpoint] 那条：配了扣子就报扣子，没配才报这条 OpenAI 兼容端点。
 
     init {
         // 屏报 photo 页自动推一组照片（11-11 §8.3）。推一次就停 —— 屏停在相册页上，
@@ -1400,6 +1401,16 @@ class AppRuntime(
 
     /** 实际喂给网关的 provider：配了扣子用扣子，否则退回原来的 OpenAI 兼容端点。装配期定死，demo 不做运行时热切 */
     private val activeProvider: AiProvider = if (cozeProvider.live) cozeProvider else aiProvider
+
+    /**
+     * 界面上「当前接的是哪个模型」那一格的数据源。**按真正生效的后端报**：
+     * 配了扣子就标「扣子 · Bot」，没配才报那条 OpenAI 兼容（maomao）端点。
+     * 不这么改的话会出现最尴尬的一种假真源——装了扣子、界面却念 maomao 的模型名。
+     * `configured` 三项都非空即真，故扣子那档在界面上算「接上了真源」，这正是事实。
+     */
+    val aiEndpoint: StateFlow<AiEndpoint> =
+        if (cozeProvider.live) MutableStateFlow(AiEndpoint("coze", "内置", "扣子 · ${BuildConfig.COZE_BOT_ID}"))
+        else _endpoint
 
     /**
      * 权限档默认只到 [PermissionTier.ReadLocal]：**能说话不等于能动手**。
