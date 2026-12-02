@@ -1,0 +1,138 @@
+package com.carpet.satdemo.core.screen
+
+import com.carpet.satdemo.core.ai.PhotoChunks
+import com.carpet.satdemo.core.protocol.CommandPayload
+import com.carpet.satdemo.core.protocol.CommandType
+import com.carpet.satdemo.core.protocol.HelloPayload
+import com.carpet.satdemo.core.protocol.MsgType
+import com.carpet.satdemo.core.protocol.ScreenMessage
+import java.net.URI
+import java.util.concurrent.TimeUnit
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import org.java_websocket.client.WebSocketClient
+import org.java_websocket.handshake.ServerHandshake
+
+/**
+ * `broadcast` 那个计数是 12-02 从一句谎里抠出来的：owner 两次说「发图圆屏收不到」，
+ * 而 App 卡上每次都念「照片已经推过去了」—— 因为旧版 broadcast 返回 Unit，写没写出去没人知道。
+ *
+ * 这一组用**真 socket**（临时端口 + 真 WebSocketClient）钉三件事，都要真连接才称得出来，
+ * 造假不了：① 连上并 hello 过的连接，帧确实被数进去；② 只谈到 v1 的固件，photo_chunk 被版本
+ * 闸整条挡掉，**不许**算成"这块屏接住了"；③ 连接关掉之后计数归 0。
+ *
+ * 说清楚这一层的边界：这里称的是"写进了发送通道"，不是"屏画出来了"。后者按契约没有 ack
+ * （`ScreenLink.CommandType.photo_chunk` 明写不回执行结果），唯一的实证是屏经 `page_report` 报上来的那一页。
+ */
+class ScreenLinkServerDeliveryTest {
+
+    private val clients = mutableListOf<WebSocketClient>()
+    private var server: ScreenLinkServer? = null
+    private var port: Int = 0
+
+    @AfterTest
+    fun tearDown() {
+        clients.forEach { runCatching { it.close() } }
+        clients.clear()
+        server?.let { runCatching { it.stop(300) } }
+        server = null
+    }
+
+    /** 自己占一个空闲口再放掉，比绑死 8443 好：撞口的失败原因不是被测的那件事 */
+    private fun freePort(): Int = java.net.ServerSocket(0).use { it.localPort }
+
+    private fun started(): ScreenLinkServer {
+        port = freePort()
+        val s = ScreenLinkServer(port = port)
+        server = s
+        s.accepting = true
+        s.start()
+        return s
+    }
+
+    /** 连一条并送 hello；[protocols] 就是这块"屏"申报的契约档位 */
+    private fun connect(s: ScreenLinkServer, protocols: List<Int>?): WebSocketClient {
+        // start() 之后 bind 还在选择线程里跑，第一次连可能被拒；而 WebSocketClient 一个实例
+        // 只能连一次，所以每次重试都新建一个
+        var c = newClient()
+        var linked = false
+        repeat(10) {
+            if (!linked) {
+                linked = runCatching { c.connectBlocking(1, TimeUnit.SECONDS) }.getOrDefault(false)
+                if (!linked) {
+                    runCatching { c.close() }
+                    c = newClient()
+                }
+            }
+        }
+        clients += c
+        assertTrue(linked, "客户端连不上这台服务端（端口 $port）")
+        c.send(
+            ScreenMessage(
+                t = MsgType.hello,
+                seq = 1,
+                hello = HelloPayload(screenId = ScreenLinkServer.DEFAULT_SCREEN_ID, fw = "test", protocols = protocols),
+            ).encode(),
+        )
+        return c
+    }
+
+    private fun newClient(): WebSocketClient = object : WebSocketClient(URI.create("ws://127.0.0.1:$port")) {
+        override fun onOpen(handshake: ServerHandshake) {}
+        override fun onMessage(message: String) {}
+        override fun onClose(code: Int, reason: String, remote: Boolean) {}
+        override fun onError(ex: Exception) {}
+    }
+
+    private fun awaitUntil(cond: () -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (System.currentTimeMillis() < deadline) {
+            if (cond()) return true
+            Thread.sleep(20)
+        }
+        return false
+    }
+
+    /** 一张 3 KB 的"照片" → 至少两帧 photo_chunk，够看出是逐帧写还是整批丢 */
+    private fun photoFrames(): List<ScreenMessage> =
+        PhotoChunks.commands("a-test", ByteArray(3_000) { (it % 251).toByte() }, 1_700_000_000_000L)
+
+    @Test
+    fun `连上并 hello 过的连接，帧被数进交付台数`() {
+        val s = started()
+        connect(s, listOf(3, 4))
+        assertTrue(awaitUntil { s.negotiatedVersion >= 3 }, "hello 没谈到 v3：档位始终是 ${s.negotiatedVersion}")
+        val frames = photoFrames()
+        assertTrue(frames.size >= 2, "这张图只切出 ${frames.size} 帧，测不出逐帧写")
+        assertEquals(1, s.broadcast(frames), "一块谈成 v3 的屏在线，broadcast 却没数到它")
+        // 没连上的那一台不该被凭空算进第二条：这里只有一条连接，计数必须正好是 1
+        assertEquals(1, s.broadcast(listOf(wakeFrame())))
+    }
+
+    @Test
+    fun `只谈到 v1 的固件收不到图，不许算成接住`() {
+        val s = started()
+        connect(s, listOf(1))
+        assertTrue(awaitUntil { s.negotiatedVersion >= 1 }, "hello 没落档位")
+        // 连接在、帧也切好了，但 photo_chunk 整条被版本闸挡掉 → 0 台，不是 1 台
+        assertEquals(0, s.broadcast(photoFrames()), "v1 固件收不到图，却被数成了接住")
+        // 同一条连接上不带版本闸的那一帧仍能写出去：证明上面的 0 是"这一条通道挡了"，不是"根本没连上"
+        assertEquals(1, s.broadcast(listOf(wakeFrame())), "连接活着却连未分档的帧都没写进去")
+    }
+
+    @Test
+    fun `连接关掉之后交付归零`() {
+        val s = started()
+        val c = connect(s, listOf(3, 4))
+        assertTrue(awaitUntil { s.negotiatedVersion >= 3 }, "hello 没谈到 v3")
+        assertEquals(1, s.broadcast(photoFrames()))
+        c.close()
+        assertTrue(awaitUntil { s.broadcast(listOf(wakeFrame())) == 0 }, "连接关了还在被数进去")
+    }
+
+    /** wake 不在 [ScreenLinkServer] 的版本闸名单里：拿它当"任何档位都写得出去"的那一帧 */
+    private fun wakeFrame(): ScreenMessage =
+        ScreenMessage(t = MsgType.command, seq = 2, command = CommandPayload(CommandType.wake))
+}

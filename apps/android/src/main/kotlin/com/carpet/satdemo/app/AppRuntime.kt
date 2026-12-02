@@ -422,6 +422,48 @@ class AppRuntime(
     }
 
     /**
+     * 地址 → 坐标 → [planRoute] 同一条真路线管线。导航卡上那颗「去这里」走的就是它。
+     *
+     * 补这一条是因为 owner 12-02 那句「导航功能没看明白，怎么输入我的目的地呢？」——
+     * 此前卡上只有「开始一段演示」（写死折线）和「算路去车位」（目的地只能来自熄火记录），
+     * 也就是**没有目的地入口**。查不到地址和算不出路线分开报，两种病的下一步不一样。
+     */
+    fun planRouteToAddress(address: String) {
+        val a = address.trim()
+        if (a.isEmpty()) {
+            routeFailed("先写个目的地再按：城市 + 路名 / 小区名 / 门店名")
+            return
+        }
+        if (!amapConfigured) {
+            failRoute(AMapRoute.Reason.NO_KEY)
+            return
+        }
+        _routePlan.value = RoutePlan.Planning
+        say("在查「${a.take(20)}」这个地址…")
+        scope.launch(Dispatchers.IO) {
+            val outcome = try {
+                val url = AMapGeocode.requestUrl(amapKey, a)
+                val raw: String? = routeFetcher?.invoke(url) ?: runCatching {
+                    val client = routeClient ?: okhttp3.OkHttpClient().also { routeClient = it }
+                    client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r ->
+                        if (r.isSuccessful) r.body?.string() else null
+                    }
+                }.getOrNull()
+                if (raw == null) AMapGeocode.Outcome.Failed(AMapGeocode.Reason.NETWORK, "请求没出去")
+                else AMapGeocode.parse(raw)
+            } catch (_: Exception) {
+                AMapGeocode.Outcome.Failed(AMapGeocode.Reason.NETWORK, "请求没出去")
+            }
+            withContext(Dispatchers.Main) {
+                when (outcome) {
+                    is AMapGeocode.Outcome.Ok -> planRoute(outcome.position, outcome.display)
+                    is AMapGeocode.Outcome.Failed -> routeFailed(outcome.reason.line(outcome.info, outcome.code))
+                }
+            }
+        }
+    }
+
+    /**
      * 重算成功：换一轮几何（新 `shape_id`，屏手里旧折线当场作废）但**不停表、不另起协程** ——
      * 起了第二个定时器就是两个节拍互相踩（§3.4）。
      */
@@ -1295,6 +1337,12 @@ class AppRuntime(
 
     /** 相册卡读的推图结果（每支因可分辨，见 [PhotoReport]） */
     val photoReport: StateFlow<PhotoReport?> get() = photoPush.last
+
+    /** 本机内存里留着的最近几张（屏断电相册就空了，靠这一份补回去） */
+    val recentPhotoCount: Int get() = photoPush.recentCount
+
+    /** 把最近那几张再推一遍，成败落在 [photoReport] */
+    fun repushRecentPhotos(): Boolean = photoPush.repushRecent()
 
     /**
      * 屏报 photo 页自动推一组。**只推一次**：屏停在相册页上，每条状态刷新都触发会

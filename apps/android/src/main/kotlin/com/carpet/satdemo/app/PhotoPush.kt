@@ -19,8 +19,18 @@ import kotlinx.coroutines.flow.StateFlow
  * 永远是同一句话，"没连上"和"固件收不了图"这两种完全不同的下一步被压成了同一个"没反应"。
  */
 enum class PhotoOutcome {
-    /** 帧已经广播出去。屏翻没翻到相册页由 screenPage 另说 */
+    /**
+     * 帧**写进了至少一块屏的发送通道**。这一层不 ack（契约里 `photo_chunk` 不回执行结果），
+     * 所以屏真画没画出来由 screenPage 那一格另说 —— 卡上两句分开念，不许并成一句「已推」。
+     */
     pushed,
+
+    /**
+     * 连接在手、帧也切好了，可一块屏都没写进去（刚掉线、连接不可写、这条连接的固件根本不收图）。
+     * 单独立一条：把它算成 pushed，卡上那句「已经推过去了」就是谎 —— owner 两次「发图没反应」
+     * 全都查不下去，正因为谎在这一格。
+     */
+    notWritten,
 
     /** 一条连接都没有 */
     notConnected,
@@ -47,6 +57,8 @@ data class PhotoReport(
     val bytes: Int = 0,
     val version: Int = 0,
     val detail: String? = null,
+    /** 每一帧都写进了发送通道的屏有几台（这一层不 ack，写进 ≠ 画上）。pushed 必 >0，notWritten 必 =0 */
+    val writtenTo: Int = 0,
     val tsMs: Long,
 )
 
@@ -54,9 +66,8 @@ data class PhotoReport(
  * 相册推图（11-11 清单 §8.3 / B §5）：把用户在手机上选的照片压成 472×472 JPEG，
  * 按 [PhotoChunks.commands] 切成 `photo_chunk` 推给圆屏。
  *
- * **照片不打包进 APK**（APK 不许变大）：每一张都是推的那一刻从相册 URI 现读现压，
- * 应用里不存任何一份。屏还在占位页固件上时这些帧被静默忽略 —— App 先实装、屏随后跟，
- * 失败方式就是契约要的那种（不掉线）。
+ * **照片不打包进 APK**：每一张都是推的那一刻从相册 URI 现读现压，包里一张图都没有。
+ * 推成功的最近三张会在内存里留一份（屏断电相册就空了，要能重推）—— 进程一死就没有，不落盘。
  *
  * 压到 472×472 的理由：屏是 472×472 的圆屏（星轨底图那一条的口径），
  * 原图 4000×3000 直推一帧都放不下，白占链路。
@@ -77,6 +88,60 @@ class PhotoPush(
     fun screenReady(): Boolean {
         val live = server() ?: return false
         return live.negotiatedVersion >= 3 && live.audioReady
+    }
+
+    /**
+     * 最近**真推成功**的几张，只在这一个进程里（≤3 张、每张 ≤1 MB）。
+     *
+     * 留这一份的理由很具体：owner 这次说「相册功能看到了但是没看到历史图片」—— 屏那一侧到底把图
+     * 留多久、掉电还留不留，我没称过（屏侧文档里没这一句），但**手机这侧此前一张都不留**，
+     * 所以屏只要清了就无从补回去，只能重新选一遍照片。这颗按钮补的是手机这一半。
+     * 不做落盘：PhotoPicker 给的是临时 URI，进程一死就读不回来了，落一份 JPEG 到应用目录
+     * 又是「敏感信息只在本机」那条口径上多开一处要解释的东西。
+     */
+    private val recent = ArrayDeque<ByteArray>()
+    val recentCount: Int get() = recent.size
+
+    private fun remember(jpeg: ByteArray) {
+        recent.addLast(jpeg)
+        while (recent.size > 3) recent.removeFirst()
+    }
+
+    /**
+     * 把最近那几张再推一遍（屏断电重开、或刚连上时用）。成败同样落在 [last]。
+     *
+     * @return 有没有受理。false = 当场就能判定推不成，原因已写进 [last]。
+     */
+    fun repushRecent(): Boolean {
+        val snapshot = synchronized(recent) { recent.toList() }
+        if (snapshot.isEmpty()) {
+            log("本机还没推成过照片，没什么可重推的；先选一张")
+            return false
+        }
+        val live = server()
+        val ver = live?.negotiatedVersion ?: 0
+        if (live == null || ver < 3 || !live.audioReady) {
+            _last.value = PhotoReport(if (ver == 0) PhotoOutcome.notConnected else PhotoOutcome.firmwareTooOld, version = ver, tsMs = System.currentTimeMillis())
+            log(if (ver == 0) "圆屏还没连上，重推不了；连上后再点一次" else "圆屏协议只有 v$ver，收图要 v3 以上固件，重推没走")
+            return false
+        }
+        worker.execute {
+            var ok = 0
+            var frames = 0
+            var bytes = 0
+            snapshot.forEach { jpeg ->
+                val fs = runCatching { PhotoChunks.commands("p-${UUID.randomUUID()}", jpeg, System.currentTimeMillis()) }.getOrNull().orEmpty()
+                frames += fs.size
+                bytes += jpeg.size
+                if ((server()?.broadcast(fs) ?: 0) > 0) ok++
+            }
+            _last.value = PhotoReport(
+                if (ok > 0) PhotoOutcome.pushed else PhotoOutcome.notWritten,
+                frames = frames, bytes = bytes, version = ver, writtenTo = ok, tsMs = System.currentTimeMillis(),
+            )
+            log(if (ok > 0) "重推 $ok/${snapshot.size} 张，帧都写进了发送通道（这层不 ack，屏上有没有再看屏报的那一页）" else "重推没写进去：$frames 帧 0 台连接可写")
+        }
+        return true
     }
 
     /**
@@ -112,9 +177,15 @@ class PhotoPush(
                     log("这张照片太大了，圆屏一次放不下；换一张小点的试试")
                     return@execute
                 }
-                server()?.broadcast(frames)
-                _last.value = PhotoReport(PhotoOutcome.pushed, frames = frames.size, bytes = jpeg.size, version = ver, tsMs = System.currentTimeMillis())
-                log("照片已经推过去了，它现在就能看到")
+                val written = server()?.broadcast(frames) ?: 0
+                if (written == 0) {
+                    _last.value = PhotoReport(PhotoOutcome.notWritten, frames = frames.size, bytes = jpeg.size, version = ver, tsMs = System.currentTimeMillis())
+                    log("${frames.size} 帧一块屏都没写进去（连接在，当下不可写）—— 多半刚掉，重连后点「重推最近这几张」")
+                } else {
+                    remember(jpeg)
+                    _last.value = PhotoReport(PhotoOutcome.pushed, frames = frames.size, bytes = jpeg.size, version = ver, writtenTo = written, tsMs = System.currentTimeMillis())
+                    log("照片写进了 $written 台屏的发送通道（这层不 ack，屏上有没有看屏报的那一页）")
+                }
             } catch (e: Exception) {
                 _last.value = PhotoReport(PhotoOutcome.failed, detail = e.message ?: e.javaClass.simpleName, tsMs = System.currentTimeMillis())
                 log("推图失败：${e.message ?: e.javaClass.simpleName}")

@@ -360,9 +360,12 @@ internal fun albumPushLine(
     return when (report.outcome) {
         com.carpet.satdemo.app.PhotoOutcome.pushed -> when {
             page == ScreenPage.photo -> "$called 正在看这张"
-            nowMs - report.tsMs < PAGE_WAIT_MS -> "照片已推给 $called"
-            else -> "照片推过去了，$called 没翻到相册页：固件要 11-27 之后的版本才收图，App 这边已通"
+            nowMs - report.tsMs < PAGE_WAIT_MS -> "照片写进了 ${report.writtenTo} 台屏（这层不 ack，$called 报哪一页才算真到）"
+            else -> "照片写进了 ${report.writtenTo} 台屏，$called 没报相册页：要么固件不到 v3（收图要 11-27 之后），要么屏那边没画"
         }
+        // 这一支和上面那支必须分开说：连接在、帧也切了，可一块屏都没写进去。
+        // 旧版把它算成"已推过去"，于是「发图没反应」在 App 这一侧永远查不下去
+        com.carpet.satdemo.app.PhotoOutcome.notWritten -> "${report.frames} 帧一块屏都没写进去（连接在，当下不可写）：$called 可能刚掉，重连后点「重推最近这几张」"
         com.carpet.satdemo.app.PhotoOutcome.notConnected -> "圆屏没连上（或握手没完成），这次没推出去；连上后再选一次"
         com.carpet.satdemo.app.PhotoOutcome.firmwareTooOld -> "这块屏谈的是 v${report.version}，收图要 v3 以上固件：照片没推，去刷 11-27 之后的固件"
         com.carpet.satdemo.app.PhotoOutcome.tooBig -> "这张压完还是太大，圆屏一次放不下：换一张本地拍的照片再试"
@@ -406,6 +409,14 @@ private fun AlbumPushCard(app: AppRuntime, acceptScreens: Boolean, petName: Stri
             colors = ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.TextMid),
             modifier = Modifier.fillMaxWidth(),
         ) { Text(if (screenOnline) "选一张给它看" else "$called 还没连上") }
+        // 屏那一侧的图留多久没称过；能确定的是手机此前一张都不留，所以补推这一步只在手机这侧做
+        if (app.recentPhotoCount > 0) {
+            Button(
+                onClick = { app.repushRecentPhotos() },
+                colors = ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.TextMid),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("重推最近这几张（${app.recentPhotoCount}）") }
+        }
     }
 }
 

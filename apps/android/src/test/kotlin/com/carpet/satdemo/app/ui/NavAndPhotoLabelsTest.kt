@@ -123,13 +123,17 @@ class NavAndPhotoLabelsTest {
         assertEquals("上次自检 2 天前", dkProbeAgeLine(10_000 - 2 * 86400_000, 10_000))
     }
 
-    private fun report(o: PhotoOutcome, version: Int = 3, detail: String? = null, tsMs: Long = 1_000L) =
-        PhotoReport(o, version = version, detail = detail, tsMs = tsMs)
+    private fun report(o: PhotoOutcome, version: Int = 3, detail: String? = null, tsMs: Long = 1_000L, writtenTo: Int = 1, frames: Int = 8) =
+        PhotoReport(o, frames = frames, version = version, detail = detail, writtenTo = writtenTo, tsMs = tsMs)
 
     @Test
     fun `推图回声：每支因一句话且给出下一步`() {
         assertEquals("小墨 正在看这张", albumPushLine(report(PhotoOutcome.pushed), ScreenPage.photo, 2_000, "小墨"))
-        assertEquals("照片已推给 小墨", albumPushLine(report(PhotoOutcome.pushed), ScreenPage.gallery, 2_000 + 5_000, "小墨"))
+        // 「写进 N 台」而不是「N 台接住」：photo_chunk 这一层契约里不 ack，App 只能说自己写到哪儿
+        assertTrue(albumPushLine(report(PhotoOutcome.pushed, writtenTo = 2), ScreenPage.gallery, 2_000 + 5_000, "小墨")!!.contains("写进了 2 台屏"))
+        // 写进 0 台不许说成"已推过去"：owner 两次「发图圆屏收不到」就是查不下去在这一格
+        assertTrue(albumPushLine(report(PhotoOutcome.notWritten), null, 2_000, "它")!!.contains("一块屏都没写进去"))
+        assertTrue(albumPushLine(report(PhotoOutcome.notWritten), null, 2_000, "它")!!.contains("重推"))
         assertTrue(albumPushLine(report(PhotoOutcome.pushed), null, 1_000 + 60_000, "小墨")!!.contains("11-27"))
         assertTrue(albumPushLine(report(PhotoOutcome.notConnected, version = 0), null, 2_000, "它")!!.contains("没连上"))
         assertTrue(albumPushLine(report(PhotoOutcome.firmwareTooOld, version = 2), null, 2_000, "它")!!.contains("v2"))

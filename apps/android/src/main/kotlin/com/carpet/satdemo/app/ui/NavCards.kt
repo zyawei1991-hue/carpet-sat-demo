@@ -3,10 +3,15 @@ package com.carpet.satdemo.app.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.sp
 import com.carpet.satdemo.app.AppRuntime
@@ -77,7 +82,7 @@ internal fun navFlagsLine(flags: Int): String? {
 internal fun navIdleLine(running: Boolean, planning: Boolean): String = when {
     running -> "正在起步，第一帧指引马上到"
     planning -> "在算路线：高德回来那一刻就起导航"
-    else -> "「开始一段演示」跑一条写死的折线；「算路去车位」走高德真路线"
+    else -> "在「想去哪儿」里填地址就走高德真路线；「算路去车位」用熄火记下的那个位；「开始一段演示」是写死的折线"
 }
 
 /**
@@ -154,6 +159,20 @@ fun NavDemoCard(s: CardScope) {
             (f?.sourceNote ?: "演示路线：" + DemoNavFeed.routeNote()) + " · 协议 v$ver",
             style = Type.Caption,
             color = Ink.TextLow,
+        )
+        // 目的地入口（owner 12-02：「怎么输入我的目的地呢？」）。此前这张卡只有两颗键，
+        // 一颗跑写死的折线、一颗只能去熄火时记下的车位 —— 想去哪儿根本没法说
+        var dest by remember { mutableStateOf("") }
+        InkField(
+            value = dest,
+            onValueChange = { dest = it },
+            placeholder = "想去哪儿？城市 + 路名 / 小区 / 门店",
+            onSubmit = { if (dest.isNotBlank()) { s.app.planRouteToAddress(dest); dest = "" } },
+            trailing = {
+                IconButton(onClick = { if (dest.isNotBlank()) { s.app.planRouteToAddress(dest); dest = "" } }) {
+                    Icon(MIcons.send, contentDescription = "去这里", tint = Ink.Sat)
+                }
+            },
         )
         Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
             KeyAction(if (spot == null) "算路去车位（先记车位）" else "算路去车位") {

@@ -18,10 +18,14 @@ import org.java_websocket.server.WebSocketServer
  * 圆屏侧要连自签证书得在固件里塞 TLS 栈和证书校验旁路，演示 LAN 上换来的实际安全性接近 0，
  * 但工程量会把 W2 直接吃掉。替代控制是三层：默认拒绝接入 + screen_id 白名单 + 只在演示时开。
  * 量产前这条必须重新评估，不能当既成事实带过去。
+ *
+ * [port] 默认是现场那个 8443；单测要绑一个系统给的临时端口（同一台机器上两个测试进程撞同一个口，
+ * 失败原因就变成"端口被占"而不是被测的那件事），所以这一格能从外面传进来。
  */
 class ScreenLinkServer(
     private val whitelist: MutableSet<String> = mutableSetOf(DEFAULT_SCREEN_ID),
-) : WebSocketServer(InetSocketAddress(PORT)) {
+    port: Int = PORT,
+) : WebSocketServer(InetSocketAddress(port)) {
 
     @Volatile
     var accepting: Boolean = false
@@ -177,14 +181,31 @@ class ScreenLinkServer(
         if (conn == null) onServerError(ex) else ex.printStackTrace()
     }
 
-    fun broadcast(messages: List<ScreenMessage>) {
-        if (!accepting || messages.isEmpty()) return
+    /**
+     * 广播，并**数出每一帧都写进发送通道的连接台数**。
+     *
+     * 这个数字只到传输层为止：java-websocket 的 `send` 是 void，`photo_chunk` / `audio_chunk`
+     * 按契约**不回 ack、不重试、不排队**（见 `protocol/ScreenLink.CommandType.photo_chunk`），
+     * 所以「写进去」不等于「屏画出来了」—— 后半句的唯一证据是屏自己经 `page_report` 报上来的那一页。
+     * 但返回 0 和「压根没连上」仍是两件事：0 = 连接在手却一帧都没写进去（刚掉、发送即错、
+     * 或这块屏的固件把这条通道整条过滤掉了）。旧版这里返回 Unit 且不看 [sendOrDrop] 的结果，
+     * 于是宿主那句「照片已经推过去了」在 0 台写进时照样说 —— 那条谎正是 owner 两次「发图没反应」查不下去的入口。
+     */
+    fun broadcast(messages: List<ScreenMessage>): Int {
+        if (!accepting || messages.isEmpty()) return 0
         // 一条消息一帧，圆屏那边不用拆包。按每条连接谈下来的版本过滤：v1 收不到 dialog
+        var written = 0
         connections.forEach { conn ->
             if (!conn.isOpen) return@forEach
             val ver = negotiated[conn] ?: 1
-            messages.forEach { if (deliverable(it, ver)) sendOrDrop(conn, it) }
+            var wrote = 0
+            var all = true
+            messages.forEach { if (deliverable(it, ver)) { wrote++; if (!sendOrDrop(conn, it)) all = false } }
+            // 一帧都没写出去的连接不算数：老固件的 photo_chunk 全被版本过滤掉了，
+            // 数进去就等于把"这块屏收不了图"报成"这块屏收到了"
+            if (wrote > 0 && all) written++
         }
+        return written
     }
 
     /**
@@ -221,14 +242,20 @@ class ScreenLinkServer(
      * `docs/MAINTENANCE.md` 验收判据 #4 要的是「老固件永远收不到 `maint`」，挂在某一条调用点上早晚漏一条路。
      * 另外 `isOpen == true` 不等于可写：这一句抛出来的异常必须在这里被吃掉，
      * 不能顺着调用栈爬回 1Hz 循环。
+     *
+     * 返回的是「这一帧交出去了没有」，不是「屏收到了」：`send` 是 void、也不给队列结果，
+     * 连接正在关时它既不抛也不送达 —— 所以每帧前再读一次 `isOpen`，把能读到的那一点实情用上。
      */
-    private fun sendOrDrop(conn: WebSocket, message: ScreenMessage) {
-        try {
+    private fun sendOrDrop(conn: WebSocket, message: ScreenMessage): Boolean {
+        if (!conn.isOpen) return false
+        return try {
             conn.send(ScreenCodec.forVersion(message, negotiated[conn] ?: 1).encode())
+            true
         } catch (e: Exception) {
             negotiated.remove(conn)
             onSendError(e.message ?: e.javaClass.simpleName)
             runCatching { conn.close(CLOSE_POLICY, "send failed") }   // 真正的摘除走 onClose，那儿已经在清台账了
+            false
         }
     }
 
