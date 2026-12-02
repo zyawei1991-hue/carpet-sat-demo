@@ -28,3 +28,8 @@ managed_components/
 dependencies.lock
 sdkconfig
 sdkconfig.old
+
+# 假手机的上行录音落点：fake-phone.mjs 不带 --micdir 时默认就往这儿写（见该文件 :18/:88），
+# 跑一轮重新生成一批，不是资产。更要紧的是内容是真人对着屏说的 PCM，
+# 而本仓库是公开的 —— 屏侧口径纠错那轮定下来：只提交固件源码与补丁，采集件留本地。
+firmware/screen/tools/mic-capture/
