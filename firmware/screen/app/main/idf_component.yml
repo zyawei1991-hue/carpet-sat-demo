@@ -1,0 +1,10 @@
+## IDF Component Manager Manifest File
+dependencies:
+  # 微雪给这块板（ESP32-S3-Touch-AMOLED-1.75，466x466 圆形 AMOLED，QSPI）出的官方 BSP，
+  # 面板初始化、AXP2101 电源轨、触摸都在这层里。版本 "*" 是有意的：
+  # 它跟的是 lvgl 主版本，锁死小版本反而会在 lvgl 升级时对不上。
+  waveshare/esp32_s3_touch_amoled_1_75:
+    version: "*"
+  lvgl/lvgl:
+    version: "9.4.*"
+    public: true

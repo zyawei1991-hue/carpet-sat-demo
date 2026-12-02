@@ -1,0 +1,112 @@
+# 硬件那几条抄自微雪官方例程 `examples/esp-idf/02_lvgl_demo_v9/sdkconfig.defaults`
+# （那份是厂商自己验过的 466x466 QSPI AMOLED + 8MB 八线 PSRAM 配置），
+# 只留和板子有关的，LVGL 演示那些开关一条没带。
+#
+# PSRAM 不是可选项：466x466 RGB565 一帧就是 424KB，双缓冲 848KB，内部 RAM 装不下。
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHMODE_QIO=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
+CONFIG_SPIRAM_RODATA=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+CONFIG_IDF_EXPERIMENTAL_FEATURES=y
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+CONFIG_ESP32S3_DATA_CACHE_64KB=y
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_FREERTOS_HZ=1000
+
+# 这份固件的主循环是"每秒把一帧状态画到屏上"，1ms 的 tick 会让 UI 时间片抖得很难看，
+# 但触摸扫描和 LVGL 的 15ms 刷新都靠它，所以保持厂商给的 1000。
+
+# ---- LVGL ----
+# 这几条抄微雪例程里那份非演示用途的子集（双核软渲染、15ms 刷新、CLIB 内存、样式缓存），
+# 没带 lv_demo_* 和 FPS 悬浮窗 —— 展会上屏角上跳帧率是个丑东西。
+CONFIG_LV_OS_FREERTOS=y
+CONFIG_LV_DEF_REFR_PERIOD=15
+CONFIG_LV_DRAW_SW_DRAW_UNIT_CNT=2
+CONFIG_LV_ATTRIBUTE_FAST_MEM_USE_IRAM=y
+CONFIG_LV_USE_CLIB_MALLOC=y
+CONFIG_LV_USE_CLIB_STRING=y
+CONFIG_LV_USE_CLIB_SPRINTF=y
+CONFIG_LV_OBJ_STYLE_CACHE=y
+CONFIG_LV_USE_FONT_COMPRESSED=y
+CONFIG_LV_TXT_BREAK_CHARS=" ,.;:-_"
+
+# **中文这条不是可选的**：LVGL 自带的 Montserrat 一个汉字都没有，而契约里的字段是直接上屏的
+# （`fence.name` 就是"西湖景区"）。思源黑体 SC 是 LVGL 9.4 的内置字库，不用外挂资源；
+# 代价是 16px 那份 .c 有 1.2MB，编进 rodata 走 PSRAM XIP，8MB 的 app 分区装得下。
+# 默认字体也一起换掉，这样漏设 font 的控件不会在中文处变成方块。
+CONFIG_LV_FONT_SOURCE_HAN_SANS_SC_16_CJK=y
+CONFIG_LV_FONT_DEFAULT_SOURCE_HAN_SANS_SC_16_CJK=y
+
+# 汉字只能用思源那两档（LVGL 内置的 CJK 位图只有 14 和 16，想要更大的中文得自己用
+# lv_font_conv 转，属于以后的活）。数字没有这个问题，所以钟面走"大数字 + 16px 中文注"：
+# 48px 给 HH:MM，24px 给日期和卡片的次级标题。加一档字体就得重编整个 LVGL，一次加齐
+CONFIG_LV_FONT_MONTSERRAT_24=y
+CONFIG_LV_FONT_MONTSERRAT_48=y
+
+# 上面那条内置思源 16 只能救急：它实际只有 1456 个码点，"卫/救/景/湖/锁/窗"这些业务字不在里面。
+# 正文用的真正字库是 spiffs_image/carpet-noto.ttf（GB2312 一二级 + 仓库里出现过的每个汉字，
+# 7405 码点），运行时由 tiny_ttf 从 storage 分区读出来现渲染，字号想要多大给多大。
+# 只开 LV_USE_TINY_TTF：文件那条路（LV_TINY_TTF_FILE_SUPPORT）走的是 LVGL 自己的 lv_fs，
+# 还得再配一个 FS 驱动才能打开路径；我们直接用 POSIX 读进 PSRAM，再 create_data。
+CONFIG_LV_USE_TINY_TTF=y
+# 每档字号一份字形缓存，缓存节点和位图都走 LVGL 的分配器（= CLIB malloc）。
+# 256 条 × 56px（约 3KB/字）能把内部 RAM 吃穿，而内部 RAM 是这块屏唯一稀缺的东西
+# （一次 SPI 中转站要 8,192 连续）。三档各 32 条，配合下面那条 ALWAYSINTERNAL 落 PSRAM。
+CONFIG_LV_TINY_TTF_CACHE_GLYPH_CNT=32
+
+# 抓屏通道（main/screen_shot.c）要用 lv_snapshot_take，而它整个编译单元由 LV_USE_SNAPSHOT 控制。
+# 只开这一条特性开关，不占多少 flash；真正的"要不要开门"是 SCREEN_SHOT_PORT，
+# 那条默认 0，所以公开的 defaults 里没有它 —— 只在调试机的本机 sdkconfig 打开。
+CONFIG_LV_USE_SNAPSHOT=y
+
+# ---- Screen-Link（组件自己的 Kconfig，这里只覆盖会变的那两条）----
+# URL 只是占位。演示现场它要么是手机热点里的 192.168.43.1，要么是路由器分给手机的地址，
+# 换它不该改仓库 —— 本机 sdkconfig 里改，然后 app-flash。
+CONFIG_SCREEN_LINK_URL="ws://192.168.43.1:8443"
+CONFIG_SCREEN_LINK_ID="WS175B-A3F7"
+
+# ---- Wi-Fi ----
+# **绝不要把真密码写进这个文件**：这个仓库是公开的。
+# 真值只写在本机的 `sdkconfig`（已被 .gitignore 挡掉），拿不到就当没配过网。
+CONFIG_SCREEN_WIFI_SSID="replace-me"
+CONFIG_SCREEN_WIFI_PSK="replace-me"
+
+# ---- 内部 RAM：第一次上板才暴露出来的那条死路（2026-10-31）----
+# LVGL 的画缓冲在 PSRAM（BSP 里 `.use_psram = true` 写死），而 S3 的 SPI 驱动不许直接 DMA
+# 外部内存（`esp_driver_spi/src/gpspi/spi_common.c` 那句 "external memory is not supported now"），
+# 于是每次 flush 都要按整块 malloc 一块内部 DMA 内存当中转站。串口实测：点完屏时内部最大连续块
+# 还有 90KB，Wi-Fi 一起来只剩 23.5KB，而一次 flush 要 46,600 字节 —— 结果
+# `esp_lcd_panel_draw_bitmap` 每帧返回 ESP_ERR_NO_MEM，屏上一个像素都没到，
+# 而总堆 6.9MB 空着（所以只看 free 堆完全看不出问题）。下面几条就是把内部 RAM 让给那条路：
+# 无线侧缓冲挪去 PSRAM、数量收小、AMPDU 关掉（这块屏收的是 1Hz 的几 KB JSON，聚合帧换来的
+# 吞吐一点用没有，只会挤占内部内存），传输队列深度压到 1（保证同时只有一块中转站在场；
+# 这条是 BSP 的内部 Kconfig，厂商没写进它自己的 defaults，所以必须在这里点名）。
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+# 默认 16384：小于 16KB 的 malloc 优先内部 RAM。LVGL 的字形位图正好落在这个区间里
+# （22px 一档单字约 484 字节），三档加起来就是几十 KB 内部 RAM，而中转站要的正是内部连续块。
+# 压到 256 让这类分配优先 PSRAM；真需要内部/DMA 的代码都显式带 caps 位，不受这条影响。
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=256
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=6
+CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM=12
+CONFIG_ESP_WIFI_DYNAMIC_TX_BUFFER_NUM=12
+# 关掉一个默认 =y 的开关，在 defaults 里要写成 "is not set" 这一行，写 `=n` 不生效
+# CONFIG_ESP_WIFI_AMPDU_TX_ENABLED is not set
+# CONFIG_ESP_WIFI_AMPDU_RX_ENABLED is not set
+CONFIG_BSP_LCD_TRANS_QUEUE_DEPTH=1
+
+# tiny_ttf 的 kerning 缓存必须关成 0，不是调大。LVGL 9.4 的
+# ttf_get_glyph_pair_kerning_width() 从 kerning_cache 里 acquire，却拿 glyph_cache 去 release，
+# 于是 kerning 节点的引用计数被别的缓存清零、可以在红黑树还指着它的时候被 delete，
+# 命中就取到脏 advance —— 现象是某个字被压扁、后面的字叠上来（"链路中断"的"路"）。
+# 我们那份字体没有 kern 表，但 LVGL 自己把 kerning 判成 NONE 之后，每个新字形都走这条错路，
+# 所以设 LV_FONT_KERNING_NONE 只会更糟；调大这条则撞上内部 RAM（节点是小分配，被
+# ALWAYSINTERNAL=256 摁在内部）。置 0 让那个函数走 max_size==0 的早退分支、在栈上算、不碰缓存。
+CONFIG_LV_TINY_TTF_CACHE_KERNING_CNT=0

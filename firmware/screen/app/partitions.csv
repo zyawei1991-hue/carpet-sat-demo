@@ -1,0 +1,11 @@
+# Name,   Type, SubType, Offset,  Size, Flags
+#
+# 探针那版用的是 IDF 默认的 single-app 表（app 只有 1MB），LVGL + 中文字库塞不进去，
+# 所以这份工程自带一张表 —— 代价是**换表必须整片重烧**（bootloader + 分区表 + app 一起写），
+# `app-flash` 那种只动 app 分区的做法在这儿不成立，别拿旧命令套。
+# 布局抄微雪例程那份（factory 8M + storage 7M，16MB 片子刚好用完），出厂镜像备份在
+# D:\dev\board-backup\，要回原厂一条命令。
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, ,        8M,
+storage,  data, spiffs,  ,        7M,

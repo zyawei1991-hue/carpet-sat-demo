@@ -1,0 +1,29 @@
+menu "圆屏固件 App 配置"
+
+    config SCREEN_WIFI_SSID
+        string "Wi-Fi SSID（屏要连的那个网）"
+        default "replace-me"
+        help
+            S3 只吃 2.4GHz。连 5GHz 的 SSID 会一直停在扫网阶段，
+            日志里看到的是 "Wi-Fi 掉了，2s 后重连"，不是密码错。
+
+    config SCREEN_WIFI_PSK
+        string "Wi-Fi 密码"
+        default "replace-me"
+        help
+            **公开的仓库里不许出现真值。** 这条只允许在本机 sdkconfig 里填，
+            该文件已在 .gitignore 里；改完只需 app-flash，分区表和 bootloader 不动。
+
+    config SCREEN_SHOT_PORT
+        int "调试抓屏的 HTTP 端口（0 = 不起这个服务）"
+        default 0
+        help
+            显示通路是只写的：像素 flush 进 QSPI 就再也拿不回来，串口只能证明
+            "没报错"，证明不了"字压没压住圆屏的中线"。填一个端口（如 8444）后，
+            同一网段 GET http://<屏的IP>:<port>/shot.bmp 能拿到整屏的 BMP。
+
+            这条路**没有鉴权**，而且多一个 httpd 任务（栈 8KB）。所以默认 0：
+            量产镜像里 main/screen_shot.c 编译成一个空函数，连服务都不建。
+            只在演示/调试机的本机 sdkconfig 里打开，别写进 sdkconfig.defaults。
+
+endmenu
