@@ -142,6 +142,8 @@ class AppRuntime(
     private val amapKey: String = BuildConfig.AMAP_KEY,
     /** 算路的取数口子（URL → 响应正文）。null = 走真 OkHttp；注一个假的就能不联网验完六种失败 */
     private val routeFetcher: ((String) -> String)? = null,
+    /** 静态地图的取数字口子（URL → PNG 字节）。null = 走真 OkHttp；测试注一个假的即可不联网验完地图 */
+    private val mapBytesFetcher: ((String) -> ByteArray?)? = null,
     /** 编进包的正式数字钥匙凭证。测试传 null，免得某台机器配了 local.properties 就把单测口径改掉 */
     private val embeddedDigitalKey: XinyeCredentials? = bakedDigitalKey(),
     /** 必须放最后：那批数字钥匙单测全靠 `AppRuntime(ctx) { credentials -> … }` 的尾随 lambda 写法 */
@@ -233,11 +235,24 @@ class AppRuntime(
     private val _routePlan = MutableStateFlow<RoutePlan>(RoutePlan.Idle)
     val routePlan: StateFlow<RoutePlan> = _routePlan
 
+    /**
+     * 地图那一张静态图（车的位置 + 这一轮路线）。owner 12-02：「在地图中查看位置」「没有在地图中显示路线」
+     * ——数据早有（parkLng/Lat、PlannedRoute.polyline），缺的是把它画出来这一格。
+     * null = 还没图；配不上一句原因由 [_mapNote] 说，不许让界面空着让用户猜。
+     */
+    private val _mapImage = MutableStateFlow<android.graphics.Bitmap?>(null)
+    val mapImage: StateFlow<android.graphics.Bitmap?> = _mapImage
+    private val _mapNote = MutableStateFlow<String?>(null)
+    val mapNote: StateFlow<String?> = _mapNote
+
     /** 导航自己的走表协程。**只在导航那一轮活着**，停了就取消 —— 平时那圈 1 Hz 还是只有 DemoRuntime 一条 */
     private var navJob: Job? = null
 
     /** 算路用的 HTTP 客户端。**留给真要算路那一刻再长**：构造期建它是给启动交税（同数字钥匙那条口径） */
     private var routeClient: okhttp3.OkHttpClient? = null
+
+    /** 地图取图复用同一个客户端工厂思路：第一次 refreshMap 时才长，别在构造期交税 */
+    private var mapClient: okhttp3.OkHttpClient? = null
 
     /** 这台包有没有配算路服务。没配是事实、不是错误：演示路线照跑，卡上照实说 */
     val amapConfigured: Boolean get() = amapKey.isNotBlank()
@@ -519,6 +534,86 @@ class AppRuntime(
     /** 起导航时的锚点：有定位用当前位置，没有退回杭州默认点（和星历桩同一个口径） */
     private fun currentOrFallbackPosition(): GeodeticPosition =
         currentPosition() ?: GeodeticPosition.of(30.2741, 120.1551)
+
+    /**
+     * 刷一张地图：车的位置（数字钥匙定位）+ 手机自己在哪 + 这一轮的路线折线。
+     *
+     * 三条纪律跟着这套代码走：
+     * - **坐标系**：[AMapStatic] 吃 WGS-84，车/手机/终点本来就是 WGS，直接用；
+     *   唯独 `PlannedRoute.polyline` 是高德回来的 GCJ，喂进去前先 `gcjToWgs` 折回，否则整条线偏几十到几百米；
+     * - **没 key 不发图**：这台包没配 amap.key 就只写一句原因，不去要一张必然失败的请求；
+     * - **不编位置**：拿不到车辆定位也不硬造一个点冒充，格子上说清楚"自检后才有"。
+     */
+    fun refreshMap() {
+        if (!amapConfigured) {
+            _mapImage.value = null
+            _mapNote.value = "这台包没配算路服务的 key（local.properties 的 amap.key）：地图开不了"
+            return
+        }
+        val ready = _routePlan.value as? RoutePlan.Ready
+        val route = ready?.route
+        val lng = _dk.value.parkLng
+        val lat = _dk.value.parkLat
+        val self = currentPosition()
+        val dest = ready?.let { navDest }
+
+        val markers = buildList {
+            if (lng != null && lat != null) {
+                add(AMapStatic.Marker(GeodeticPosition.of(lat, lng), "C", AMapStatic.COLOR_VEHICLE))
+            }
+            dest?.let { add(AMapStatic.Marker(it, "D", AMapStatic.COLOR_DEST)) }
+            self?.let { add(AMapStatic.Marker(it, "M", AMapStatic.COLOR_SELF)) }
+        }
+        // 折线从高德的 GCJ 折回 WGS，和 AMapStatic 的输入口径对齐
+        val routePts = route?.polyline.orEmpty()
+        val path = if (routePts.size >= 2) AMapStatic.Path(routePts.map { p -> AMapGeo.gcjToWgs(p) }) else null
+
+        if (markers.isEmpty() && path == null) {
+            _mapImage.value = null
+            _mapNote.value = "还没有可画的位置：数字钥匙自检拿到车辆定位、或算一条路线，这里才画得出图"
+            return
+        }
+        val url = AMapStatic.requestUrl(amapKey, markers, path)
+        if (url == null) {
+            _mapImage.value = null
+            _mapNote.value = "地图参数拼不出来：坐标或路线为空"
+            return
+        }
+        val shown = buildList {
+            if (lng != null && lat != null) add("车（数字钥匙定位）")
+            if (self != null) add("手机")
+            if (dest != null) add("终点")
+            if (path != null) add("路线 ${routePts.size} 点")
+        }
+        _mapNote.value = "在取地图…"
+        scope.launch(Dispatchers.IO) {
+            val bytes = try {
+                fetchMapBytes(url)
+            } catch (_: Exception) {
+                null
+            }
+            val bmp = bytes?.let { runCatching { android.graphics.BitmapFactory.decodeByteArray(it, 0, it.size) }.getOrNull() }
+            withContext(Dispatchers.Main) {
+                if (bmp != null) {
+                    _mapImage.value = bmp
+                    _mapNote.value = shown.joinToString(" · ").ifEmpty { null }
+                } else {
+                    _mapImage.value = null
+                    _mapNote.value = "高德没回图或图读不出来：这一格空着，不代表位置没拿到"
+                }
+            }
+        }
+    }
+
+    /** 取一版静态图字节。非 2xx 与空正文都归 null，让上层统一说"没回图"，不假装成功 */
+    private fun fetchMapBytes(url: String): ByteArray? {
+        mapBytesFetcher?.let { return it(url) }
+        val client = mapClient ?: okhttp3.OkHttpClient().also { mapClient = it }
+        val request = okhttp3.Request.Builder().url(url).build()
+        return client.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) null else resp.body?.bytes()
+        }
+    }
 
     /**
      * 引擎建在 [CarpetApp] 起来的那一刻，不建在页面里 —— §5.3 硬要求 #2 要的就是这件事。

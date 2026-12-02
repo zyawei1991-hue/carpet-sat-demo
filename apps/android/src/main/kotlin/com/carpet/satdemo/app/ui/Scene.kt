@@ -80,7 +80,7 @@ enum class Scene(val label: String, val subtitle: String, val profile: SceneProf
             // position 同理：它报的是"手机现在在哪"，而车辆页要的是"车在哪"，那是寻车那张卡的事；
             // 原始经纬度和 HDOP 留在「户外无网」那一串里，徒步的人才需要自己核对坐标
             // service 紧跟 status：车主看完"车现在怎么样"，下一句要的是"所以现在该做什么"
-            cards = listOf("sos", "link", "vehicle.status", "vehicle.key", "vehicle.find", "vehicle.service", "vehicle.energy", "nav.demo", "fence", "pass", "terminal", "queue", "preset"),
+            cards = listOf("sos", "link", "vehicle.status", "vehicle.key", "vehicle.find", "vehicle.service", "vehicle.energy", "nav.demo", "nav.map", "fence", "pass", "terminal", "queue", "preset"),
             actions = listOf("寻车", "远程熄火", "报一下车况"),
             input = InputMode.TouchAndVoice,
             basePrivacy = PrivacyTier.Guarded,

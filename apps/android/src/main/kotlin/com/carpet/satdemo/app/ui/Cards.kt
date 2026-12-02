@@ -61,6 +61,8 @@ object Cards {
             // 按能力把它藏掉，用户就只剩一记会弹系统文件选择器的按钮（owner 11-30 的原话是"不知道怎么用"）
             CardDescriptor("vehicle.key", "数字钥匙", CardGroup.Vehicle, emptySet()) { DigitalKeyCard(it) },
             CardDescriptor("nav.demo", "导航副屏", CardGroup.Nav, emptySet()) { NavDemoCard(it) },
+            // 地图：位置与路线共用这一张（owner 12-02「地图查看位置」「没有在地图中显示路线」两句同一个缺）
+            CardDescriptor("nav.map", "地图", CardGroup.Nav, emptySet()) { MapCard(it) },
 
             // 亲子
             CardDescriptor("kids.control", "亲子管控", CardGroup.Kids, setOf(Capability.ChildDevice)) { KidsControlCard(it) },
