@@ -12,7 +12,7 @@
 | --- | --- | --- | --- |
 | `user-started-speaking` | 用户开始说话（语义/模型口径） | 屏侧免唤醒路径的起点 | **未称**（屏固件源码里没有这个上报） |
 | `vad-user-started-speaking` | 纯 VAD 口径的起点 | 同上，但依据是能量 | 未称 |
-| `user-stopped-speaking` | 用户说完（本轮可以答了） | 屏侧判尾那一格 | **未称**：屏固件只有 `mic_tail_silence_ms=850`（≈0.9 s 那一档），且**没有 endpoint 事件** |
+| `user-stopped-speaking` | 用户说完（本轮可以答了） | 屏侧判尾那一格 | **未称**：屏固件无 endpoint 事件；判尾是**自适应底噪**门槛（见 §8 屏侧实称），不存在固定 `mic_tail_silence_ms=850` 这个符号 |
 | `vad-user-stopped-speaking` | 纯 VAD 口径的「说完」 | 屏侧尾静音超时 | 有逻辑，**没上报** |
 | `bot-started-speaking` / `bot-stopped-speaking` | 手机开始/停止放音 | App 第一块/最后一块 `audio_chunk` 广播成功 | 下行推论得出，屏在猜 |
 | `bot-interrupted` | 答复被打断 | 「先答后补」被真话顶掉那一格 | 无 |
@@ -137,3 +137,25 @@ RCS 的做法是把这些上下文写进**同一条文本流**，例：
 | `reczz28damLssJFh` 广告嵌入 | §2 | 后期 |
 | `reczz28damLsqpA0` 遥测收集 | §3 | 口径已定，落地等 §1 那一格 |
 | 屏侧守护灯 / 会话窗口 | §1.1 | 走远端仓库，**已在协同单 §7** |
+
+## 8. 屏侧代码实称（12-02 远端只读勘察回填）
+
+这几条从屏固件 `muse-carpet.patch` / `muse_voice.c` / `screen_link.c` 实读，用来纠正此前凭不存在的字段写的数：
+
+- **判尾 = 自适应底噪，非固定毫秒**。无 `mic_tail_silence_ms` 符号。免唤醒路径：`HF_WINDOW=50`（1 s@20 ms）、
+  底噪取最近 1 s 最安静块、门槛=底噪+8 dB（夹 `-45.0`～`-25.0`）、连续 `HF_SILENCE_CHUNKS=35` 块（**700 ms**）
+  低于门槛即判说完、`HF_MIN_LOUD=8`（≥160 ms 真出声）、`HF_NOTHING_CHUNKS=100`（2 s 无声判误触发）；
+  孩子接着说话判据 `GAP_VAD_WINDOW=25`（500 ms 内≥8 块有声）。按住路径另补上游 `TAIL_FRAMES=1920`
+  样本（16 kHz≈120 ms，命名歧义，未二次锁定）。**§1 那句「屏只有 850 ms」作废。**
+- **上行参数**：`hello.protocols` 申报 `[1,3,4]`（`CONTRACT_MAX=3`、`MIC_UP=4`，v4 是能力位不抬每帧 `v`）；
+  11-18 真机实读 `ack.protocols=[4]`（envelope `v=1` 只打印不作判据）⇒ 上行开。帧 2560 B、≤100 帧/段、
+  2×256,000 B PSRAM 段缓冲——与协同单 §4 的 8 s/100 帧/256 KB 同值。**12-01 两轮回归全是
+  `linked=0 contract=v0` 台架注入，非真链路**，故 1.75 至今无新的 `ack.protocols` 实读。
+- **导航节拍**：屏侧不设独立路线假设，只读 `carpet_link_state()`、跟 App 1 Hz `state` 帧走；台架注入用
+  App 同一组数（`seg_m=120`/`route_m=3860`/`eta_min=6`/`speed_kmh=40`/`heading=35`，anchor 30.2741,120.1551，
+  ≤64 点/帧）。屏侧唯一自有时序是陈旧判据 `live = linked && gap_s <= 3`（3 s 无帧转灰、不清屏）。
+  → **协同单 §1 第 3 问可回填**：屏未按更短路线设计过，`DemoNavFeed.LEGS` 不为屏改。
+- **会话窗口锚点（口径分歧裁定）**：代码站 App 侧 §4.3——6 处 `s_win_until_us` 赋值全走 `WIN_IDLE_S=45`
+  续期（文字回话 / 音频在放 / 停播进 gap 三条各续 45 s），`WIN_FIRST_REPLY_S=30`；老 `WIN_LIFE=60`/
+  `WIN_REPLY_WAIT=12` 已从包里删除。**屏侧 HANDOFF 那句「锚在 turn 发出、放完留 45 s 空档」是压缩表述说反了，
+  以代码「按活动续期」为准。**
