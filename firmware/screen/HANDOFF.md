@@ -3314,3 +3314,39 @@ e0f85e89 #116~#119；原会话 403 配额中断，本会话接手核verified后�
 （若 App 也要提示"屏上右滑看历史"）属 App 侧本轮不越界；SCREEN-COORD §1/§3/§4/§5 的答复已并入本轮
 多维表评论（nav 是功能层页走 page_report、`>navtest` 可探；协议数以连上后 `ack.protocols` 日志为准；
 滑窗 45s/30s 锚在 turn 发出、放完留 45s 空档；守护灯读的是 event 帧待读，不是 `state.sentinel.armed`）。
+
+## 23. 12-03：导航自动跳页 —— owner 实测「在手机 APP 里面发起导航，圆屏侧还是没反应」
+
+承接 §21/§22 收口后，owner 12-02/12-03 在多维表两条记录下实测反馈：导航目的地输入没看明白（答案：输入在
+App 车载守护页的「导航（副屏）」卡「想去哪儿」，屏是纯展示，按 11-30 设计口径）、以及**「发起导航圆屏没反应」**。
+后者是本轮的屏侧根修：
+
+- **病根**：真实 `state.nav` + `nav_shape` 拼出的路线几何到达后，屏**从不自动切页**（旧注一直写着
+  「台架显式跳页；真实 state.nav 不自动切页」）；屏唯一能被 App 翻页的通道是 `dialog(dir=down).action=<页名>`
+  （`carpet_page_goto`），App 那帧 12-02 实测没落地（当时没挂串口，链路哪一环断的没证据）。
+- **修法（相册 D16.3.1 先例同口径）**：`carpet_page_tick` 在 `photo_refresh(false)` 之后加一块——
+  `carpet_nav_snapshot` 的 `shape_ready` **上升沿**（`state.nav` 到达或几何还在拼装都不算）+ 醒着 + 不在导航页
+  → `nav_to(PG_NAV)` + 打点 `@nav auto page=nav shape=%s points=%u`。视图含 `points[512]`（≈3KB），照
+  `>nav` dump 的教训放 `static` 不上栈。「只认上升沿」：换路线（新 shape_id/seq 归零）会先落回再升，
+  每条新路线都能再跳一次。
+- **台架钩子**：`carpet_link_bench_nav(bool explicit_jump)`（原 `(void)`），`>navtest nojump` 不代跳页、
+  专称屏自己发现路线那条；普通 `>navtest` 照旧显式跳页（老口径回归）。`carpet_link.h` 注释同步。
+- **顺带称到的机制事实（重要）**：熄屏时 `muse_ui.c frame_tick` 在 `update_sleep()` 处提前 return，
+  **`carpet_page_tick` 整个不跑**——自动跳页和 App 的 dialog 跳页在熄屏时都不落地、醒来不补（pending 只在
+  醒来第一拍生效）。台架第一轮 navauto FAIL 的真因正是这个：板子开端口复位后闲置超过 owner 设置的
+  `sleep_s`（默认 120s）自动熄窗，睡着时 tick 不跑，「醒着才跳」的口径被台架自己用负样本称了一遍。
+  台架脚本已补 `>wake` 再测。
+- **证据（COM8）**：增量重建 `muse-gadget.bin` 4,067,328 B（app 0x3e1000）app-flash 哈希校验；
+  `D:/dev/tmp/navauto-1203/`（full.log）：`>wake` → `>nav off` → `>navtest nojump` →
+  `@nav shape=bench-r1 points=130 crc=eda7` + `@navtest 全收 points=130 crc=eda7（不代跳页…）` +
+  **`@nav auto page=nav shape=bench-r1 points=130`** + `>carpet` 见 `@carpet nav=nav`（page_report 因台架无
+  WS 链路报 ESP_FAIL，预期）；普通 `>navtest` 老口径不变。回归 `D:/dev/tmp/albumseq-1203/`：
+  `@photo auto page=photo awake=1 gen=2` 照常、`@photo 收齐=2 帧=16 drops=0`、`环=2/8`、lvgl 栈最少剩
+  2,912 B、`@nav frames=9 drops=0`、`>carpet nav=face`，全程无 panic/重启（albumseq 0 FAIL）。
+- **补丁重打**：47 节 / 19,145 行 / 1,040,184 B，SHA-256
+  `bbbe40f4e7a1059aa29b266c68f630ed9d07d9e4b390ea945b191c2424257fec`，空仓 `git apply: OK (47 sections)`、
+  工作树逐字节 47/47 一致；`firmware/screen/muse/README.md` §2 总数已同步。
+- **仍欠**：真 App→WS→屏的端到端还没真称过一轮（App 发 `state.nav`+`nav_shape` 或 `dialog.action=nav`，
+  屏侧串口看 `@nav auto` / 「没听过这条下行指令」）——owner 下次实测前说一声，提前占 COM8 挂监控，
+  现场就能分锅：没 `@nav shape=` 行 = 几何没到屏；有 `@nav shape=` 没 `@nav auto` = 屏侧（本轮已修）；
+  「没听过这条下行指令」= App 发了屏不认的帧；`unknown action page` = action 名不在 PAGE_NAMES。

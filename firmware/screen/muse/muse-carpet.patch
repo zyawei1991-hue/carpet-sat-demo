@@ -9334,10 +9334,10 @@ index 0000000..8bec4d4
 +#endif
 diff --git a/esp32/components/muse/carpet/carpet_link.c b/esp32/components/muse/carpet/carpet_link.c
 new file mode 100644
-index 0000000..9a9c8d8
+index 0000000..edc038f
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_link.c
-@@ -0,0 +1,1775 @@
+@@ -0,0 +1,1776 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -10975,7 +10975,7 @@ index 0000000..9a9c8d8
 +    carpet_nav_dump();
 +}
 +
-+void carpet_link_bench_nav(void)
++void carpet_link_bench_nav(bool explicit_jump)
 +{
 +    if (!s_lock) return;
 +    enum { POINTS = 130, FRAMES = 3 };
@@ -11039,9 +11039,10 @@ index 0000000..9a9c8d8
 +        if (ok) ok = command_apply("nav_shape", args);
 +        cJSON_Delete(args);
 +    }
-+    carpet_page_goto("nav");
-+    printf("@navtest %s points=%d crc=%04x（台架显式跳页；真实 state.nav 不自动切页）\n",
-+           ok ? "全收" : "**被拒**", POINTS, (unsigned)crc);
++    if (explicit_jump) carpet_page_goto("nav");
++    printf("@navtest %s points=%d crc=%04x（%s；真实路线收齐现在也会自动跳导航页，醒着才跳）\n",
++           ok ? "全收" : "**被拒**", POINTS, (unsigned)crc,
++           explicit_jump ? "台架显式跳页" : "不代跳页，专称屏自己发现路线");
 +    carpet_nav_dump();
 +    fflush(stdout);
 +}
@@ -11115,10 +11116,10 @@ index 0000000..9a9c8d8
 +#endif /* CONFIG_MUSE_CARPET_CARDS */
 diff --git a/esp32/components/muse/carpet/carpet_link.h b/esp32/components/muse/carpet/carpet_link.h
 new file mode 100644
-index 0000000..d8e1f9c
+index 0000000..4726da3
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_link.h
-@@ -0,0 +1,228 @@
+@@ -0,0 +1,229 @@
 +/*
 + * 车联（Screen-Link）在 Muse 里的启动闸门与状态存放。
 + *
@@ -11344,8 +11345,9 @@ index 0000000..d8e1f9c
 +void carpet_link_bench_sos(const char *level);
 +void carpet_link_urgent_dump(void);
 +
-+/* 台架：>navtest 造 state.nav + 三帧 nav_shape，走真实 on_state/on_command；>nav off 造 nav=null。 */
-+void carpet_link_bench_nav(void);
++/* 台架：>navtest 造 state.nav + 三帧 nav_shape，走真实 on_state/on_command（带 nojump 就不代跳页，
++ * 专称屏自己发现路线自动跳导航页）；>nav off 造 nav=null。 */
++void carpet_link_bench_nav(bool explicit_jump);
 +void carpet_link_bench_nav_off(void);
 diff --git a/esp32/components/muse/carpet/carpet_mic.c b/esp32/components/muse/carpet/carpet_mic.c
 new file mode 100644
@@ -12356,10 +12358,10 @@ index 0000000..a5026ef
 +void carpet_nav_dump(void);
 diff --git a/esp32/components/muse/carpet/carpet_page.c b/esp32/components/muse/carpet/carpet_page.c
 new file mode 100644
-index 0000000..7ef2794
+index 0000000..8c70975
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_page.c
-@@ -0,0 +1,2218 @@
+@@ -0,0 +1,2239 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -12748,6 +12750,7 @@ index 0000000..7ef2794
 +static uint32_t s_photo_gen;      /* 上一拍见过的收齐序号 */
 +static int s_photo_idx;           /* 轮播播到第几张（按收齐先后） */
 +static int s_photo_scale_bench;   /* >photoscale 判别口：0=自动，非0=强制 lv_image scale */
++static bool s_nav_auto_ready;     /* 路线收齐自动跳导航页：只认 shape_ready 的上升沿 */
 +static int s_photo_bench_pending; /* 串口只立记号，photo_show 落在 LVGL 任务（跨任务动 lv 会撞渲染断言） */
 +static uint8_t *s_photo_rgb;      /* 小屏预解码的 RGB565 整帧（PSRAM），换张时释放 */
 +static int64_t s_photo_last_ms;   /* 上一次换照片的时刻 */
@@ -14504,6 +14507,26 @@ index 0000000..7ef2794
 +    /* 新照片必须在任何早退之前看到，否则脸页/设置页/详情页永远进不了自动跳转。 */
 +    photo_refresh(false);
 +
++    /* 路线收齐自动跳导航页（与相册 D16.3.1 同口径：醒着才跳，熄屏不补跳）。
++     * 只认 shape_ready 的上升沿——state.nav 到达或几何还在拼装都不跳。
++     * App 的 dialog.action=nav 走的是同一页，谁先到都一样；12-02 owner 实测
++     * 「发起导航圆屏没反应」：真实 state.nav 此前从不切页，App 那帧也没到。 */
++    {
++        static carpet_nav_view_t nv;   /* 含 points[512]，放栈上会顶 LVGL 任务（>nav dump 同款教训） */
++        carpet_nav_snapshot(&nv);
++        if (nv.active && nv.shape_ready) {
++            if (!s_nav_auto_ready && !muse_state_asleep() && s_pg != PG_NAV) {
++                nav_to(PG_NAV);
++                printf("@nav auto page=nav shape=%s points=%u\n", nv.shape_id,
++                       (unsigned)nv.shape_points);
++                fflush(stdout);
++            }
++            s_nav_auto_ready = true;
++        } else {
++            s_nav_auto_ready = false;
++        }
++    }
++
 +    if (s_tile < 2) return;   /* 脸和设置那格由 Muse 自己画，这一页一个字都不改 */
 +
 +    if (s_detail) {
@@ -15752,7 +15775,7 @@ index d27f69e..6345222 100644
      muse_state_init();
  #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..eece228 100644
+index 7c579bb..00940ab 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -48,6 +48,29 @@
@@ -16080,8 +16103,8 @@ index 7c579bb..eece228 100644
 +        carpet_photo_bench();
 +        return true;
 +    }
-+    if (!strncmp(line, "navtest", 7) && line[7] == '\0') {
-+        carpet_link_bench_nav();
++    if (!strncmp(line, "navtest", 7) && (line[7] == '\0' || !strcmp(line + 7, " nojump"))) {
++        carpet_link_bench_nav(line[7] == '\0');
 +        return true;
 +    }
 +    if (!strncmp(line, "nav", 3) && (line[3] == '\0' || line[3] == ' ')) {
