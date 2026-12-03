@@ -617,10 +617,14 @@ owner 原话：「tts 就用 edge 晓伊的声音」「声音延迟就用压缩�
   手机端解不开入站帧的处理是**关连接、一句话不说**，屏这边只表现为"按了没反应、过几秒掉线"
 - 这四张表由 `:core` 的 `SchemaDriftTest` 逐条比：schema 的 `command.cmd`、Kotlin 的 `CommandType`、
   固件的 `COMMAND_NAMES`、组件的 `ALLOWED`。
-  **比不了的那一半要说清**：`COMMAND_NAMES` 在 `firmware/screen/app/main/app_main.c` 里，而那棵树
-  从没进过仓库（只在写它的那台机器上）。这条断言在别的机器上是**明着 skip**，不是绿。
-  Muse 那一路改比仓库里就有的 `firmware/screen/muse/muse-carpet.patch`：补丁里 `CMD_NAMES` 那三条
-  必须既在 schema 里、又过得了组件那道闸。老树要真想留作回滚，就把它提交进来，别让它当"看不见的守卫"
+  **过去比不了的那一半已经补齐**：`COMMAND_NAMES` 在 `firmware/screen/app/main/app_main.c:124`，
+  那棵树 12-02 随 `c8bfd3e` 进了仓库（换 Muse 底座前那条路线的 `app/` 15 个文件整棵入仓），
+  所以这条断言现在在任何一台拉到 `main` 的机器上都是**实跑**，不再是 skip。
+  测试里那句 `Assumptions.assumeTrue(legacy != null, …)`（`SchemaDriftTest.kt:284`）留着只挡一件事：
+  部分检出/裁过 `firmware/` 的工作副本 —— 那种情况下它明说"这台机器比不了"，不假装绿。
+  Muse 那一路比的是仓库里就有的 `firmware/screen/muse/muse-carpet.patch`：补丁里 `CMD_NAMES` 那三条
+  （`components/muse/carpet/carpet_link.c:64`）必须既在 schema 里、又过得了组件那道闸
+  （`components/screen_link/screen_link.c:294`）
 
 ### 这块玻璃上的手势（固件 #42）
 
