@@ -10,6 +10,10 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -21,9 +25,13 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,11 +46,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,16 +62,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.font.FontFamily
@@ -73,6 +86,7 @@ import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.delay
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
@@ -121,6 +135,13 @@ object Motion {
     fun tweenSpec(reduce: Boolean): FiniteAnimationSpec<Float> = tween(dur(Normal, reduce, min = 90), easing = Emphasized)
     fun colorSpec(reduce: Boolean): FiniteAnimationSpec<Color> = tween(dur(Normal, reduce, min = 90))
 
+    /** 行内的值换了（电量、车位、状态）：只淡 + 1/3 行高的上移（21dp 那档约 7dp）。
+     *  不用 [slideForward]：横向推出会把右边那列数字推出去，一行值跳一下页面就在晃 */
+    fun valueSwap(reduce: Boolean): ContentTransform =
+        if (reduce) fadeOnly()
+        else (slideInVertically(tween(Normal, easing = Emphasized)) { it / 3 } + fadeIn(tween(Fast)))
+            .togetherWith(slideOutVertically(tween(Normal, easing = EmphasizedExit)) { -it / 3 } + fadeOut(tween(Fast)))
+
     /** 展开/收起统一用这一对。以前各处手写出入动画，四个地方四种时长 */
     fun expandIn(reduce: Boolean): EnterTransition =
         fadeIn(tween(if (reduce) FadeOnly else Fast)) +
@@ -132,8 +153,89 @@ object Motion {
     /** 时长都过这里。[min] 是"减动效也不许归零"的下限 */
     fun dur(ms: Int, reduce: Boolean, min: Int = 0): Int = if (reduce) min else ms
 
+    /**
+     * 卡片入场的错峰间隔。**第 [index] 张晚 [index]*45ms 出现，最多错 5 档**（第 6 张之后不再往后推）。
+     * 上限是算出来的：一屏 8 张卡若每张都往后推，最后一张要 360ms 才开始动，
+     * 用户读到的不是"依次浮现"而是"这页卡了一半"。纯函数，交给单测钉。
+     */
+    fun enterDelayMs(index: Int): Int = min(index.coerceAtLeast(0), 5) * 45
+
+    /** 按压缩放。0.975 这一档是量出来的：0.95 在 48dp 高的按钮上像被压扁，0.99 读不出反馈 */
+    fun pressSpec(reduce: Boolean): FiniteAnimationSpec<Float> =
+        tween(dur(120, reduce, min = 60), easing = Emphasized)
+
+    /** 入场用的淡入+轻微上移。减动效时只剩淡入 */
+    fun enterSpec(reduce: Boolean): FiniteAnimationSpec<Float> =
+        tween(dur(Normal, reduce, min = FadeOnly), easing = Emphasized)
+
     private fun fadeOnly(): ContentTransform =
         fadeIn(tween(FadeOnly)) togetherWith fadeOut(tween(FadeOnly))
+}
+
+/**
+ * 循环类动效的总闸，由 [CarpetTheme] 的 `liveMotion` 注进来。
+ * 真机开、单测关（无限动画会把 `waitForIdle` 钉住），理由见 [CarpetTheme] 的说明。
+ */
+val LocalLiveMotion = staticCompositionLocalOf { false }
+
+/**
+ * 按压缩放：按下去收到 0.975，抬手用 emphasized 回弹。
+ *
+ * 这条是"质感"最实在的一处。之前自定义控件只有"颜色变了半档" —— 深色底上的涟漪本来就淡，
+ * 而手指挡住的那一下恰好把它遮住了。缩放不一样：它是**整枚控件在动**，眼睛看得见。
+ *
+ * **必须放在链条最前**：graphicsLayer 只包它之后的绘制，写在 background 之后的话
+ * 缩放的只有里面那几个字，底不动，看着像字从框里滑出去。
+ *
+ * @param source 和 [Modifier.pressRipple]、`clickable` 用**同一枚** interactionSource，
+ *   否则 pressed 态读不到。Material 控件（Button/OutlinedButton）把 src 传进
+ *   `interactionSource=` 参数即可，它自带涟漪，这里只补缩放。
+ */
+@Composable
+fun Modifier.pressScale(source: MutableInteractionSource, reduce: Boolean = LocalReduceMotion.current): Modifier {
+    val pressed by source.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.975f else 1f, Motion.pressSpec(reduce), label = "press")
+    return this.graphicsLayer { scaleX = scale; scaleY = scale }
+}
+
+/**
+ * 自定义控件的涟漪（Material 控件不用调，自己带）。
+ *
+ * **必须放在 background/border 之后**：Modifier 链条里靠前的先画，
+ * 涟漪若挂在底色之前，会被自己那层不透明的底整片盖住 —— 加了等于没加。
+ */
+@Composable
+fun Modifier.pressRipple(source: MutableInteractionSource): Modifier =
+    indication(source, LocalIndication.current)
+
+/**
+ * 卡片入场：淡入 + 14dp 上移，按 [index] 错峰（[Motion.enterDelayMs]）。
+ * `index < 0` 是不入场（页面自己决定哪一批要动）。
+ *
+ * 减动效时位移归零、淡入留着（和 [Motion.expandIn] 同一档纪律）。
+ * 一次性动画，不吃 [LocalLiveMotion]：单测里也跑完，`waitForIdle` 会把它推到终态，
+ * 所以截图看到的仍是"落位之后"的样子。
+ */
+@Composable
+fun Modifier.cardEnter(index: Int): Modifier {
+    if (index < 0) return this
+    val reduce = LocalReduceMotion.current
+    val density = LocalDensity.current
+    // **不按 index 重建这份状态**：用户"上移"一张卡时它的序号会变，
+    // 若把 index 当 key，已经落位的卡片会先淡掉再重新浮现，读起来像页面重画了一遍
+    var shown by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(index) {
+        if (!shown) {
+            delay(Motion.enterDelayMs(index).toLong())
+            shown = true
+        }
+    }
+    val progress by animateFloatAsState(if (shown) 1f else 0f, Motion.enterSpec(reduce), label = "enter")
+    val shiftPx = with(density) { 14.dp.toPx() }
+    return this.graphicsLayer {
+        alpha = progress
+        translationY = (1f - progress) * shiftPx
+    }
 }
 
 /**
@@ -181,20 +283,39 @@ fun InkCard(
     mock: Boolean = false,
     emphasis: Boolean = false,
     icon: ImageVector? = null,
+    enterIndex: Int = LocalCardEnter.current,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     // null = "这张卡不表态"，交给页面。卡片自己挑档，一屏就会同时出现好几张强调卡
     val lvl = level ?: LocalCardLevel.current
     val shape = if (lvl === Level.Raised) RoundedCornerShape(Round.Hero) else RoundedCornerShape(Round.Card)
+    // 承托：每档底从 [Depth] 的受光顶铺到自己的本色，再加一枚分档投影。
+    // 渐变只抬 4~5 级明度（TextLow 压最高的那两档仍有 5.16/4.59:1，见 Depth 的注释），
+    // 它负责的是"这块东西有厚度"，层级仍然由明度阶梯那三档承担 —— 别拿渐变当第四档用
+    val top = when (lvl) {
+        Level.Plain -> Depth.CardTop
+        Level.Raised -> Depth.RaiseTop
+        Level.Group -> Depth.SunkTop
+    }
     val bg = when (lvl) {
         Level.Plain -> Ink.Card
         Level.Raised -> Ink.Raise
         Level.Group -> Ink.Sunk
     }
+    val elev = when (lvl) {
+        Level.Plain -> Depth.ElevCard
+        Level.Raised -> Depth.ElevRaised
+        Level.Group -> Depth.ElevGroup
+    }
     val box = modifier
         .fillMaxWidth()
-        .background(bg, shape)
-    val edged = if (lvl === Level.Raised) box.border(1.dp, Ink.Outline, shape) else box
+        .cardEnter(enterIndex)
+        .shadow(elev, shape)
+        .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(top, bg)), shape)
+    // 强调卡那根描边：上端吃 [Depth.EdgeTop] 的高光、下端收回 Ink.Outline，顶光的轮廓才闭合
+    val edged = if (lvl === Level.Raised) {
+        box.border(1.dp, androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Depth.EdgeTop, Ink.Outline)), shape)
+    } else box
     Box(
         modifier = edged.then(if (lvl === Level.Group) Modifier else Modifier.padding(Grid.Pad)),
     ) {
@@ -244,6 +365,13 @@ enum class Level { Plain, Raised, Group }
  * 不写在卡片里 —— 同一张卡换个场景未必还是主角，卡片自己说不了。
  */
 val LocalCardLevel = staticCompositionLocalOf { Level.Plain }
+
+/**
+ * 页面替卡片排的入场序号（-1 = 不动）。和 [LocalCardLevel] 同一个理由：
+ * **第几张由流决定，不由卡片决定**。给每张 InkCard 手写一个序号，加一张卡就得重排一遍，
+ * 漏掉那张就不入场；从流里注进来，卡片只管自己长什么样。
+ */
+val LocalCardEnter = staticCompositionLocalOf { -1 }
 
 /**
  * 分组背板：一个标题 + 若干行。**组内不再各是一张卡**，
@@ -297,26 +425,37 @@ fun RowLine(
     warming: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
+    val reduce = LocalReduceMotion.current
+    val src = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick).defaultMinSize(minHeight = 48.dp) else Modifier)
+            .then(
+                if (onClick != null) {
+                    Modifier.pressScale(src, reduce)
+                        .clickable(interactionSource = src, indication = null, onClick = onClick)
+                        .pressRipple(src)
+                        .defaultMinSize(minHeight = 48.dp)
+                } else Modifier,
+            )
             .padding(vertical = Grid.Inner),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = Type.Body.copy(color = Ink.TextMid), modifier = Modifier.padding(end = Grid.x12))
         if (warming) SkeletonBar(width = 56.dp)
-        else Text(
-            value ?: NoValue,
-            // 等宽只换字体、不掉字号：值比标签小一档会被读成"这行不重要"，而它恰恰是这行的答案
-            style = if (mono) Type.Body.copy(fontFamily = FontFamily.Monospace) else Type.Body,
-            color = when {
-                value == null -> Ink.TextLow
-                tone !== Tone.Neutral -> tone.color
-                else -> Ink.TextHigh
-            },
-        )
+        else AnimatedContent(targetState = value, transitionSpec = { Motion.valueSwap(reduce) }, label = "line") { v ->
+            Text(
+                v ?: NoValue,
+                // 等宽只换字体、不掉字号：值比标签小一档会被读成"这行不重要"，而它恰恰是这行的答案
+                style = if (mono) Type.Body.copy(fontFamily = FontFamily.Monospace) else Type.Body,
+                color = when {
+                    v == null -> Ink.TextLow
+                    tone !== Tone.Neutral -> tone.color
+                    else -> Ink.TextHigh
+                },
+            )
+        }
     }
 }
 
@@ -350,7 +489,7 @@ fun SkeletonBar(
     Box(
         modifier = modifier
             .size(width, height)
-            .background(color, RoundedCornerShape(3.dp)),
+            .background(color, RoundedCornerShape(6.dp)),
     )
 }
 
@@ -396,9 +535,13 @@ fun EmptyCard(
  */
 @Composable
 fun GhostAction(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    val reduce = LocalReduceMotion.current
     Box(
         modifier = modifier
-            .clickable(onClick = onClick)
+            .pressScale(src, reduce)
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .pressRipple(src)
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .padding(horizontal = Grid.x8),
         contentAlignment = Alignment.Center,
@@ -474,12 +617,27 @@ private val CLOCK_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 /**
  * 小节标题。**它必须大过自己那行说明**：上一版标题 11sp、说明 12.5sp，
  * 屏幕上是说明在领读、标题在当注脚 —— 这条只有整页截图能看出来，读代码看不出来。
+ * 12-05 起标题左边立一根 3dp 的**受光侧棱**（EdgeTop→Outline，纯结构色，不吃语义色）：
+ * 卡片流里小节和卡片的开头都是一条平齐的字，扫读时没有"从这儿起一节"的落点，
+ * 这根棱就是那个落点 —— 它标的是"段落"，不是"状态"。
  */
 @Composable
 fun SectionHead(title: String, note: String? = null, modifier: Modifier = Modifier) {
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Grid.x4)) {
-        Text(title, style = Type.Body.copy(fontWeight = FontWeight.SemiBold, color = Ink.TextHigh))
-        note?.let { Text(it, style = Type.Caption, color = Ink.TextLow) }
+    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Grid.x12), verticalAlignment = Alignment.Top) {
+        Box(
+            modifier = Modifier
+                .padding(top = 3.dp)
+                .width(3.dp)
+                .height(16.dp)
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Depth.EdgeTop, Ink.Outline)),
+                    CircleShape,
+                ),
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(Grid.x4)) {
+            Text(title, style = Type.Body.copy(fontWeight = FontWeight.SemiBold, color = Ink.TextHigh))
+            note?.let { Text(it, style = Type.Caption, color = Ink.TextLow) }
+        }
     }
 }
 
@@ -501,10 +659,15 @@ fun SectionHead(title: String, note: String? = null, modifier: Modifier = Modifi
  */
 @Composable
 fun StatusRail(items: List<RailItem>, modifier: Modifier = Modifier) {
+    val railShape = RoundedCornerShape(Round.Pill)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .background(Ink.Sunk, RoundedCornerShape(Round.Pill))
+            .shadow(Depth.ElevCard, railShape)
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Depth.SunkTop, Ink.Sunk)),
+                railShape,
+            )
             .padding(horizontal = Grid.x12, vertical = Grid.x8),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -553,32 +716,49 @@ data class RailItem(val label: String, val value: String? = null, val tone: Tone
  * 再写一支 `Sat` 的字，算下来只有 **4.43:1**（低于 AA 的 4.5）—— 淡底把自己的字压糊了，
  * 而这类 chip 恰恰是"我现在在哪一档"的唯一线索。实底 Sat 配 [Ink.Deep] 是 7.5:1，
  * 顺带也和 M3 的 filter chip 选中态对上了。
+ *
+ * 选中态的**底、描边、字色一起淡入淡出**，描边两档都画（1dp 宽度不变）。
+ * 换档时若只有底色出现/消失，整排在测量上会跳 1dp，那一排的字会左右轻轻一挪 ——
+ * 分段选择器最忌讳的就是"我按的那一枚看起来换了位置"。
+ *
+ * 12-05 改档（owner「和现成组件不像」）：未选中不再是"一根描边飘在卡底上"，
+ * 而是**一枚压暗一档的实心胶囊**（[Ink.Sunk]，比页面底还沉，绝不与卡底争明度阶梯），
+ * 描边退到 [Ink.Track]。整排读起来才是"一组可点的控件"，而不是"几段带框的字"。
+ * 对比尺子没动：TextHigh 压在 Sunk 上仍过 AA（ContrastLadderTest 那条全组合断言覆盖）。
  */
 @Composable
 fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit = {}) {
     val shape = RoundedCornerShape(Round.Chip)
+    val src = remember { MutableInteractionSource() }
+    val reduce = LocalReduceMotion.current
+    val spec = Motion.colorSpec(reduce)
+    val fill by animateColorAsState(if (selected) Ink.Sat else Ink.Sunk, spec, label = "chipFill")
+    val edge by animateColorAsState(if (selected) Ink.Sat else Ink.Track, spec, label = "chipEdge")
+    val ink by animateColorAsState(if (selected) Ink.Deep else Ink.TextHigh, spec, label = "chipInk")
     Box(
         modifier = modifier
-            .clickable(onClick = onClick)
+            .pressScale(src, reduce)
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
             // 触摸区 48dp 是硬要求，但**视觉框不必跟着撑到 48dp**：
             // 之前 defaultMinSize(minHeight=48) 把描边画到 48dp，于是"车在哪""下次过境"这种
             // 五个字的问句读起来是三个空箱子 —— Mate 60 那张实拍里就地发问条就是这么崩的。
             // M3 的 filter chip 本来就是小视觉框 + 大触摸区，minimumInteractiveComponentSize
             // 只做测量下限、内容居中，描边回到字本身的高度
             .minimumInteractiveComponentSize()
-            // 未选中改成"描边、不填底"：填了 Ink.Track 之后这一排比卡片本身还抢眼，
-            // 而 M3 的 assist/filter chip 未选中态就是一根描边。选中仍是实底，对比度那条不变
-            .then(
-                if (selected) Modifier.background(Ink.Sat, shape)
-                else Modifier.border(1.dp, Ink.Outline, shape),
-            )
+            // 未选中填的是**比页面底还沉的 Sunk**（见类注释的 12-05 改档）：它比卡底暗一档，
+            // 所以既不会"比卡片还抢眼"，也不再是几段带框的字。选中仍是实底，对比度那条不变
+            .clip(shape)
+            .background(fill, shape)
+            .border(1.dp, edge, shape)
+            // 涟漪挂在底色之后（见 [pressRipple]）：这一枚自己有实底，挂前面就看不见了
+            .pressRipple(src)
             .padding(horizontal = Grid.x12, vertical = Grid.x8),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             label,
             style = Type.Caption.copy(
-                color = if (selected) Ink.Deep else Ink.TextHigh,
+                color = ink,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             ),
         )
@@ -627,12 +807,15 @@ fun CollapsableNote(
     modifier: Modifier = Modifier,
 ) {
     val reduce = LocalReduceMotion.current
+    val src = remember { MutableInteractionSource() }
     var open by rememberSaveable(label) { mutableStateOf(expandedByDefault) }
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { open = !open }
+                .pressScale(src, reduce)
+                .clickable(interactionSource = src, indication = null, onClick = { open = !open })
+                .pressRipple(src)
                 .defaultMinSize(minHeight = 48.dp),
             horizontalArrangement = Arrangement.spacedBy(Grid.x8),
             verticalAlignment = Alignment.CenterVertically,
@@ -727,9 +910,42 @@ fun rememberConfirmHaptic(): () -> Unit {
 /** 告警/状态突变要被读出来（UX #44：错误不能只靠颜色）。挂在状态文本的容器上 */
 fun Modifier.announceChange(): Modifier = semantics { liveRegion = LiveRegionMode.Polite }
 
+/**
+ * 一颗"它还活着"的点。**只在 [LocalLiveMotion] 开着时呼吸**（真机开、单测关，理由见 [CarpetTheme]），
+ * 且减动效时彻底静止 —— 呼吸表达的是"进程在跑"，系统关了动画的用户不需要这个信号，
+ * 那一句文案（"守护运行中"）本身已经把事实说完了。
+ *
+ * 只给**持续为真**的状态用（守护在跑、链路在连）。一次性反馈不挂它：
+ * 一颗不会停的点会让人以为还有东西在加载。
+ */
+@Composable
+fun LiveDot(tone: Tone = Tone.Ok, modifier: Modifier = Modifier) {
+    val base = tone.color
+    val dot = modifier.size(7.dp)
+    // 呼吸这条**只在真机且系统动画开着时创建**。rememberInfiniteTransition 一旦建起来就永远在打帧，
+    // 会把 Robolectric 的 waitForIdle 钉死（这正是 [LocalLiveMotion] 存在的理由），所以它必须在分支里，
+    // 不能"建了但不播"
+    if (LocalLiveMotion.current && !LocalReduceMotion.current) {
+        val trans = rememberInfiniteTransition(label = "live")
+        val breath by trans.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.42f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1100, easing = CubicBezierEasing(0.4f, 0f, 0.6f, 1f)),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "liveAlpha",
+        )
+        Box(dot.graphicsLayer { alpha = breath }.background(base, CircleShape))
+    } else {
+        Box(dot.background(base, CircleShape))
+    }
+}
+
 /** 状态徽标。文案由调用方给，颜色只从 Tone 里取 */
 @Composable
-fun Badge(text: String, tone: Tone) {    Box(
+fun Badge(text: String, tone: Tone) {
+    Box(
         modifier = Modifier
             .background(tone.color.copy(alpha = Ink.TINT), RoundedCornerShape(Round.Chip))
             .padding(horizontal = Grid.x8, vertical = Grid.x4),
@@ -749,7 +965,10 @@ fun CardTitle(
     trailingAction: (() -> Unit)? = null,
     icon: ImageVector? = null,
     tone: Tone = Tone.Neutral,
+    trailingLive: Boolean = false,
 ) {
+    val src = remember { MutableInteractionSource() }
+    val reduce = LocalReduceMotion.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -773,10 +992,18 @@ fun CardTitle(
             // 同一个槽位里，"状态"和"能按的动作"必须长得不一样：
             // 之前"记一次车位"和"熄火停车"都是灰字，用户只能靠试才知道哪个能按。
             // 动作那一只 clickable 写在 padding 外面，撑出来的空白也算触摸区（48dp 下限）
-            if (trailingAction == null) Text(t, style = Type.Caption, color = Ink.TextLow)
-            else Box(
+            if (trailingAction == null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8), verticalAlignment = Alignment.CenterVertically) {
+                    // 那颗呼吸点只替"这一行是活的"作证，文案本身仍然把状态说全 ——
+                    // 关掉动画的机器上它不出现，那句话也就不会失去含义
+                    if (trailingLive) LiveDot()
+                    Text(t, style = Type.Caption, color = Ink.TextLow)
+                }
+            } else Box(
                 modifier = Modifier
-                    .clickable(onClick = trailingAction)
+                    .pressScale(src, reduce)
+                    .clickable(interactionSource = src, indication = null, onClick = trailingAction)
+                    .pressRipple(src)
                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -826,8 +1053,11 @@ fun HeroStat(
     }
 }
 
-/** 一行"标签 — 值"。缺数据传 null，这里画 `--` 而不是 0 —— 0 是个看起来像事实的谎。
- *  [warming] 是另一件事：源头已接、第一条还没回来，画灰条不画杠 */
+/** 一行"标签 — 值"。缺数据传 null，这里画「没拿到」而不是 0 —— 0 是个看起来像事实的谎。
+ *  [warming] 是另一件事：源头已接、第一条还没回来，画灰条不画杠。
+ *
+ *  值换了走 [Motion.valueSwap]（淡 + 1/3 行高）：**跳变要看得见**，否则用户分不清
+ *  "它自己变了"和"我刚才没看"。位移压在三分之一行高，一行值抖一下不该把整页带着晃。 */
 @Composable
 fun ValueRow(
     label: String,
@@ -836,6 +1066,7 @@ fun ValueRow(
     mono: Boolean = false,
     warming: Boolean = false,
 ) {
+    val reduce = LocalReduceMotion.current
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -845,16 +1076,18 @@ fun ValueRow(
     ) {
         Text(label, style = Type.Caption.copy(lineHeight = 21.sp), modifier = Modifier.padding(end = Grid.x12))
         if (warming) SkeletonBar(width = 56.dp)
-        else Text(
-            value ?: NoValue,
-            // 等宽只换字体、不掉字号：值比标签小一档会被读成"这行不重要"，而它恰恰是这行的答案
-            style = if (mono) Type.Body.copy(fontFamily = FontFamily.Monospace) else Type.Body,
-            color = when {
-                value == null -> Ink.TextLow
-                tone !== Tone.Neutral -> tone.color
-                else -> Ink.TextHigh
-            },
-        )
+        else AnimatedContent(targetState = value, transitionSpec = { Motion.valueSwap(reduce) }, label = "value") { v ->
+            Text(
+                v ?: NoValue,
+                // 等宽只换字体、不掉字号：值比标签小一档会被读成"这行不重要"，而它恰恰是这行的答案
+                style = if (mono) Type.Body.copy(fontFamily = FontFamily.Monospace) else Type.Body,
+                color = when {
+                    v == null -> Ink.TextLow
+                    tone !== Tone.Neutral -> tone.color
+                    else -> Ink.TextHigh
+                },
+            )
+        }
     }
 }
 
@@ -1019,7 +1252,7 @@ fun StackedBar(parts: List<Pair<Int, Color>>, modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxWidth()
             .height(Grid.x8)
-            .clip(RoundedCornerShape(Grid.x4)),
+            .clip(CircleShape),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         parts.forEach { (v, c) ->

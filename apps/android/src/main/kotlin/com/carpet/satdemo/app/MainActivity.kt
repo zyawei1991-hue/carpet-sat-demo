@@ -35,7 +35,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         requestPermissions(PERMISSIONS, 1)
         state.startMonitors()
-        setContent { CarpetTheme { CarpetRoot(state) } }
+        // liveMotion=true：真机上开循环类动效（呼吸、微光）。单测直接调 CarpetTheme{}，
+        // 走默认 false —— 无限动画会把 waitForIdle 钉住，见 CarpetTheme 的说明
+        setContent { CarpetTheme(liveMotion = true) { CarpetRoot(state) } }
     }
 
     override fun onResume() {

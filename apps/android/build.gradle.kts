@@ -1,4 +1,6 @@
 import java.io.ByteArrayOutputStream
+import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -27,8 +29,8 @@ android {
         // 星历 SDK 要 26（基础通信 SDK 只要 24），装到 24/25 上是 native 库起不来，不是少个功能
         minSdk = 26
         targetSdk = 34
-        versionCode = 129260
-        versionName = "1.29.26"
+        versionCode = 129390
+        versionName = "1.29.39"
 
         // 星历 aar 只带 arm64-v8a 的 libdecodeutil.so。真机都是 arm64，
         // 但别在这里加 abiFilters 之外的假设：换了 SoC 就得回来改
@@ -84,6 +86,14 @@ android {
         // 没配就退成空串，导航卡照实说"这台包没配路线服务"、只给演示路线，
         // 不许悄悄把算路失败显示成"正在算"（docs/AMAP-ROUTE-2026-11-30.md §6）
         buildConfigField("String", "AMAP_KEY", bakedField("amap.key"))
+        // **这是另一把 key，不是上面那把**。高德的 key 按「服务平台」分档，一个 key 只属于一档：
+        // `amap.key` 是 **Web 服务**（静态图/算路 REST 用），地图 SDK 要的是 **Android 平台**那把，
+        // 而且绑死「包名 + 签名证书 SHA-1」。把 Web 那把喂进 SDK，运行期就是 INVALID_USER_SCODE，
+        // 表现是地图区域一片白、logcat 一句鉴权失败 —— 看着像代码错，其实是 key 的档位不对。
+        // 没配就退成空串：地图页走「没 key」那一格说人话，静态图那张照旧能出。
+        val amapAndroidKey = baked.getProperty("amap.android.key") ?: ""
+        buildConfigField("String", "AMAP_ANDROID_KEY", bakedField("amap.android.key"))
+        manifestPlaceholders["amapApiKey"] = amapAndroidKey
         // 数字钥匙正式凭据：owner 11-30 在多维表下令「正式的就是之前发你的，直接写入APP」，
         // 现场就不必每台手机手导一次配置文件（那是白送的失败面）。值仍只落 local.properties，
         // 仓库里不出现；应用私有目录里那份导入配置若存在则覆盖内置，换车/轮换 KEY 走这条路。
@@ -94,12 +104,20 @@ android {
         buildConfigField("String", "DIGITALKEY_LICENSE", bakedField("digitalkey.licenseNumber"))
     }
 
+    /**
+     * **一把签名供两个变体用**（owner 12-03 拍板：以后只发一种包）。
+     *
+     * debug 之前吃 `~/.android/debug.keystore`，release 吃 `carpet-release.keystore` ——
+     * 两把钥匙签出来的包在手机上互不兼容（实测证书 SHA-256 `1742c474…` vs `9d58de61…`），
+     * 换变体装就得先卸载，而卸载会把本机状态整片清掉（配置、对话台账、保养单）。
+     * 让 debug 复用同一把 `release`，切换就不再是卸载重装，owner 也就只需要收一个包。
+     *
+     * 三条不能糊：①〔SDK文〕没要求平台签名，platform 密钥要 AOSP 的那套，出了这条链子
+     * 等于把系统权限交给一个 demo；②密钥从 `keystore.properties` 读，那文件不进版本库
+     * （见下面的 verifyReleaseSigning）；③**没有 keystore 的机器上 debug 不许改成未签名**，
+     * 否则 CI 和别人的笔记本上 `assembleDebug` 直接装不上 —— 所以这里按文件是否存在来挂。
+     */
     signingConfigs {
-        /**
-         * **普通签名**。〔SDK文〕没要求平台签名，我们的 App 也不该要：platform 签名要 AOSP 的
-         * 密钥，出了这条链子就等于把系统权限交给一个 demo。密钥从 `keystore.properties` 读，
-         * 那个文件不进版本库（见下面的 verifyReleaseSigning）。
-         */
         create("release") {
             rootProject.file("keystore.properties").takeIf { it.exists() }?.let { f ->
                 val p = Properties().apply { f.inputStream().use { load(it) } }
@@ -114,6 +132,11 @@ android {
     buildTypes {
         debug {
             isMinifyEnabled = false
+            // 有 keystore 才挂：没有的机器（CI、别人笔记本）退回 AGP 默认的 debug keystore，
+            // 免得 debug 变体变成"能编出来但装不上"那种更难查的状态
+            if (rootProject.file("keystore.properties").exists()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         release {
             isMinifyEnabled = false
@@ -181,6 +204,27 @@ dependencies {
     implementation("io.reactivex.rxjava3:rxjava:3.1.12")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+
+    /**
+     * **高德可交互地图 SDK**（owner 12-04：「导航和地图还是太山寨了，换成像高德一样的可交互地图」）。
+     *
+     * 三条实称过的事实，决定了这里为什么是一个**我们自己封的 aar**而不是 Maven 坐标：
+     *  - Maven Central 上 `com.amap.api:3dmap:10.0.600` 发的是 **jar**（同一个坐标的 .aar 是 404），
+     *    而 AGP 对普通 jar 只做 dex —— jar 里 `lib/<abi>/` 下那两颗 `.so` 和 `assets` 下那 170 个文件
+     *    **都不会进 APK**。
+     *    直接引坐标的结果是"编译过、装得上、地图区纯白"，正好是最难查的那一类。所以按厂商那两个 aar
+     *    同一条路走：`tools/wrap_amap_aar.py` 把 jar 拆成 classes.jar + jni/ + assets/ 封成 aar。
+     *  - 体积（从 jar 里逐项称的）：arm64 那颗 .so 未压缩 **19,530 KB**、deflate 后 7,494 KB；
+     *    assets 170 个文件未压缩 3,097 KB；字节码 3,026 KB。封出来的 aar 落盘 12,062,433 B。
+     *    下面 packaging 块里 `useLegacyPackaging=true` 是这版 APK 能把 .so 压着放的原因，别关掉。
+     *  - **只搬 arm64-v8a**：上面 abiFilters 已经只有这一档，真机也是 arm64。jar 里那颗 v7a 是 13,097 KB，
+     *    封进来纯属白占 —— 别为"兼容性"把它加回去。
+     *
+     * 另外两条这个 jar 不会替我们做的事：key 那行 `meta-data` 和权限得自己写在 App 的 manifest 里；
+     * aar 的包名**不能**用 `com.amap.api.map3d` —— jar 自带那 9 个 R 类就在那个包下，AGP 又要按
+     * aar 包名再生成一份 R，两边同名会让 `AarToClassTransform` 直接报 "already contains entry"。
+     */
+    implementation(files("libs/amap-3dmap-10.0.600.aar"))
 
     // 对话台账落盘（APP-OPENSOURCE-BASICS.md §2，THIRD-PARTY.md 有记账）。
     // room-ktx 的 suspend DAO 扩展不缺它也编得过，但 loadRecent 走 Flow 的口径要它，一并声明
@@ -317,5 +361,68 @@ val verifyReleaseSigning by tasks.registering {
         }
         require(file.exists()) { "keystore 不存在：$file" }
         logger.lifecycle("release 签名：${file.name}（普通 keystore）")
+    }
+}
+
+/**
+ * **交付只认这一个文件**（owner 12-03：以后别发两种包，我每次还得卸载重装）。
+ *
+ * 之所以做成任务而不是口头约定：这两天真出过事 —— debug 与 release 是两把钥匙签的，
+ * 手机认定它们是两个不同的应用，换变体装必须先卸载，而卸载会把本机状态整片清掉
+ * （导过的配置、对话台账、保养单）。owner 拿到的文件一旦有两个，出事的是他那边。
+ *
+ * 于是这里做三件事：把 release 产物按版本号落到仓库根 `dist/`（`*.apk` 已被 gitignore 挡住，
+ * 不进库）、报尺寸（**只报不拦** —— 30MB 那条线 12-03 由 owner 撤了）、报出**这把签名的证书指纹**。
+ * 指纹是给自己看的尺子：装机时手机上/`apksigner` 读出的 SHA-256 必须与这里印的同一个，
+ * 不一样就说明这台机器在用一个没统一的 keystore —— 那正是卸载重装那个坑的源头。
+ *
+ * 故意**不**挂在 `check` 上：`check` 要在没有 keystore 的机器上也能跑（同 verifyReleaseSigning）。
+ */
+val packageDemoApk by tasks.registering {
+    group = "distribution"
+    description = "出唯一交付包：dist/carpet-demo-<versionName>.apk + 尺寸 + MD5 + 证书指纹"
+    dependsOn("assembleRelease", "verifyReleaseSigning")
+
+    val version = android.defaultConfig.versionName ?: error("defaultConfig.versionName 没填，包名没法定")
+    val src = layout.buildDirectory.file("outputs/apk/release/app-release.apk")
+    // 沿用仓库里 dist/ 已有的前缀，但**不再带 -debug/-release 后缀**：那种文件名本身就在暗示
+    // 「有两种包可发」，而 owner 12-03 要的正是只留一种
+    val dst = rootProject.file("dist/carpet-sat-demo-$version.apk")
+    inputs.file(src)
+    outputs.file(dst)
+
+    doLast {
+        val apk = src.get().asFile
+        require(apk.exists()) { "没有 release 产物：$apk —— assembleRelease 没跑成" }
+        val bytes = apk.readBytes()
+        // **这里不拦尺寸**：30MB 那条线在 12-03 被 owner 撤了（「是谁设的线？我觉得没必要设线」——
+        // 台账里查无出处，是我自设的纪律）。尺寸仍然要**报**：引 SDK 之后它变了 2 倍，
+        // 现场得知道自己装的是什么，但"多大算超"这次不由构建脚本替 owner 决定。
+        dst.parentFile?.mkdirs()
+        dst.outputStream().use { it.write(bytes) }
+        val md5 = MessageDigest.getInstance("MD5").digest(bytes)
+            .joinToString("") { "%02x".format(it) }
+        logger.lifecycle("唯一交付包：${dst.absolutePath}")
+        logger.lifecycle("  尺寸=${bytes.size} B（1.29.35 是 12,958,121 B）  MD5=$md5")
+        logger.lifecycle("  debug 包不再发给 owner：apps/android/build/outputs/apk/debug/ 只是本机自测产物")
+
+        val cfg = android.signingConfigs.getByName("release")
+        val store = cfg.storeFile
+        if (store == null || !store.exists()) {
+            logger.warn("!! 这台机器没有 keystore.properties —— 打不出交付包，且本机 debug 包用的是默认调试钥匙，" +
+                "与正式包不是同一把签名，别拿它当包发出去")
+        } else {
+            val pw = (cfg.storePassword ?: "").toCharArray()
+            val ks = listOf("PKCS12", "JKS").firstNotNullOfOrNull { type ->
+                runCatching {
+                    KeyStore.getInstance(type).apply { store.inputStream().use { load(it, pw) } }
+                }.getOrNull()
+            } ?: error("keystore 读不开：$store")
+            val alias = cfg.keyAlias ?: error("keyAlias 没配")
+            val cert = ks.getCertificate(alias) ?: error("keystore 里没有别名 $alias")
+            val fp = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+                .joinToString("") { "%02x".format(it) }
+            logger.lifecycle("  签名证书 SHA-256=$fp（装机时与 apksigner 读出的这个值对一下）")
+        }
     }
 }

@@ -79,6 +79,46 @@ object Ink {
     const val TINT = 0.16f
 }
 
+/**
+ * 承托层（在 V1.10 明度阶梯之上加的一档，阶梯值和 ContrastLadderTest 的尺子一条没动）。
+ *
+ * 上一版缺的不是层级，是**材质**：每一档底都是平铺纯色、一根阴影没有，
+ * 叠在一起读起来是"从页面上抠出来的色块"，而不是"摆在页面上的东西"。
+ * 这一层给每档底配一个**受光的渐变顶**和一枚**投影**，让明度阶梯读得出纵深。
+ *
+ * 渐变顶受同一条尺子约束：最暗的正文 `TextLow` 压在最高的那两档上仍过 WCAG AA ——
+ * CardTop 上 5.16:1、RaiseTop 上 4.59:1（按 WCAG 相对亮度实算，不是估的）。
+ * 所以每档只抬 4~5 级明度；想再亮，先重算这条，别让字先糊掉。
+ *
+ * 这里禁止 `.copy(alpha=…)`（那是 [Ink.TINT] 单数纪律的地盘）；需要半透明底片的
+ * 调用方（发光、染色投影）在自己的文件里写，别把规则带进这张表。
+ */
+object Depth {
+    /** 普通卡底的渐变顶（压在 [Ink.Card] 上） */
+    val CardTop = Color(0xFF262F3C)
+
+    /** 强调卡底的渐变顶（压在 [Ink.Raise] 上，只抬 4 级 —— 再高 TextLow 就贴 AA 下限了） */
+    val RaiseTop = Color(0xFF2E3745)
+
+    /** 分组背板的渐变顶（压在 [Ink.Sunk] 上） */
+    val SunkTop = Color(0xFF161C26)
+
+    /** 强调卡描边的上端高光：顶光下读出一道光泽，下端仍收回到 [Ink.Outline]，不新增一档结构灰 */
+    val EdgeTop = Color(0xFF5A6B82)
+
+    /** 分档投影。深色底上影子本来就弱，这一档的作用是"边缘断得开"，不是写实光影。
+     *  12-05 整体加了一档（2/8 → 3/12）：卡片圆角放大之后，原来的薄影撑不住新的厚度，
+     *  强调卡和页面之间又糊回一层 */
+    val ElevGroup = 0.dp
+    val ElevCard = 3.dp
+    val ElevRaised = 12.dp
+    val ElevBar = 10.dp
+    val ElevDial = 14.dp
+
+    /** SOS 钮开通后那一圈红辉。满屏只有这一颗允许发光：红=出事 的语义全押在它身上 */
+    val SosGlow = Color(0x59FF6B63)
+}
+
 /** 语义色 + 它的说法。UI 上不许绕开这张表自己挑颜色 */
 enum class Tone(val color: Color, val label: String) {
     Ok(Ink.Ok, "正常"),
@@ -113,11 +153,16 @@ object Grid {
     val Pad = 18.dp
 }
 
-/** 圆角分两档就够：普通卡 20、强调卡 26。行内元素 8。再多一档就又成噪声 */
+/**
+ * 圆角分两档就够：普通卡 24、强调卡 32。行内元素 12。再多一档就又成噪声。
+ * 12-05 整档放大过一次（20/26/8 → 24/32/12）：owner 反馈"和网页上看到的组件不像"，
+ * 差的最实在的一档就是曲率 —— 现成 Web 组件库的卡片几乎都在 20~32 这个区间，
+ * 而 8dp 的 chip 在 24dp 的卡里读起来是"贴了块方角胶带"。
+ */
 object Round {
-    val Card = 20.dp
-    val Hero = 26.dp
-    val Chip = 8.dp
+    val Card = 24.dp
+    val Hero = 32.dp
+    val Chip = 12.dp
 
     /** 顶部状态条那种胶囊：圆角等于半个高，它才读得出是"一枚状态"而不是一块方格 */
     val Pill = 20.dp
@@ -205,14 +250,22 @@ internal object InkRippleTheme : RippleTheme {
     override fun rippleAlpha(): RippleAlpha = RippleAlpha(0.12f, 0.10f, 0.10f, 0.08f)
 }
 
+/**
+ * @param liveMotion **循环类动效的总闸**（呼吸、微光、待机的缓慢起伏）。
+ * 只有 [MainActivity] 传 true；单测里保持默认 false。
+ * 这不是偷懒：`rememberInfiniteTransition` 这类无限动画会让 Compose 测试的 `waitForIdle()`
+ * 永远不空闲，几十个截图测试会一起挂住。所以无限动画在真机跑、在单测里关，
+ * 单测产出的截图仍是动效的**终态**（该在的位置、该亮的颜色都在），只是没有循环。
+ * 一次性动效（入场、按压、切换、数值过渡）不吃这个闸，它们在单测里也跑完。
+ */
 @Composable
-fun CarpetTheme(content: @Composable () -> Unit) {
+fun CarpetTheme(liveMotion: Boolean = false, content: @Composable () -> Unit) {
     // 系统的"移除动画"在这里进 CompositionLocal，只有这一处读设置。
     // Material 的规定：减动效是把位移和尺寸收掉，淡入和变色留着 —— 那是"我按到了"的证据
     val reduceMotion = systemReduceMotion()
     // 只借 Material 3 的深色装配（ripple、控件底色走 surface），
     // 语义色不让它动态取：主色板跟着手机壁纸变，"红"就不再只等于出事了（§5.2 第 2 条）
-    CompositionLocalProvider(LocalReduceMotion provides reduceMotion) {
+    CompositionLocalProvider(LocalReduceMotion provides reduceMotion, LocalLiveMotion provides liveMotion) {
         // ripple 的接管必须写在 MaterialTheme **里面**：它自己会再 provide 一枚
         // MaterialRippleTheme（默认色就是 colorScheme.primary），写在外面直接被它盖掉。
         // 这条由 FeedbackStatesRenderTest 钉住 —— 那种"看着改了、其实没生效"的改动没人会再看第二遍

@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -138,18 +139,43 @@ fun ScreenMirror(
     )
     val scale = diameter.value / PANEL_PX
 
-    Box(modifier = modifier.size(diameter), contentAlignment = Alignment.Center) {
+    Box(modifier = modifier.size(diameter).shadow(if (online) 18.dp else 6.dp, CircleShape, clip = false), contentAlignment = Alignment.Center) {
         Canvas(modifier = Modifier.matchParentSize()) {
             val hub = Offset(size.width / 2f, size.height / 2f)
             val r0 = size.minDimension / 2f
-            // OLED 熄了就是黑的；没接入时退到 [Ink.Sunk] —— 画一块纯黑的"亮着的屏"是这一格里最容易读假的一处
-            drawCircle(if (online) Oled else Ink.Sunk, radius = r0 - 1.6.dp.toPx(), center = hub)
+            // OLED 熄了就是黑的；没接入时退到 [Ink.Sunk] —— 画一块纯黑的"亮着的屏"是这一格里最容易读假的一处。
+            // 承托：一块全黑的圆在深色页里读成"挖了个洞"。给圆面一层中心→边缘的径向渐变，
+            // 诚实不变 —— 端点仍只有 Oled/Sunk 两档本色，只是不再是一缸匀黑
             drawCircle(
-                color = Ink.Outline,
+                brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                    colors = if (online) listOf(Color(0xFF0B1017), Oled) else listOf(Depth.SunkTop, Ink.Sunk),
+                    center = hub,
+                    radius = r0 - 1.6.dp.toPx(),
+                ),
+                radius = r0 - 1.6.dp.toPx(),
+                center = hub,
+            )
+            // 圈环换成扫光：金属圈的亮面/暗面各占一段，1.6dp 的线宽才读得出"这是个环"而不是"描了个边"
+            drawCircle(
+                brush = androidx.compose.ui.graphics.Brush.sweepGradient(
+                    colors = listOf(Ink.Outline, Ink.Track, Ink.Outline, Ink.Track, Ink.Outline),
+                    center = hub,
+                ),
                 radius = r0 - 0.8.dp.toPx(),
                 center = hub,
                 style = Stroke(width = 1.6.dp.toPx()),
             )
+            // 12-05：接入的那一圈**链路色辉光**。它不是装饰 —— 亮的是"此刻走的那条路"的颜色
+            // （蜂窝绿 / 卫星蓝，和底下图例同一支，[mirrorLinkColor] 的纪律没破），
+            // 没接入时一圈收回结构灰，"黑屏"和"亮屏"第一次在形状之外有了光上的分别。
+            if (online) {
+                drawCircle(
+                    color = linkColor.copy(alpha = 0.45f),
+                    radius = r0 - 0.8.dp.toPx(),
+                    center = hub,
+                    style = Stroke(width = 2.6.dp.toPx()),
+                )
+            }
             // 两圈弧只在画示意图的时候有：屏真的报了页，它画的是那一页，不是这两个环
             if (mirroringPage == null) {
                 val linkW = 3.dp.toPx()
@@ -623,7 +649,7 @@ private fun MirrorText(snap: StatePayload, moduleOff: Boolean, left: Int?, size:
             when {
                 moduleOff -> "${sat.queuePending}${sat.queueCapacity?.let { "/$it" } ?: ""} 条"
                 left == null -> "—"
-                left <= 0 -> "开窗"
+                left <= 0 -> "能发"
                 else -> clockFace(left)
             },
             style = Type.Numeric.copy(
@@ -689,9 +715,9 @@ fun MirrorCaption(
             Dot(if (serverError != null) Tone.Alert else if (online) Tone.Ok else Tone.Neutral)
             Text(
                 when {
-                    serverError != null -> "它这一帧还没接上，稍等一下"
-                    mirroring -> "它此刻看着的就是这一页 · ${screenPageLabel(page!!)}"
-                    online -> "它还没说自己在哪一页，圆里先按默认画"
+                    serverError != null -> "这一帧还没接上，稍等"
+                    mirroring -> "它正在这一页 · ${screenPageLabel(page!!)}"
+                    online -> "它没报在第几页，圆里先画示意图"
                     // 不再写"还没有屏接入"：卡标题右边那格已经写着"不在场"，下面那行又给做法，
                     // 同一屏三次陈述同一个负状态，第三句就是噪音。这句只负责承认数据来源
                     else -> "这是手机上的预览，它还没连上"

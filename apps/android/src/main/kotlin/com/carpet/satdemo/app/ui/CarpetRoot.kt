@@ -2,11 +2,18 @@ package com.carpet.satdemo.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.WindowInsets
@@ -19,8 +26,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
@@ -33,7 +38,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
@@ -117,6 +125,8 @@ fun CarpetRoot(app: AppRuntime) {
                 }
             }
         }
+        // 地图页在 SOS 确认层**之下**：求救那一屏必须永远压住一切，这一顺序不能反
+        MapStageOverlay(app)
         SosConfirmationOverlay(app, arm)
     }
 }
@@ -215,34 +225,87 @@ private fun BottomBar(app: AppRuntime, tab: AppRuntime.Tab) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Ink.Card)
+            // 栏浮在内容之上：一道向上断开的影 + 一根顶线，滚动内容从它底下钻过去时才读得出"栏是栏、内容是内容"
+            .shadow(Depth.ElevBar, clip = false)
+            // 12-05：和卡片同一块"受光面"材质（顶亮底沉），栏不再是一整片平色
+            .background(Brush.verticalGradient(listOf(Depth.CardTop, Ink.Card)))
             .windowInsetsPadding(WindowInsets.navigationBars),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(80.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Tabs.forEachIndexed { i, t ->
-                if (i == 2) {
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) { SosDial(app) }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Ink.Track))
+            Row(
+                modifier = Modifier.fillMaxWidth().height(80.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Tabs.forEachIndexed { i, t ->
+                    if (i == 2) {
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) { SosDial(app) }
+                    }
+                    val page = AppRuntime.Tab.entries[i]
+                    TabCell(
+                        modifier = Modifier.weight(1f),
+                        selected = page == tab,
+                        icon = t.icon,
+                        label = t.label,
+                        onClick = { app.setTab(page) },
+                    )
                 }
-                val page = AppRuntime.Tab.entries[i]
-                NavigationBarItem(
-                    selected = page == tab,
-                    onClick = { app.setTab(page) },
-                    modifier = Modifier.weight(1f),
-                    icon = { Icon(t.icon, contentDescription = t.label, modifier = Modifier.size(22.dp)) },
-                    label = { Text(t.label, style = Type.Caption) },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = Ink.TextHigh,
-                        selectedTextColor = Ink.TextHigh,
-                        unselectedIconColor = Ink.TextLow,
-                        unselectedTextColor = Ink.TextLow,
-                        indicatorColor = Ink.Track,
-                    ),
-                )
             }
         }
+    }
+}
+
+/**
+ * 一格导航位。**12-05 从 Material 的 NavigationBarItem 换成自绘**，差的是那档"现成组件感"：
+ *  M3 默认的选中指示是一枚固定 64×32 的小胶囊，四格长得一模一样、切换是瞬变。
+ *  现在选中那一格：胶囊从 0 撑开、图标放大 1.12、字升到 SemiBold，三样都走同一支
+ *  emphasized 时长 —— 眼睛跟得上"是哪一格被点亮"。未选中仍是淡灰，重点只有一颗。
+ *  按压反馈（[pressScale] + [pressRipple]）与全站同一枚 interactionSource 纪律，
+ *  这条由 FeedbackStatesRenderTest 的涟漪接管断言看着。
+ */
+@Composable
+private fun TabCell(
+    modifier: Modifier = Modifier,
+    selected: Boolean,
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val reduce = LocalReduceMotion.current
+    val src = remember { MutableInteractionSource() }
+    val spec = Motion.colorSpec(reduce)
+    val tint by animateColorAsState(if (selected) Ink.Sat else Ink.TextLow, spec, label = "tabTint")
+    val pill by animateColorAsState(
+        if (selected) Ink.Sat.copy(alpha = Ink.TINT) else Color.Transparent, spec, label = "tabPill",
+    )
+    val pillW by animateDpAsState(if (selected) 64.dp else 0.dp, tween(Motion.Normal), label = "tabPillW")
+    val iconScale by animateFloatAsState(if (selected) 1.12f else 1f, Motion.tweenSpec(reduce), label = "tabIcon")
+    Column(
+        modifier = modifier
+            .pressScale(src, reduce)
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .pressRipple(src)
+            .defaultMinSize(minHeight = 48.dp)
+            .padding(vertical = Grid.x8),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Box(modifier = Modifier.size(width = pillW, height = 30.dp).background(pill, CircleShape))
+            Icon(
+                icon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(22.dp).graphicsLayer { scaleX = iconScale; scaleY = iconScale },
+            )
+        }
+        Text(
+            label,
+            style = Type.Caption.copy(
+                color = tint,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            ),
+        )
     }
 }
 
