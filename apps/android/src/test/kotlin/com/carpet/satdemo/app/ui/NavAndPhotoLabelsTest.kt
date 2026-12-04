@@ -142,4 +142,103 @@ class NavAndPhotoLabelsTest {
         assertTrue(albumPushLine(report(PhotoOutcome.failed, detail = "boom"), null, 2_000, "它")!!.contains("boom"))
         assertNull(albumPushLine(null, null, 2_000, "它"))
     }
+
+    /**
+     * 工程页 BLE 那一档：现场要的从来不是"一个状态"，是"下一步做什么"。
+     * 名单必须和写入点同长（`BleBytePipe.state` 7 个 + `AppRuntime._bleState` 2 个 = 9）。
+     */
+    @Test
+    fun `BLE 状态全部译成中文并带下一步`() {
+        assertEquals(9, bleStateNames.size)
+        bleStateNames.forEach { st ->
+            assertTrue(bleStatusLabel(st) != st, "$st 没译，界面上会露出英文原文")
+            assertTrue(!bleStatusLabel(st).matches(Regex("^[a-z-]+$")), "$st 译文里还夹着英文：${bleStatusLabel(st)}")
+            assertTrue(!bleStatusNext(st).isNullOrBlank(), "$st 没有下一步说法")
+        }
+        assertEquals("已连上", bleStatusLabel("linked"))
+        // 名单外的值宁可露出原文也不许编一句中文安慰：那说明代码里新增了状态而这里没跟上
+        assertEquals("weird-state", bleStatusLabel("weird-state"))
+        assertNull(bleStatusNext("weird-state"))
+    }
+
+    /** 复制这件事的"好了"只能建立在读回一致上；读不回来和读回来不对是两句不同的话 */
+    @Test
+    fun `复制全文按读回结果分三种说法`() {
+        val order = "保养单 · 机油 / 滤芯"
+        assertTrue(clipboardCopyLine(order, order).contains("复制好了"))
+        assertTrue(clipboardCopyLine(order, order).contains("读回核对"))
+        assertTrue(clipboardCopyLine(order, "$order\n").contains("复制好了"))   // 换行是系统加的，不算不一致
+        val none = clipboardCopyLine(order, null)
+        assertTrue(none.contains("读回来") && none.contains("粘贴"), none)
+        assertTrue(!none.contains("复制好了"), "读不回来不许报成功")
+        val other = clipboardCopyLine(order, "别人复制的手机号")
+        assertTrue(other.contains("不是这张单") && other.contains("再点一次"), other)
+    }
+
+    /** 模型清单给不出来时的三句话：走扣子 / 端点没配 / 正常。任何一支都不许是沉默 */
+    @Test
+    fun `列不出清单时永远有一句解释`() {
+        val coze = aiModelListNote(cozeLive = true, endpointConfigured = false, error = null)
+        assertTrue(coze.contains("扣子") && coze.contains("控制台"), coze)
+        val missing = aiModelListNote(cozeLive = false, endpointConfigured = false, error = "密钥空")
+        assertTrue(missing.contains("密钥空") && missing.contains("补全"), missing)
+        val plain = aiModelListNote(cozeLive = false, endpointConfigured = false, error = null)
+        assertTrue(plain.isNotBlank() && plain != missing, "没有原因时也得有下一步：$plain")
+        val ok = aiModelListNote(cozeLive = false, endpointConfigured = true, error = null)
+        assertTrue(ok.contains("点一个就换"), ok)
+        // 装了扣子的那台机器上，"点一个就换"是假话：界面念的必须是在答的那一路
+        assertTrue(!coze.contains("点一个就换"), coze)
+    }
+
+    /**
+     * 数字钥匙的读数缺失：**没查过 / 这轮没走完 / 查成了但设备不报** 三种必须分得开。
+     * 合成一句"没拿到"，现场就会去点自检，而该做的是拿那句去问合作方。
+     */
+    @Test
+    fun `车况缺数时分得清是没查查败还是设备不报`() {
+        assertEquals("点火 · 外压 12.3V", dkVehicleLine(false, true, 123, null, true))
+        assertTrue(dkVehicleLine(false, false, null, null, true).contains("外压这项没回"))
+        assertTrue(dkVehicleLine(false, null, 123, null, true).contains("ACC 这项没回"))
+        assertTrue(dkVehicleLine(true, null, null, null, false).contains("还没回来"))
+        assertTrue(dkVehicleLine(false, null, null, "状态：合作方 HTTP 500", false).contains("没走完"))
+        assertTrue(dkVehicleLine(false, null, null, null, false).contains("还没自检过"))
+        val neverIssue = dkVehicleLine(false, null, null, null, true)
+        assertTrue(neverIssue.contains("回包本身没带"), neverIssue)
+        assertTrue(!neverIssue.contains("没拿到"), "不许退到那句笼统的原文")
+    }
+
+    /**
+     * 语义色只给真读数。上一版值行整行跟着卡片状态取 `Tone.Ok`，
+     * 于是"没数：这台还没自检过"是绿的 —— 绿色在这套色板里唯一的说法是"正常"。
+     */
+    @Test
+    fun `没数的那一行不许是绿的`() {
+        assertEquals(Tone.Ok, dkRowTone(true, false))
+        assertEquals(Tone.Wait, dkRowTone(false, true))
+        assertEquals(Tone.Neutral, dkRowTone(false, false))
+    }
+
+    @Test
+    fun `定位行把只有坐标说成只有坐标`() {
+        assertEquals("朝阳区望京街道", dkParkLine(false, "朝阳区望京街道", false, null, true))
+        assertTrue(dkParkLine(false, "甲".repeat(40), true, null, true).length == 24)
+        val onlyCoord = dkParkLine(false, null, true, null, true)
+        assertTrue(onlyCoord.contains("只有经纬度") && onlyCoord.contains("解析"), onlyCoord)
+        assertTrue(dkParkLine(true, null, false, null, false).contains("还没回来"))
+        assertTrue(dkParkLine(false, null, false, "定位：鉴权失败", false).contains("没走完"))
+        assertTrue(dkParkLine(false, null, false, null, false).contains("还没自检过"))
+        assertTrue(dkParkLine(false, null, false, null, true).contains("要找合作方确认"))
+    }
+
+    @Test
+    fun `电量油量不在没查过时替设备下结论`() {
+        assertEquals("86% · 油 4.5 L", dkEnergyLine(false, 86, 4500, null, true))
+        assertTrue(dkEnergyLine(false, null, 4500, null, true).contains("电量这项没回"))
+        assertTrue(dkEnergyLine(true, null, null, null, false).contains("自检中"))
+        // 关键一条：从没自检过时不许说"该型号不上报"，那是替合作方下的结论
+        val cold = dkEnergyLine(false, null, null, null, false)
+        assertTrue(cold.contains("还没自检过") && !cold.contains("不上报"), cold)
+        val reported = dkEnergyLine(false, null, null, null, true)
+        assertTrue(reported.contains("没回") && reported.contains("问合作方"), reported)
+    }
 }

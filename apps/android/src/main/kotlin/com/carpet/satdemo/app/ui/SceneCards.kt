@@ -2,6 +2,7 @@ package com.carpet.satdemo.app.ui
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,10 +11,13 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -34,9 +38,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -78,11 +82,59 @@ fun VehicleStatusCard(s: CardScope) {
     InkCard(icon = MIcons.vehicle, mock = b.badge(keys) != null) {
         CardTitle("整车状态", trailing = if (parked) "哨兵布防中" else "熄火停车")
         ValueRow("剩余续航", b.text(ReadingKey.RangeKm, "%.0f km"))
-        ValueRow("油量", b.of(ReadingKey.FuelFraction)?.let { fuelLine(it.value) })
+        val fuel = b.of(ReadingKey.FuelFraction)
+        ValueRow("油量", fuel?.value?.let { fuelLine(it) })
+        // 四格表针只是把上面那行字**画**出来（quarter 刻度就是 fuelLine 的分母），
+        // 不引入任何新判断；续航不敢画半圆仪表 —— 没有满量程的真数，画刻度就是编
+        fuel?.let { FuelTicks(it.value) }
         ValueRow("胎压", b.tireLine())
+        // 四只轮各一颗点：实心绿=正常、黄=偏低（和 tireLine 的阈值同一条）、空心=没读到。
+        // 结论仍由那行字给，点只负责"偏低的是哪只附近"扫读的直觉，不替代文字
+        if (TIRE_KEYS.mapNotNull { b.of(it) }.isNotEmpty()) TireDots(b)
         // `%.0f` 不是笔误：读数是 Double，`%,d` 会在运行时抛 IllegalFormatConversionException，
         // 而这一行只在**有数**的时候才走到 —— 空态截图永远拍不到它
         ValueRow("累计里程", b.text(ReadingKey.OdometerKm, "%,.0f km"))
+    }
+}
+
+/** 油量四格：n 格实心 = n/4 箱。底色用 Track（结构灰），填充实色用 TextMid —— 油量高低本身不是状态，
+ *  见底的那句结论由 fuelLine 的文字说，颜色不许抢它的戏 */
+@Composable
+private fun FuelTicks(fraction: Double) {
+    val n = (fraction * 4).roundToInt().coerceIn(0, 4)
+    Row(horizontalArrangement = Arrangement.spacedBy(Grid.x4)) {
+        repeat(4) { i ->
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(6.dp)
+                    .background(if (i < n) Ink.TextMid else Ink.Track, RoundedCornerShape(Grid.x4)),
+            )
+        }
+    }
+}
+
+/** 每只轮一颗胎压点。阈值和 [tireLine] 共用同一个数，两处结论不许打架 */
+@Composable
+private fun TireDots(b: ReadingBoard) {
+    Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8), verticalAlignment = Alignment.CenterVertically) {
+        TIRE_KEYS.forEach { k ->
+            val r = b.of(k)
+            Box(
+                modifier = Modifier
+                    .size(10.dp)
+                    .background(
+                        when {
+                            r == null -> Color.Transparent
+                            r.value < 2.2 -> Ink.Wait
+                            else -> Ink.Ok
+                        },
+                        CircleShape,
+                    )
+                    .border(1.dp, if (r == null) Ink.Track else Color.Transparent, CircleShape),
+            )
+        }
+        Text("绿=正常 · 黄=偏低 · 空心=没读到", style = Type.Overline, color = Ink.TextLow)
     }
 }
 
@@ -169,8 +221,8 @@ fun VehicleServiceCard(s: CardScope) {
         CardTitle("该做的事", trailing = if (mine.isEmpty()) null else "${mine.size} 项")
         if (mine.isEmpty()) {
             Text(
-                if (scene == Scene.Kids) "还没有轮到孩子的那几项。把「车上有孩子」打开，空调滤芯会提前提醒"
-                else "现在没有到点的事。保养手册还没接进来，这句话只能说明读数没越线",
+                if (scene == Scene.Kids) "还没有孩子那几条。打开「车上有孩子」，滤芯会提前提醒"
+                else "现在没有到期的项目（保养手册还没接入，只按读数判断）",
                 style = Type.Caption,
                 color = Ink.TextLow,
             )
@@ -203,12 +255,26 @@ fun VehicleServiceCard(s: CardScope) {
                 s.app.say(if (it) "记下了：车上有孩子，滤芯那条会提前提醒" else "记下了：车里不带孩子")
             }
             Text(
-                "保养间隔和标准胎压还等手册（保养 10,000 km / 12 个月、胎压 2.5 bar），所以这几条提醒现在都带着「示意」的标",
+                "保养间隔和标准胎压还没拿到手册，现在按 10,000 km / 12 个月、2.5 bar 算，所以这几条带着「示意」标",
                 style = Type.Caption,
                 color = Ink.Wait,
             )
         }
     }
+}
+
+/**
+ * 「复制全文」的成与不成。**不能靠"我调用了写剪贴板"就说复制好了**（owner 12-02 那条
+ * "复制了粘不上"的疑案就是这么来的）：写进去之后从系统剪贴板读回来对一遍，对得上才报成功。
+ * 读不回来是有的系统给的状态（不是失败），那句必须和"对不上"分开说，否则现场会以为复制坏了又白点一次。
+ */
+internal fun clipboardCopyLine(expected: String, readback: String?): String = when {
+    readback == null ->
+        "已送进剪贴板，但这台手机不让我们读回来核对：粘贴到输入框看一眼才算数"
+    readback.trim() == expected.trim() ->
+        "复制好了（${expected.length} 字，已读回核对）"
+    else ->
+        "剪贴板里不是这张单：可能被别的应用占了，再点一次复制"
 }
 
 @Composable
@@ -219,7 +285,6 @@ private fun OrderSection(s: CardScope, maint: MaintStore, picked: List<Suggestio
     }
     val order = maint.order(picked)
     val bytes = WorkOrderCodec.encode(order)
-    val clip = LocalClipboardManager.current
     // 工单原文（Mono 那一行）收进展开区：那是给维修厂机器读的编码，车主核对勾选项
     // 用的是上面那几行人话。展开才出现，日常这卡不再挂一串编码
     var detail by rememberSaveable { mutableStateOf(false) }
@@ -238,7 +303,7 @@ private fun OrderSection(s: CardScope, maint: MaintStore, picked: List<Suggestio
         color = if (WorkOrderCodec.fits(s.app.usage().budget)) Ink.TextLow else Ink.Wait,
     )
     // 两句实话：车架号得接上 OBD 才读得到；上行还没接，所以这张单现在只在手机里
-    if (!maint.vinReal) Text("车架号是编的：接上 OBD 盒子才读得到后 6 位", style = Type.Caption, color = Ink.Wait)
+    if (!maint.vinReal) Text("车架号是编的：接上车上诊断盒（OBD）才读得到后 6 位", style = Type.Caption, color = Ink.Wait)
     val base by s.scene.collectAsState()
     val choice by s.privacyChoice.collectAsState()
     Text(
@@ -250,10 +315,17 @@ private fun OrderSection(s: CardScope, maint: MaintStore, picked: List<Suggestio
         style = Type.Caption,
         color = Ink.TextLow,
     )
+    val ctx = LocalContext.current
     Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
         GhostAction("复制全文") {
-            clip.setText(AnnotatedString(WorkOrderCodec.describe(WorkOrderCodec.decode(bytes))))
-            s.app.say("保养单复制好了")
+            val text = WorkOrderCodec.describe(WorkOrderCodec.decode(bytes))
+            val sys = ctx.getSystemService(android.content.ClipboardManager::class.java)
+            runCatching { sys?.setPrimaryClip(android.content.ClipData.newPlainText("保养单", text)) }
+            // 读回来对一遍：写了不等于在，别的进程随时能盖掉；对不上就说对不上
+            val back = runCatching {
+                sys?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
+            }.getOrNull()
+            s.app.say(clipboardCopyLine(text, back))
         }
         GhostAction("清空勾选") { maint.clearSelected() }
     }
@@ -422,7 +494,7 @@ fun KidsControlCard(s: CardScope) {
         CardTitle("亲子管控", trailing = "孩子的设备 ${kids.size} 台")
         if (kids.isEmpty()) {
             Text(
-                "还没接入孩子的设备：限时、内容白名单这些要等设备上了台账才有东西可管",
+                "还没接入孩子的设备。限时、白名单要等设备加进来才能管",
                 style = Type.Caption,
                 color = Ink.TextLow,
             )
@@ -439,7 +511,7 @@ fun KidsGrowthCard(s: CardScope) {
     InkCard(icon = MIcons.growth) {
         CardTitle("成长记录")
         Text(
-            "还没有同步过来的记录。新词、打卡、录音存在孩子设备本机，设备接入后这里才有数",
+            "还没有记录。新词、打卡、录音存在孩子设备本机，接入后这里才有数",
             style = Type.Caption,
             color = Ink.TextLow,
         )
@@ -461,7 +533,7 @@ fun KidsAiCard(s: CardScope) {
         }
         ValueRow(
             "模型端点",
-            if (endpoint.configured) endpoint.model else "没配：回答走本机话术",
+            if (endpoint.configured) endpoint.model else "没配模型：回答走手机内置话术",
             tone = if (endpoint.configured) Tone.Ok else Tone.Wait,
         )
         Text(
@@ -514,7 +586,7 @@ fun HealthAgentCard(s: CardScope) {
     InkCard(icon = MIcons.agent, mock = s.mock(Capability.AiAgent)) {
         CardTitle("健康主理人")
         Text("「用药还差一次。要不要现在提醒？」", style = Type.Body)
-        Text("动作：提醒一次 / 今天不提醒 / 转给家人", style = Type.Caption)
+        Text("可选：提醒一次 / 今天不提醒 / 转给家人（示意卡，演示里点不了）", style = Type.Caption, color = Ink.TextLow)
     }
 }
 
@@ -564,7 +636,7 @@ fun SubscriptionCard(s: CardScope) {
         CardTitle("订阅与流量包")
         ValueRow(
             "卫星消息额度",
-            if (u.capacity > 0) "${u.handedOver} / ${u.capacity} 条" else "还没读到终端型号",
+            if (u.capacity > 0) "${u.handedOver} / ${u.capacity} 条" else "卫星终端没连上，还没有数",
             if (u.pressure >= 0.9f) Tone.Alert else Tone.Neutral,
         )
         // **一条用满 0 的进度条不是"零"，是一条没人能读懂的横线**。
@@ -653,7 +725,7 @@ fun DeviceManagerCard(s: CardScope) {
     val acceptScreens by s.flags.collectAsState()
     var draft by rememberSaveable { mutableStateOf("") }
     InkCard(icon = MIcons.terminal) {
-        CardTitle("设备与底座", trailing = if (st.running) "守护运行中" else "守护已停")
+        CardTitle("设备与底座", trailing = if (st.running) "守护运行中" else "守护已停", trailingLive = st.running)
         // 这一行必须是"钉住了没"，不是"守护开着没"：权限没批的时候 1Hz 照跑，
         // 但锁屏久了会被系统冻住，报"运行中"就是假话
         ValueRow(
@@ -683,6 +755,13 @@ fun DeviceManagerCard(s: CardScope) {
         // **接入点必须直给**（V1.18 那条理由仍然成立）：同一个路由器下接不上，
         // 唯一要动手的就是把这一行抄到屏上。ws:// 前缀车主抄的时候用不上，留纯地址
         ValueRow("接入点", st.localIp?.let { "$it:${ScreenLinkServer.PORT}" }, mono = true)
+        // 关着的时候屏**连得上 Wi-Fi、只是进不来**，体感和"热点连不上"一模一样（owner 12-03 那句）。
+        // 这一句排在这儿是为了让第一嫌疑先被自己看见，不用去翻屏的串口。
+        if (!acceptScreens.acceptScreens) {
+            // 整句红字在这套深色底上会变成"一片红"而不是"一处红"，和 BlockError 同一族：
+            // 红只占那一点，正文用正常字色，读的人才知道红指的是这件事坏了、而不是这段是广告
+            BlockError("「允许圆屏接入」现在是关的：屏能连上热点，但手机不放它进来。要连屏先开这一枚。")
+        }
         if (allowed.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(Grid.x8)) {
                 SectionHead("白名单", "点一下移出，并立刻断开")
@@ -788,7 +867,7 @@ private fun LedgerRow(app: AppRuntime, d: Device, now: Long) {
 
 private fun linkLabel(l: DeviceLink): String = when (l) {
     is DeviceLink.Online -> "在线"
-    is DeviceLink.Degraded -> "在线但不健康"
+    is DeviceLink.Degraded -> "在线但有问题"
     is DeviceLink.Connecting -> "接入中"
     is DeviceLink.Offline -> "离线"
     DeviceLink.Absent -> "不在场"

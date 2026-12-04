@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -75,7 +76,13 @@ fun CardStream(keys: List<String>, scope: CardScope, modifier: Modifier = Modifi
             modifier = modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(Grid.Card),
         ) {
-            keys.forEach { key -> RenderCard(key, scope, hero = key == hero) }
+            // 序号按**实际画出来的那张**排：被跳过的卡不占一档，否则第一张要等 90ms 才出现
+            var i = 0
+            keys.forEach { key ->
+                if (Cards.registry.resolve(key, scope) != null) {
+                    RenderCard(key, scope, hero = key == hero, enterIndex = i++)
+                }
+            }
         }
         return
     }
@@ -87,10 +94,13 @@ fun CardStream(keys: List<String>, scope: CardScope, modifier: Modifier = Modifi
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(Grid.x16),
     ) {
+        var i = 0
         order.forEach { g ->
             Column(verticalArrangement = Arrangement.spacedBy(Grid.Card)) {
                 if (g !== CardGroup.Inline) SectionHead(g.label, g.note)
-                live.filter { Cards.registry.group(it) === g }.forEach { RenderCard(it, scope, hero = it == hero) }
+                live.filter { Cards.registry.group(it) === g }.forEach {
+                    RenderCard(it, scope, hero = it == hero, enterIndex = i++)
+                }
             }
         }
     }
@@ -113,6 +123,7 @@ fun CardStream(keys: List<String>, scope: CardScope, modifier: Modifier = Modifi
 @Composable
 fun SceneActions(actions: List<String>, app: AppRuntime) {
     val digitalKeyReady by app.digitalKeyConfiguredFlow.collectAsState()
+    val reduce = LocalReduceMotion.current
     // 按钮的去处按场景分：车辆页那三颗现在有真逻辑（寻车读车位、报车况念整车状态）。
     // 别的场景也挂着"寻车"时不发号施令 —— 那页没接车，照实说
     val sceneNow by app.scene.collectAsState()
@@ -124,6 +135,9 @@ fun SceneActions(actions: List<String>, app: AppRuntime) {
             horizontalArrangement = Arrangement.spacedBy(Grid.x8),
             ) {
             actions.forEach { a ->
+                // 同一枚 source 既交给 Button（涟漪/焦点读它）也交给 pressScale（缩放读它）。
+                // 不自建 source 的话，Material 控件内部那枚是私有的，外面接不上
+                val src = remember(a) { MutableInteractionSource() }
                 OutlinedButton(
                     onClick = {
                         when {
@@ -139,7 +153,8 @@ fun SceneActions(actions: List<String>, app: AppRuntime) {
                             else -> app.say("「$a」还没连上车，现在做不了")
                         }
                     },
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                    interactionSource = src,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).pressScale(src, reduce),
                     shape = RoundedCornerShape(Round.Chip),
                     border = BorderStroke(1.dp, Ink.Outline),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink.TextHigh, containerColor = Color.Transparent),
@@ -151,7 +166,7 @@ fun SceneActions(actions: List<String>, app: AppRuntime) {
         }
         if (vehicleScene) {
             Text(
-                "「寻车」念熄火或手动记下的车位；「报一下车况」念整车状态卡（示意数据）；「远程熄火」第一次点先导入合作方配置。",
+                "「寻车」念记过的车位；「报一下车况」念整车状态（示意数据）；「远程熄火」第一次点先导入配置。",
                 style = Type.Caption,
                 color = Ink.TextLow,
             )
@@ -191,9 +206,13 @@ fun CardManager(app: AppRuntime, keys: List<String>, hidden: Set<String>) {
  */
 @Composable
 private fun MiniAction(label: String, onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    val reduce = LocalReduceMotion.current
     Box(
         modifier = Modifier
-            .clickable(onClick = onClick)
+            .pressScale(src, reduce)
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .pressRipple(src)
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .padding(horizontal = Grid.x4),
         contentAlignment = Alignment.Center,

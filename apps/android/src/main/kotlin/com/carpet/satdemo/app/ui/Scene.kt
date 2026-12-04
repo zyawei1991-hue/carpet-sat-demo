@@ -80,7 +80,10 @@ enum class Scene(val label: String, val subtitle: String, val profile: SceneProf
             // position 同理：它报的是"手机现在在哪"，而车辆页要的是"车在哪"，那是寻车那张卡的事；
             // 原始经纬度和 HDOP 留在「户外无网」那一串里，徒步的人才需要自己核对坐标
             // service 紧跟 status：车主看完"车现在怎么样"，下一句要的是"所以现在该做什么"
-            cards = listOf("sos", "link", "vehicle.status", "vehicle.key", "vehicle.find", "vehicle.service", "vehicle.energy", "nav.demo", "nav.map", "fence", "pass", "terminal", "queue", "preset"),
+            // nav.map 提到寻车之后、第 6 张（12-03）：owner 连着三句「在地图中查看位置」「没有在地图中显示路线」
+            // 「地图也没有」——第 9 张意味着不翻到页尾就永远看不见它，那张卡等于没做。导航副屏紧跟其后，
+            // 一张给图、一张给逐段指引，是同一件事的两半，不该被 service/energy 隔开
+            cards = listOf("sos", "link", "vehicle.status", "vehicle.key", "vehicle.find", "nav.map", "nav.demo", "vehicle.service", "vehicle.energy", "fence", "pass", "terminal", "queue", "preset"),
             actions = listOf("寻车", "远程熄火", "报一下车况"),
             input = InputMode.TouchAndVoice,
             basePrivacy = PrivacyTier.Guarded,

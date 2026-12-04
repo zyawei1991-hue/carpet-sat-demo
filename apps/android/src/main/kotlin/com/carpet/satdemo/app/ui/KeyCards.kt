@@ -1,5 +1,6 @@
 package com.carpet.satdemo.app.ui
 
+import com.carpet.satdemo.core.vehicle.XinyeInstruction
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -8,7 +9,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
@@ -62,6 +62,61 @@ internal fun dkAccessLine(configured: Boolean, probing: Boolean): String = when 
 internal const val DK_SOURCE_NOTE =
     "配置从车辆网合作方对接人处取得，形如 appid=… / key=… / imei=…；导入后只存手机私有目录，不进仓库、界面不回显。"
 
+/**
+ * 车况三行的取词。**缺哪项、为什么缺，都得在这句里说完**（owner 12-02 记的那条：
+ * 读数缺失时界面上只剩一句"没拿到"，现场分不清是没查、查了没成、还是设备本来就不报这一项）。
+ * 三种情况在数据里是分得开的：`probing` / `issue`（这轮没走完）/ `lastOkMs==null`（从没查过），
+ * 所以界面上不许把它们合成同一句话。字段本身出自哪一问见 `AppRuntime.probeDigitalKey`：
+ * ACC、外压、电量、油量都来自车况那一问，地址来自定位那一问。
+ */
+internal fun dkVehicleLine(
+    probing: Boolean, accOn: Boolean?, extVoltageDv: Int?, issue: String?, everOk: Boolean,
+): String = when {
+    accOn != null || extVoltageDv != null ->
+        (accOn?.let { if (it) "点火" else "熄火" } ?: "ACC 这项没回") +
+            (extVoltageDv?.let { " · 外压 %.1fV".format(it / 10.0) } ?: " · 外压这项没回")
+    probing -> "自检中：车况这一问还没回来"
+    issue != null -> "没数：这轮自检没走完，原因见下面「自检未完成」那行"
+    !everOk -> "没数：这台还没自检过，点上面「重新自检」"
+    else -> "没数：车况回包本身没带这两项，拿这句去对合作方（不是应用没读）"
+}
+
+/**
+ * 定位那一行。**"有坐标没地址"和"什么都没回"是两件事**：前者是合作方那边只给了经纬度、
+ * 地址解析没做或没权限，后者是这一问压根没成。混成一句"自检后才有"，现场就会去点自检而该去问合作方。
+ */
+internal fun dkParkLine(
+    probing: Boolean, address: String?, hasCoord: Boolean, issue: String?, everOk: Boolean,
+): String = when {
+    !address.isNullOrBlank() -> address.take(24)
+    probing -> "自检中：定位这一问还没回来"
+    hasCoord -> "只有经纬度、没地址：合作方回了坐标但没做地址解析（要地址文案得请对方开解析）"
+    issue != null -> "没地址：这轮自检没走完，原因见下面「自检未完成」那行"
+    !everOk -> "没地址：这台还没自检过"
+    else -> "没地址：定位回包是空的，这一项要找合作方确认这台设备回不回"
+}
+
+/** 电量/油量：不能没查过就断言"该型号不上报"，那句得留给合作方说 */
+internal fun dkEnergyLine(
+    probing: Boolean, chargePercent: Int?, oilVolumeMl: Int?, issue: String?, everOk: Boolean,
+): String = when {
+    chargePercent != null -> "$chargePercent%" +
+        (oilVolumeMl?.let { " · 油 %.1f L".format(it / 1000.0) } ?: "")
+    oilVolumeMl != null -> "油量 %.1f L（电量这项没回）".format(oilVolumeMl / 1000.0)
+    probing -> "自检中：等车况回包"
+    issue != null -> "没数：这轮自检没走完，原因见下面「自检未完成」那行"
+    !everOk -> "没数：这台还没自检过"
+    else -> "电量和油量都没回：定位器不一定接这两路，是否上报要问合作方，别在这里替它下结论"
+}
+
+/**
+ * 值行的颜色。**只有真读数才配语义色**：上一版这里整行跟着卡片状态走 `Tone.Ok`，
+ * 于是"没数：这台还没自检过"是绿的 —— 绿色在这套色板里唯一的说法是"正常"，
+ * 给一句空白发通行证，比它旁边的红字更容易骗到现场的人（§5.2 第 2 条）。
+ */
+internal fun dkRowTone(hasReading: Boolean, probing: Boolean): Tone =
+    if (hasReading) Tone.Ok else if (probing) Tone.Wait else Tone.Neutral
+
 @Composable
 fun DigitalKeyCard(s: CardScope) {
     val app = s.app
@@ -77,9 +132,10 @@ fun DigitalKeyCard(s: CardScope) {
         else -> Tone.Ok
     }
     InkCard(icon = MIcons.key, tone = tone) {
+        // 标题不再自己带第二枚钥匙图标：卡栏已经有一枚，两张同图并排是"配饰堆两件"，
+        // 而且内联那枚和标题栏图标对不齐，截图里看就是重影
         CardTitle(
             "数字钥匙",
-            icon = MIcons.key,
             trailing = when {
                 !configured -> "未接入"
                 dk.probing -> "自检中"
@@ -90,75 +146,95 @@ fun DigitalKeyCard(s: CardScope) {
         Text(dkAccessLine(configured, dk.probing), style = Type.Caption, color = Ink.TextLow)
         if (!configured) Text(DK_SOURCE_NOTE, style = Type.Caption, color = Ink.TextMid)
         else Text("凭证来源：" + s.app.digitalKeySourceLabel(), style = Type.Caption, color = Ink.TextMid)
+        // **配置类动作不给框**。上一版这张卡上六枚一模一样的描边按钮，把"改这台手机上的配置"
+        // 和"动那辆车"画成了同一件事，而后者才是唯一该被强调的；红也只剩给车真动作。
+        // 触摸下限仍在（GhostAction 自己撑到 48dp），只是不再每枚都戴一圈边框。
         Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
-            KeyAction(if (configured) "换一份配置" else "导入配置") {
+            GhostAction(if (configured) "换一份配置" else "导入配置") {
                 app.say(if (configured) "换配置：新文件读不到会保留原来那份" else "选择合作方给的配置文本文件（appid / key / imei）")
                 pick.launch("*/*")
             }
-            KeyAction("重新自检") {
+            GhostAction("重新自检") {
                 if (!configured) app.say("先导入配置，自检才有东西可查") else app.probeDigitalKey()
             }
         }
         if (configured) {
+            val everOk = dk.lastOkMs != null
+            val hasVehicle = dk.accOn != null || dk.extVoltageDv != null
+            val hasCoord = dk.parkLng != null && dk.parkLat != null
             ValueRow(
                 "车辆状态",
-                when {
-                    dk.probing -> null
-                    dk.accOn == null && dk.extVoltageDv == null -> "自检后才有数"
-                    else -> (dk.accOn?.let { if (it) "点火" else "熄火" } ?: "ACC 无") +
-                        (dk.extVoltageDv?.let { " · 外压 %.1fV".format(it / 10.0) } ?: "")
-                },
-                tone = tone,
+                dkVehicleLine(dk.probing, dk.accOn, dk.extVoltageDv, dk.issue, everOk),
+                tone = dkRowTone(hasVehicle, dk.probing),
             )
-            ValueRow("定位", dk.parkAddress?.take(24) ?: if (dk.probing) null else "自检后才有")
-            val charge = dk.chargePercent
-            val oilMl = dk.oilVolumeMl
+            ValueRow(
+                "定位",
+                dkParkLine(dk.probing, dk.parkAddress, hasCoord, dk.issue, everOk),
+                tone = dkRowTone(!dk.parkAddress.isNullOrBlank() || hasCoord, dk.probing),
+            )
             ValueRow(
                 "电量/油量",
-                when {
-                    charge != null -> "$charge%"
-                    oilMl != null -> "%.1f L".format(oilMl / 1000.0)
-                    else -> "该型号不上报"
-                },
+                dkEnergyLine(dk.probing, dk.chargePercent, dk.oilVolumeMl, dk.issue, everOk),
+                tone = dkRowTone(dk.chargePercent != null || dk.oilVolumeMl != null, dk.probing),
             )
             dkProbeAgeLine(dk.lastOkMs, System.currentTimeMillis())?.let {
                 Text(it, style = Type.Mono, color = Ink.TextMid)
             }
             dk.issue?.let {
-                // 自检没过要把原因留在卡上，不能只闪在提示条里：现场要照着这句话去对合作方
-                Text("自检未完成：$it", style = Type.Caption, color = Ink.Alert)
+                // 自检没过要把原因留在卡上，不能只闪在提示条里：现场要照着这句话去对合作方。
+                // 整句红字在这套深色底上和别的红一起变成噪声，改回"一点红 + 正常字色"（同 BlockError 那条纪律）
+                BlockError("自检未完成：$it")
             }
-            Text("云端里程是区间值、油量没有油箱容量标定，所以不换算进「整车状态」那一张卡。", style = Type.Caption, color = Ink.TextLow)
+            CollapsableNote("为什么不换算进整车状态", "云端里程是区间值、油量没有油箱容量标定，所以不换算进「整车状态」那一张卡。")
         }
-        OutlinedButton(
-            onClick = {
-                if (configured) {
-                    app.remoteEngineStop()
-                } else {
-                    // 不再在这记按钮上直接弹系统文件选择器（owner 11-29/11-30：点了像没反应、也不知道要的是什么文件）
-                    app.say("远程熄火要先接入合作方配置：点这张卡上的「导入配置」")
-                }
-            },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            shape = RoundedCornerShape(Round.Chip),
-            border = BorderStroke(1.dp, Ink.Outline),
-            colors = ButtonDefaults.outlinedButtonColors(
-                contentColor = Ink.Alert, containerColor = Color.Transparent,
-            ),
-            contentPadding = PaddingValues(horizontal = Grid.x8, vertical = Grid.x4),
-        ) { Text("远程熄火（不可逆）", style = Type.Body) }
-        Text("熄火是车辆真动作：先发指令、只有车辆回执才算执行；结果不明时这卡不会替你重发。", style = Type.Caption, color = Ink.TextLow)
+        KeyAction("远程熄火（不可逆）", alert = true, fill = true) {
+            if (configured) {
+                app.remoteEngineStop()
+            } else {
+                // 不再在这记按钮上直接弹系统文件选择器（owner 11-29/11-30：点了像没反应、也不知道要的是什么文件）
+                app.say("远程熄火要先接入合作方配置：点这张卡上的「导入配置」")
+            }
+        }
+        if (configured) {
+            // owner 12-03 评论追问「开锁、解锁…我看还没实现」。接口文档确实有这两项，
+            // 但没给正式枚举写法，所以按钮上把**要发出去的那串原文**写出来，现场一发就能定拼写。
+            val lockDoor by app.lockDoorWire.collectAsState()
+            Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
+                KeyAction("解锁", alert = true) { app.doorCommand(XinyeInstruction.UNLOCK) }
+                KeyAction("锁门 · ${lockDoor.wire}", alert = true) { app.doorCommand(lockDoor) }
+            }
+            GhostAction("换锁门写法") { app.toggleLockDoorWire() }
+            // 该动手的下一步留在明面上（这句承担的就是"下一步该干什么"），
+            // 写法为什么有两个这种工程口径收进说明里，不占第一屏
+            Text("要先在「我的」放开「不可逆动作」，再点第二次才发送。", style = Type.Caption, color = Ink.TextLow)
+            CollapsableNote("熄火和开门怎样才算执行了", "都是车辆真动作：先发指令、只有车辆回执才算执行，结果不明时这张卡不会替你重发。锁门的写法合作方没统一（文档表格写 LOCK DOOR、示例写 LOCK），点「换锁门写法」现场各试一次，卡上会留下发出的写法和回包原文。")
+        }
     }
 }
 
-/** 48dp 触摸下限的同一条纪律（见 SceneShell 的 MiniAction）：文字动作要撑到手指够得着 */
+/**
+ * 带框的动作按钮。在数字钥匙这张卡上它只剩**车辆真动作**在用：同一张卡里"改配置"和"开车门"
+ * 不能长一样，而该被强调的是后者。[fill] 给单独占一行的（远程熄火），其余并排的不撑满。
+ */
 @Composable
-internal fun KeyAction(label: String, onClick: () -> Unit) {
+internal fun KeyAction(label: String, alert: Boolean = false, fill: Boolean = false, onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
-        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
+        modifier = Modifier.then(if (fill) Modifier.fillMaxWidth() else Modifier).defaultMinSize(minHeight = 48.dp),
         shape = RoundedCornerShape(Round.Chip),
-        border = BorderStroke(1.dp, Ink.Outline),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink.Sat),
-    ) { Text(label, style = Type.Body, maxLines = 1) }
+        // 真动作自己带框色：普通动作外框是结构灰，车辆真动作外框是 Alert ——
+        // 同卡里"改配置"和"开车门"不能长一样（上面注释的那条），现在一眼分得开。
+        // 淡底只上 0.10：再亮 Alert 字压上去就掉出 AA 4.5（实算 4.5~4.7 之间），框比底用力
+        border = BorderStroke(1.dp, if (alert) Ink.Alert else Ink.Outline),
+        colors = ButtonDefaults.outlinedButtonColors(
+            contentColor = if (alert) Ink.Alert else Ink.Sat,
+            containerColor = if (alert) Ink.Alert.copy(alpha = 0.10f) else Color.Transparent,
+        ),
+        contentPadding = PaddingValues(horizontal = Grid.x8, vertical = Grid.x4),
+    ) {
+        // 颜色写在 Text 上，不指望按钮的 contentColor：[Type.Body] 自带 `color = TextHigh`，
+        // 显式字色会盖掉 contentColor —— 实拍截图里"远程熄火（不可逆）"一直是白的，
+        // 那枚 alert 参数从来没生效过。真动作看着和普通按钮一样，是这一版要修的第 0 条
+        Text(label, style = Type.Body.copy(color = if (alert) Ink.Alert else Ink.Sat), maxLines = 1)
+    }
 }

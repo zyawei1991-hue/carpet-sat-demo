@@ -42,6 +42,7 @@ import com.carpet.satdemo.core.protocol.DialogPayload
 import com.carpet.satdemo.core.protocol.DialogSource
 import com.carpet.satdemo.core.protocol.MsgType
 import com.carpet.satdemo.core.protocol.ScreenMessage
+import com.carpet.satdemo.core.protocol.ScreenPage
 import com.carpet.satdemo.core.runtime.DemoRuntime
 import com.carpet.satdemo.core.vehicle.ParkingRecorder
 import com.carpet.satdemo.core.vehicle.ParkingSpot
@@ -80,17 +81,8 @@ import java.io.StringWriter
 
 internal fun engineStopOutcome(response: String?): String {
     val text = response.orEmpty().trim()
-    val lower = text.lowercase()
-    val normalized = lower.replace(Regex("[^\\p{L}\\p{N}]+"), " ")
-        .replace(Regex("\\s+"), " ")
-        .trim()
-    val failed = lower.contains("fail") || lower.contains("error") ||
-        lower.contains("unsuccess") || lower.contains("not success") ||
-        lower.contains("no success") || text.contains("失败") || text.contains("拒绝") ||
-        text.contains("未成功") || text.contains("没有成功") || text.contains("未能") ||
-        text.contains("无法") || text.contains("不成功")
-    if (failed) return "失败"
-    val succeeded = normalized in setOf(
+    if (instructionLooksFailed(text.lowercase(), text)) return "失败"
+    val succeeded = instructionPhrase(response) in setOf(
         "engine stop success",
         "engine stop successful",
         "engine stop succeeded",
@@ -109,6 +101,37 @@ internal fun engineStopOutcome(response: String?): String {
         "引擎已关闭",
     )
     return if (succeeded) "成功" else "结果未识别"
+}
+
+/** 回包说"没成"的说法，熄火和门锁两条共用：认不出的一律留给上层报"未识别"，不猜 */
+private fun instructionLooksFailed(lower: String, text: String): Boolean =
+    lower.contains("fail") || lower.contains("error") || lower.contains("unsuccess") ||
+        lower.contains("not success") || lower.contains("no success") ||
+        text.contains("失败") || text.contains("拒绝") || text.contains("未成功") ||
+        text.contains("没有成功") || text.contains("未能") || text.contains("无法") || text.contains("不成功")
+
+/** 去标点压空格后的短语，[engineStopOutcome] 与 [doorOutcome] 用同一把尺子 */
+private fun instructionPhrase(response: String?): String =
+    response.orEmpty().trim().lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+        .replace(Regex("\\s+"), " ").trim()
+
+/**
+ * 解锁/锁门的回执判读。**这一条故意收得比熄火紧**：合作方的回包文案我们没见过（现场才第一次称），
+ * 凡是短语表里没有的一律"结果未识别"，界面上把原文留在句子里、由人拿去对合作方，
+ * 绝不因为看见一个 "success" 就替车说"已开锁"（红线：不假造执行结果）。
+ */
+internal fun doorOutcome(response: String?): String {
+    val text = response.orEmpty().trim()
+    if (instructionLooksFailed(text.lowercase(), text)) return "失败"
+    return if (instructionPhrase(response) in setOf(
+            "unlock success", "unlock successful", "unlock succeeded", "unlocked",
+            "door unlocked", "unlock done", "unlock is success",
+            "lock success", "lock successful", "lock succeeded", "locked",
+            "lock door success", "door locked", "lock done",
+            "解锁成功", "开锁成功", "已解锁", "已开锁", "门锁已打开",
+            "锁门成功", "上锁成功", "已上锁", "已锁门", "车门已锁",
+        )
+    ) "成功" else "结果未识别"
 }
 
 /**
@@ -142,6 +165,13 @@ class AppRuntime(
     private val host: Application,
     /** 算路 key。默认烧在 `BuildConfig`（来自根目录 `local.properties` 的 `amap.key`），测试另给一个 */
     private val amapKey: String = BuildConfig.AMAP_KEY,
+    /**
+     * 高德**地图 SDK**（可交互那一版）的 key。默认烧在 `BuildConfig.AMAP_ANDROID_KEY`。
+     * 和上面那把**不是一档**：`amap.key` 是 Web 服务（静态图、算路 REST），这把绑「包名 + 签名 SHA-1」，
+     * 只有 Android 平台的 SDK 认。测试一律传 `""` —— 传真值会让地图那一格在 Robolectric 里真去长 `MapView`，
+     * 而那是 native 渲染，JVM 里必崩（地图页的测试只称状态机和文案，见 MapStage.kt 顶部那条纪律）。
+     */
+    private val amapAndroidKey: String = BuildConfig.AMAP_ANDROID_KEY,
     /** 算路的取数口子（URL → 响应正文）。null = 走真 OkHttp；注一个假的就能不联网验完六种失败 */
     private val routeFetcher: ((String) -> String)? = null,
     /** 静态地图的取数字口子（URL → PNG 字节）。null = 走真 OkHttp；测试注一个假的即可不联网验完地图 */
@@ -237,6 +267,11 @@ class AppRuntime(
     private val _routePlan = MutableStateFlow<RoutePlan>(RoutePlan.Idle)
     val routePlan: StateFlow<RoutePlan> = _routePlan
 
+    /** 「交给高德 App 导航」那一句的结果（拉起了 / 没装 / 系统拒了）。null = 这颗键还没按过 */
+    private val _amapNav = MutableStateFlow<String?>(null)
+    val amapNav: StateFlow<String?> = _amapNav
+    private var pendingAmapLaunch = false
+
     /**
      * 地图那一张静态图（车的位置 + 这一轮路线）。owner 12-02：「在地图中查看位置」「没有在地图中显示路线」
      * ——数据早有（parkLng/Lat、PlannedRoute.polyline），缺的是把它画出来这一格。
@@ -246,6 +281,43 @@ class AppRuntime(
     val mapImage: StateFlow<android.graphics.Bitmap?> = _mapImage
     private val _mapNote = MutableStateFlow<String?>(null)
     val mapNote: StateFlow<String?> = _mapNote
+
+    /**
+     * **全屏地图页开没开**（owner 12-04：「不能换成像高德一样的可交互地图吗」）。
+     *
+     * 之所以挂在这里而不是某个页面里：入口在车辆页那张地图卡上，而画它的是根层的覆盖层
+     * （[ui.CarpetRoot]）。挂在页面里就得把回调一路穿到 `CardScope` 那五处构造点，
+     * 而挂在这里和 `flags.engineering` 是同一个形状 —— 页中页，链路不动、Tab 不重建。
+     */
+    private val _mapStage = MutableStateFlow(false)
+    val mapStage: StateFlow<Boolean> = _mapStage
+    fun openMapStage() {
+        _mapStage.value = true
+        // 开页顺手要一张静态图：SDK 那一版没 key 时这一张就是唯一的图，别让用户看到空页
+        if (amapConfigured) refreshMap()
+    }
+    fun closeMapStage() { _mapStage.value = false }
+
+    /** 这台包有没有烧「Android 平台」的高德 key。没烧是事实、不是错误：地图页退回到位图那一格 */
+    val amapSdkConfigured: Boolean get() = amapAndroidKey.isNotBlank()
+
+    /**
+     * 高德 SDK 的**隐私合规同意**。不调 `updatePrivacyAgree(true)`，SDK 直接拒绝初始化 ——
+     * 表现不是弹窗，是地图区一片白，比崩溃还难查（〔SDK文〕把这条写成"合规要求"而不是"参数校验"）。
+     *
+     * 落盘（`demo` 首选项）而不是记在内存：这是一次知情决定，不该每次重开 App 再问一遍；
+     * 但它**只覆盖地图 SDK**，不等于卫星/数字钥匙那几条链路的授权，卡上也不这么写。
+     */
+    private val _mapSdkAgreed = MutableStateFlow(prefs.getBoolean(KEY_MAP_SDK_AGREE, false))
+    val mapSdkAgreed: StateFlow<Boolean> = _mapSdkAgreed
+    fun agreeMapSdk() {
+        _mapSdkAgreed.value = true
+        prefs.edit().putBoolean(KEY_MAP_SDK_AGREE, true).apply()
+        runtime.log("已同意高德地图 SDK 的隐私政策：允许初始化地图（含鉴权所需的设备信息上报）")
+    }
+
+    /** 上一次真的发出去、且拿到图的 URL。只用来去重，不进日志（URL 里带 key） */
+    private var lastMapUrl: String? = null
 
     /** 导航自己的走表协程。**只在导航那一轮活着**，停了就取消 —— 平时那圈 1 Hz 还是只有 DemoRuntime 一条 */
     private var navJob: Job? = null
@@ -267,25 +339,119 @@ class AppRuntime(
     private var yawAnnounced = false
 
     /**
+     * 这一轮导航的**起终点各是从哪来的**。owner 12-03 14:32 评论：「导航起终点根本不对，地图也没有」——
+     * 这句话我这边当时根本没法核：卡上只念"全程多少米"，两个点是谁、从哪取的从不露面，
+     * 于是"起终点不对"到底指起点、终点、还是坐标算错，四种病只能靠猜。
+     * 这一格就是把那两个点摆出来，连来源一起。
+     *
+     * 兜底点必须标出来（[startIsFallback]）：演示折线在没定位时锚在杭州，那是画的，不是车在那儿。
+     */
+    data class NavEndpoints(
+        val start: GeodeticPosition?,
+        val startFrom: String,
+        val startIsFallback: Boolean,
+        val dest: GeodeticPosition?,
+        val destFrom: String,
+    )
+
+    private val _navEndpoints = MutableStateFlow<NavEndpoints?>(null)
+    val navEndpoints: StateFlow<NavEndpoints?> = _navEndpoints
+
+    /** 按当前 feed 的锚点 + [navDest] 记一次起终点。三个起点（演示 / 算路 / 偏航重算）都走这里，不各写一份 */
+    private fun describeEndpoints(startFrom: String, startIsFallback: Boolean) {
+        val anchor = _navFeed.value?.anchor
+        val dest = navDest
+        if (anchor == null && dest == null) {
+            _navEndpoints.value = null
+            return
+        }
+        _navEndpoints.value = NavEndpoints(
+            start = anchor,
+            startFrom = startFrom,
+            startIsFallback = startIsFallback,
+            dest = dest,
+            destFrom = dest?.let { navDestLabel.ifBlank { "已选的那个点" } }
+                ?: "这一段是写死的演示折线：没有真终点，走完 ${_navFeed.value?.totalM} 米自动收",
+        )
+    }
+
+    /** 手机这会儿知不知道自己在哪 */
+    private fun hasPhoneFix(): Boolean = currentPosition() != null
+
+    /** 车的位置：数字钥匙自检给的那个点优先，其次熄火时记下的车位。都没有返回 null */
+    private fun vehicleKnownPosition(): GeodeticPosition? {
+        val dk = _dk.value
+        val lng = dk.parkLng
+        val lat = dk.parkLat
+        if (lng != null && lat != null && (lng != 0.0 || lat != 0.0)) return GeodeticPosition.of(lat, lng)
+        val spot = _parkingSpot.value ?: return null
+        return GeodeticPosition.of(spot.latDegrees, spot.lonDegrees)
+    }
+
+    /**
      * 起一轮演示导航。**导航不新起定时器**（§3.4）：节拍挂在 DemoRuntime 已有的 1 Hz 那一圈上，
      * [tickNav] 由 [startMonitors] 那条循环带着走。
      */
     fun startDemoNav() {
-        if (_navFeed.value != null) return
-        beginNav(DemoNavFeed(currentOrFallbackPosition(), "demo-${System.currentTimeMillis().toString(36)}"))
+        if (_navFeed.value != null) {
+            // 上一轮还在跑时这颗键不能"没反应"就返回（owner 12-02：点了没动静，只能瞎猜）：
+            // 说清现在跑着的是哪一段、剩多少，以及要换得先停
+            val left = _navState.value?.routeM
+            say(if (left != null) "已经有一段在跑了，这一轮还剩 $left 米：要换路线先点「停止」"
+                else "已经有一段在跑了：要换路线先点「停止」")
+            return
+        }
+        // 起点按"能拿到什么用什么"排：手机定位 → 车的位置（数字钥匙/车位）→ 杭州兜底点。
+        // 前两条谁被用上，卡上就说谁；用到第三条时必须开口，否则等于拿一个假点冒充车现在的地方。
+        val self = currentPosition()
+        val car = vehicleKnownPosition()
+        val anchor = self ?: car ?: currentOrFallbackPosition()
+        val startFrom = when {
+            self != null -> "手机定位"
+            car != null -> "车的位置（手机这会儿没定位）"
+            else -> "兜底点（杭州）：这台机既没有手机定位也没有车的位置"
+        }
+        if (self == null && car == null) say("这轮演示的起点不是你现在的地方：用的是写死的兜底点")
+        beginNav(DemoNavFeed(anchor, "demo-${System.currentTimeMillis().toString(36)}"), startFrom = startFrom, startIsFallback = self == null && car == null)
     }
 
-    private fun beginNav(feed: NavFeed) {
+    /**
+     * 起一轮导航。[jumpScreenTo] 是**拍板③**（owner 12-03：「导航跳页选 ③，App 侧现在能做」）：
+     * 真路线起导航时，把屏顺手翻到导航页，省掉现场"先开导航再点屏"那一步。
+     * 挂在一条下行答句上而不是新造一种帧：跳页永远发生在"刚起了导航"那一刻，
+     * 而对话面本来就容忍丢帧 —— **丢了这一条，屏停在原页、手机上这轮导航照走**，
+     * 这正是想要的降级（屏侧 12-03 也称过：认不出的页名只是忽略 + WARN，不会关连接）。
+     * 演示折线那一档**不传这个参数**：人正在看别的页时，一条写死的折线没资格把屏拽走。
+     */
+    private fun beginNav(feed: NavFeed, jumpScreenTo: ScreenPage? = null, startFrom: String = "手机定位", startIsFallback: Boolean = false) {
         if (_navFeed.value != null) stopNav()
         val guide = navGuide ?: NavGuide().also { navGuide = it }
         _navFeed.value = feed
         navShapeId = feed.shapeId
         navPushedShape = null
         guide.stop()
+        describeEndpoints(startFrom, startIsFallback)
         runtime.log("导航已启动：${feed.sourceNote}")
         // 起了就得当场有一帧下去，等满一秒就是"点了没反应"
         tickNav()
         runtime.pushState()
+        // 起了导航就该当场有图：地图卡的自动重画只认「算好路线」和「拿到车辆定位」两个触发，
+        // 演示折线那一轮两个都不变，于是卡面停在上一轮的图上 —— owner 12-03 那句「地图也没有」有一半是这个
+        if (amapConfigured) refreshMap()
+        if (jumpScreenTo != null) {
+            runtime.pushDialog(
+                DialogPayload(
+                    turnId = "navjump-${System.currentTimeMillis().toString(36)}",
+                    dir = DialogDir.down,
+                    // 这句会在屏上画成一条气泡，所以得是句人话，不能只是一个跳页指令的壳
+                    text = "开始导航了：全程 ${feed.totalM} 米，约 ${(feed.totalSec + 30) / 60} 分钟，跟着屏走",
+                    source = DialogSource.local_rule,
+                    origin = DialogOrigin.phone,
+                    action = jumpScreenTo,
+                ),
+            )
+            runtime.log("起了真路线：顺手把屏翻到「${jumpScreenTo.name}」那一页（dialog.action，丢了就停原页）")
+        }
         navJob = scope.launch {
             while (_navFeed.value != null) {
                 delay(1_000)
@@ -308,6 +474,7 @@ class AppRuntime(
         navDest = null
         replans = 0
         yawAnnounced = false
+        _navEndpoints.value = null
         runtime.log("导航已停止（${feed.sourceNote}）")
         runtime.pushState()
     }
@@ -418,7 +585,12 @@ class AppRuntime(
                         )
                         if (auto) applyReplanned(feed, line) else {
                             say(line)
-                            beginNav(feed)
+                            // 真路线才跳页（拍板③）：算路成功那一刻人就在车边，屏停在别页上等于没导
+                            beginNav(feed, ScreenPage.nav, startFrom = "手机定位（高德就是按它算的）")
+                        }
+                        if (pendingAmapLaunch) {
+                            pendingAmapLaunch = false
+                            fireAmap(dest, destLabel)
                         }
                     }
                     is AMapRoute.Outcome.Failed -> failRoute(outcome.reason, outcome.info, outcome.code)
@@ -494,6 +666,8 @@ class AppRuntime(
         _navFeed.value = feed
         navShapeId = feed.shapeId
         navPushedShape = null
+        describeEndpoints(_navEndpoints.value?.startFrom ?: "手机定位（偏航后重算，起点重取）", _navEndpoints.value?.startIsFallback ?: false)
+        if (amapConfigured) refreshMap()
         tickNav()
         runtime.pushState()
     }
@@ -508,11 +682,58 @@ class AppRuntime(
         planRoute(GeodeticPosition.of(spot.latDegrees, spot.lonDegrees), "车位 ${spot.describe()}")
     }
 
+    /**
+     * 拉起**高德 App** 去导航（owner 12-03：App 里那套指引「太蠢了」，能不能直接叫高德）。
+     * 只做一件事：把一个终点坐标交给 `AmapNav`，我们自己的算路照旧在后台跑 ——
+     * 因为圆屏那一拍的数据只能来自我们自己那条路线（高德不给第三方读它的实时引导）。
+     *
+     * 终点按"已经知道的是什么"排：这一轮已选的目的地 → 车位 → 刚填的那句地址（要先变成坐标）。
+     * 高德没装就退到浏览器；两个都没人接，卡上说清，不许假装打开了。
+     */
+    fun openAmapNav(address: String = "") {
+        val known = navDest?.let { it to navDestLabel.ifBlank { "这一轮的终点" } }
+            ?: _parkingSpot.value?.let {
+                GeodeticPosition.of(it.latDegrees, it.lonDegrees) to "车位 ${it.describe()}"
+            }
+        if (known != null) {
+            fireAmap(known.first, known.second)
+            return
+        }
+        val a = address.trim()
+        if (a.isEmpty()) {
+            _amapNav.value = "还不知道去哪儿：在「想去哪儿」里写个地址，或先在车辆页记一个车位"
+            say(_amapNav.value!!)
+            return
+        }
+        if (!amapConfigured) {
+            _amapNav.value = "这台包没配地理编码的 key（local.properties 的 amap.key）：地址变不成坐标，拉不起高德"
+            say(_amapNav.value!!)
+            return
+        }
+        pendingAmapLaunch = true
+        _amapNav.value = "在查「${a.take(20)}」的坐标…"
+        planRouteToAddress(a)
+    }
+
+    private fun fireAmap(dest: GeodeticPosition, label: String) {
+        val outcome = runCatching { AmapNav.launch(host, dest, label) }
+            .getOrNull()
+        _amapNav.value = when (outcome) {
+            is AmapNav.Outcome.Opened ->
+                "已交给${outcome.via}导航去「${outcome.destLabel}」；圆屏那一拍仍是我们自己算的路线（高德不对外开放它的实时引导）"
+            AmapNav.Outcome.NoHandler -> "这台手机没人接导航链接（高德没装、浏览器也打不开）：卡上这条路线照走"
+            null -> "发出去那一下失败了（系统拒了这条 Intent）：卡上这条路线照走"
+        }
+        runtime.log(AmapNav.logLine(dest) + " -> " + _amapNav.value)
+        say(_amapNav.value!!)
+    }
+
     private fun failRoute(reason: AMapRoute.Reason, info: String = "", code: String = "") =
         routeFailed(reason.line(info, code))
 
     private fun routeFailed(line: String) {
         _routePlan.value = RoutePlan.Failed(line)
+        pendingAmapLaunch = false
         runtime.log(line)
         say(line)
     }
@@ -546,7 +767,7 @@ class AppRuntime(
      * - **没 key 不发图**：这台包没配 amap.key 就只写一句原因，不去要一张必然失败的请求；
      * - **不编位置**：拿不到车辆定位也不硬造一个点冒充，格子上说清楚"自检后才有"。
      */
-    fun refreshMap() {
+    fun refreshMap(force: Boolean = false) {
         if (!amapConfigured) {
             _mapImage.value = null
             _mapNote.value = "这台包没配算路服务的 key（local.properties 的 amap.key）：地图开不了"
@@ -558,34 +779,62 @@ class AppRuntime(
         val lat = _dk.value.parkLat
         val self = currentPosition()
         val dest = ready?.let { navDest }
+        val feed = _navFeed.value
 
-        val markers = buildList {
+        val allMarkers = buildList {
             if (lng != null && lat != null) {
                 add(AMapStatic.Marker(GeodeticPosition.of(lat, lng), "C", AMapStatic.COLOR_VEHICLE))
             }
             dest?.let { add(AMapStatic.Marker(it, "D", AMapStatic.COLOR_DEST)) }
             self?.let { add(AMapStatic.Marker(it, "M", AMapStatic.COLOR_SELF)) }
+            // 起点单独画一颗：owner 12-03「导航起终点根本不对」——此前起点从来没在图上出现过，
+            // 兜底点冒充起点时更是没人看得出。画出来 + 卡上写来源，这句才变得可核。
+            if (feed != null && feed.anchor != self && feed.anchor != dest) {
+                add(AMapStatic.Marker(feed.anchor, "S", AMapStatic.COLOR_POINT))
+            }
         }
-        // 折线从高德的 GCJ 折回 WGS，和 AMapStatic 的输入口径对齐
-        val routePts = route?.polyline.orEmpty()
-        val path = if (routePts.size >= 2) AMapStatic.Path(routePts.map { p -> AMapGeo.gcjToWgs(p) }) else null
+        // 折线优先取**这一轮 feed 的几何**（锚点 ENU 折回 WGS）：那正是推给圆屏的同一条线，
+        // 手机这张图与屏上那条线不该各算各的。没起导航时退回高德原始折线（同样折回 WGS）。
+        val feedPts = feed?.let { f ->
+            f.shapePoints.map { AMapGeo.enuToWgs(f.anchor, it.eastM.toDouble(), it.northM.toDouble()) }
+        }.orEmpty()
+        val routePts = if (feedPts.size >= 2) feedPts else route?.polyline.orEmpty().map { p -> AMapGeo.gcjToWgs(p) }
+        val fullPath = if (routePts.size >= 2) AMapStatic.Path(routePts) else null
 
-        if (markers.isEmpty() && path == null) {
+        if (allMarkers.isEmpty() && fullPath == null) {
             _mapImage.value = null
             _mapNote.value = "还没有可画的位置：数字钥匙自检拿到车辆定位、或算一条路线，这里才画得出图"
             return
         }
+        val center = self ?: dest ?: feed?.anchor
+            ?: (routePts.firstOrNull())
+            ?: allMarkers.firstOrNull()?.pos
+        val (markers, path) = if (center == null) allMarkers to fullPath else AMapStatic.fitAround(center, allMarkers, fullPath)
+        val dropped = allMarkers.filter { m -> markers.none { it.label == m.label } }.map { it.label } +
+            if (fullPath != null && path == null) listOf("路线") else emptyList()
+        // 高德静态图当前给不了折线（paths 实测一律 20003，见 AMapStatic 顶部），
+        // 所以这条线在图上是以「沿路几颗小点」的形式出现的——卡上必须这么说，不能说"画了路线"。
+        val crumbs = if (path == null) emptyList() else AMapStatic.sample(path.points, AMapStatic.MAX_MARKERS - markers.size)
+
         val url = AMapStatic.requestUrl(amapKey, markers, path)
         if (url == null) {
             _mapImage.value = null
             _mapNote.value = "地图参数拼不出来：坐标或路线为空"
             return
         }
+        // 同一批点不重复要图：起导航时 `beginNav` 与地图卡的自动重画会同时想到这件事，
+        // 静态图有 QPS 与日配额，连着两条一样的请求等于白烧一格配额（卡上那颗「刷新」是显式 force）。
+        if (!force && url == lastMapUrl && _mapImage.value != null) return
+        lastMapUrl = url
         val shown = buildList {
-            if (lng != null && lat != null) add("车（数字钥匙定位）")
-            if (self != null) add("手机")
-            if (dest != null) add("终点")
-            if (path != null) add("路线 ${routePts.size} 点")
+            if (markers.any { it.label == "C" }) add("车（数字钥匙定位）")
+            if (markers.any { it.label == "M" }) add("手机")
+            if (markers.any { it.label == "S" }) add("起点")
+            if (markers.any { it.label == "D" }) add("终点")
+            if (path != null) add(
+                "路线 ${path.points.size} 点：图上以 ${crumbs.size} 颗小点标出走向（高德静态图给不了折线）",
+            )
+            if (dropped.isNotEmpty()) add("${dropped.joinToString("/")} 离这一带太远，没画进来")
         }
         _mapNote.value = "在取地图…"
         scope.launch(Dispatchers.IO) {
@@ -601,6 +850,8 @@ class AppRuntime(
                     _mapNote.value = shown.joinToString(" · ").ifEmpty { null }
                 } else {
                     _mapImage.value = null
+                    // 这张图没到手，下次同参数还得再去要一次，不能被去重挡掉
+                    lastMapUrl = null
                     _mapNote.value = "高德没回图或图读不出来：这一格空着，不代表位置没拿到"
                 }
             }
@@ -955,6 +1206,7 @@ class AppRuntime(
     private data class PendingEngineStop(
         val client: XinyeDigitalKeyClient,
         val sent: XinyeSendResult.Accepted,
+        val label: String = "远程熄火",
     )
     private data class EngineStopAttempt(
         val startedAtMs: Long,
@@ -1029,7 +1281,7 @@ class AppRuntime(
         }
         b.of(ReadingKey.OdometerKm)?.let { parts += "里程 %,.0f km".format(it.value) }
         if (parts.isEmpty()) {
-            say("车况读数一栏都还没来（前装数据源没定），「整车状态」卡上的空格就是这件事")
+            say("车况数据还没接上真车：「整车状态」卡里的空格就是这个原因")
             return
         }
         say("车况（示意数据）：" + parts.joinToString("，"))
@@ -1246,7 +1498,7 @@ class AppRuntime(
                 is XinyeSendResult.Accepted -> {
                     pendingEngineStop = PendingEngineStop(client, sent)
                     rememberEngineStopAttempt(sent)
-                    val receipt = awaitEngineStopReceipt(client, sent)
+                    val receipt = awaitReceipt(client, sent)
                     if (receipt is XinyeReceipt.Responded &&
                         engineStopOutcome(receipt.response) != "结果未识别"
                     ) {
@@ -1267,7 +1519,7 @@ class AppRuntime(
         say("正在查询上次远程熄火回执，不会重复发送")
         pendingEngineStop = PendingEngineStop(client, sent)
         digitalKeyJob = scope.launch(Dispatchers.IO) {
-            val receipt = awaitEngineStopReceipt(client, sent)
+            val receipt = awaitReceipt(client, sent)
             if (receipt is XinyeReceipt.Responded &&
                 engineStopOutcome(receipt.response) != "结果未识别"
             ) {
@@ -1276,6 +1528,113 @@ class AppRuntime(
             }
             val line = engineStopReceiptLine(sent, receipt) + engineStopParkingNote(sent, receipt)
             withContext(Dispatchers.Main) { say(line) }
+        }
+    }
+
+    // ── 解锁 / 锁门 ──────────────────────────────────────────────────────────────
+    // owner 12-03 评论：「接口文档里面没写开锁解锁的信息吗？我们自己试能试出来吗？我可以现场实测」。
+    // 答：文档正文列了解锁/锁门（`/xinye/instruction/send`），但没给正式枚举写法，且锁门一处写
+    // `LOCK DOOR`、一处写 `LOCK`（评估 §2.3 第 3 条），这套口径只能现场一发定。所以这里把两颗按钮
+    // 做出来，并把**发出的写法**与**回包原文**都留在界面上：现场称一次就知道拼写对不对、回执走哪条。
+    // 闸门与熄火同一套 —— 不可逆权限没放开不出网；第二次点击才算用户确认过这是真动作。
+
+    private var pendingDoorTap: Pair<XinyeInstruction, Long>? = null
+    @Volatile private var pendingDoor: PendingEngineStop? = null
+
+    /** 锁门用文档里哪套写法（表格 `LOCK DOOR` / 示例 `LOCK`）。落盘：现场试到一半重启不该抹掉进度 */
+    private val _lockDoorWire = MutableStateFlow(
+        if (prefs.getInt(KEY_LOCK_DOOR_WIRE, 0) == 1) XinyeInstruction.LOCK else XinyeInstruction.LOCK_DOOR,
+    )
+    val lockDoorWire: StateFlow<XinyeInstruction> = _lockDoorWire
+
+    fun toggleLockDoorWire() {
+        val next = if (_lockDoorWire.value == XinyeInstruction.LOCK_DOOR) XinyeInstruction.LOCK else XinyeInstruction.LOCK_DOOR
+        _lockDoorWire.value = next
+        prefs.edit().putInt(KEY_LOCK_DOOR_WIRE, if (next == XinyeInstruction.LOCK) 1 else 0).apply()
+        say("锁门改按「${next.wire}」发：合作方文档有两种写法，现场各试一次哪个能通")
+    }
+
+    fun doorCommand(instr: XinyeInstruction) {
+        val label = if (instr == XinyeInstruction.UNLOCK) "解锁" else "锁门"
+        if (!PermissionTier.allows(_aiGranted.value, PermissionTier.Irreversible)) {
+            say("$label 是车辆真动作（不可逆档）：先在「我的」→「放手交给它多少」放开到「不可逆动作」")
+            return
+        }
+        if (digitalKeyJob?.isActive == true) {
+            say("数字钥匙这一轮还在等合作方回包，先别重复发")
+            return
+        }
+        pendingDoor?.let {
+            pollDoor(it.client, it.sent, it.label)
+            return
+        }
+        val client = loadDigitalKeyClient()
+        if (client == null) {
+            say("数字钥匙未配置：先在这张卡点「导入配置」（配置找合作方对接人要）")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val tapped = pendingDoorTap
+        if (tapped == null || tapped.first != instr || now - tapped.second > DOOR_CONFIRM_MS) {
+            pendingDoorTap = instr to now
+            say("$label 会动车（发出的是「${instr.wire}」）：再点一次「$label」才发送")
+            return
+        }
+        pendingDoorTap = null
+        say("正在发送" + label + "指令（写法 ${instr.wire}）；只有车辆回执才算执行")
+        digitalKeyJob = scope.launch(Dispatchers.IO) {
+            val line = when (val sent = client.send(instr)) {
+                is XinyeSendResult.Rejected -> when (sent.failure.kind) {
+                    XinyeFailureKind.Cancelled -> "$label 已取消（发出前权限被降档或限速）：${sent.failure.message}"
+                    XinyeFailureKind.Rejected, XinyeFailureKind.Auth ->
+                        "$label 未获发送确认：${sent.failure.message}（写法 ${instr.wire}；这句拿去问合作方）"
+                    else -> "$label 结果未确认：指令可能已发出，这里不自动重发。${sent.failure.message}"
+                }
+                is XinyeSendResult.Accepted -> {
+                    pendingDoor = PendingEngineStop(client, sent, label)
+                    val receipt = awaitReceipt(client, sent)
+                    if (receipt is XinyeReceipt.Responded && doorOutcome(receipt.response) != "结果未识别") {
+                        pendingDoor = null
+                    }
+                    doorReceiptLine(label, sent, receipt)
+                }
+            }
+            withContext(Dispatchers.Main) { say(line) }
+        }
+    }
+
+    private fun pollDoor(client: XinyeDigitalKeyClient, sent: XinyeSendResult.Accepted, label: String) {
+        if (sent.lookupId.isNullOrBlank() || sent.lookupIdSource != XinyeLookupIdSource.Uuid) {
+            say(doorReceiptLine(label, sent, null))
+            return
+        }
+        say("正在查上次" + label + "的回执，不会重复发送")
+        digitalKeyJob = scope.launch(Dispatchers.IO) {
+            val receipt = awaitReceipt(client, sent)
+            if (receipt is XinyeReceipt.Responded && doorOutcome(receipt.response) != "结果未识别") {
+                pendingDoor = null
+            }
+            withContext(Dispatchers.Main) { say(doorReceiptLine(label, sent, receipt)) }
+        }
+    }
+
+    private fun doorReceiptLine(label: String, sent: XinyeSendResult.Accepted, receipt: XinyeReceipt?): String {
+        val id = sent.historyId ?: sent.lookupId ?: "未知"
+        return when (receipt) {
+            is XinyeReceipt.Responded -> {
+                val response = receipt.response?.trim().orEmpty()
+                val outcome = doorOutcome(response)
+                val hint = if (outcome == "结果未识别") "；回包原文留着拿去对合作方，本轮不重发" else ""
+                "车辆已回复" + label + "指令，结果=$outcome（编号 $id）：${response.take(160)}$hint"
+            }
+            is XinyeReceipt.Rejected ->
+                "$label 已发送，但回执查询失败：${receipt.failure.message}；不能确认已执行"
+            null, XinyeReceipt.Pending ->
+                if (sent.lookupId.isNullOrBlank() || sent.lookupIdSource != XinyeLookupIdSource.Uuid) {
+                    "$label 已发送（编号 $id）；合作方没给可查回执的 uuid，执行状态未确认；本轮不重发，请先看车"
+                } else {
+                    "$label 已发送（编号 $id）；车辆暂未回复，不能确认已执行；再点只查回执，不重发"
+                }
         }
     }
 
@@ -1295,7 +1654,7 @@ class AppRuntime(
         }
     }
 
-    private suspend fun awaitEngineStopReceipt(
+    private suspend fun awaitReceipt(
         client: XinyeDigitalKeyClient,
         sent: XinyeSendResult.Accepted,
     ): XinyeReceipt? {
@@ -1411,6 +1770,13 @@ class AppRuntime(
     val aiEndpoint: StateFlow<AiEndpoint> =
         if (cozeProvider.live) MutableStateFlow(AiEndpoint("coze", "内置", "扣子 · ${BuildConfig.COZE_BOT_ID}"))
         else _endpoint
+
+    /**
+     * 那条 OpenAI 兼容端点本身（**不管它此刻生不生效**）。
+     * 工程模式里「列清单 / 换模型档」动的是这一档，而 [aiEndpoint] 报的是真正在答的那一档 ——
+     * 两者在装了扣子的包里就是两件事，混用会写出只在那台没配扣子的机器上才通过的测试。
+     */
+    internal val fallbackEndpoint: StateFlow<AiEndpoint> get() = _endpoint
 
     /**
      * 权限档默认只到 [PermissionTier.ReadLocal]：**能说话不等于能动手**。
@@ -1967,7 +2333,7 @@ class AppRuntime(
     fun startVoiceInput(): Boolean {
         if (_transcribing.value) return false
         if (!voiceInputConfigured) {
-            say("语音输入没配 key：local.properties 里加 siliconflow.asrKey 再打包")
+            say("这台包没配语音识别，语音输入用不了")
             return false
         }
         val ok = mic.start()
@@ -2050,7 +2416,7 @@ class AppRuntime(
         dialog.log.append(
             Turn(
                 from = TurnFrom.Ai,
-                text = "我在。问「链路」「卫星什么时候来」「额度」「圆屏配对」「车在哪」都能答。",
+                text = "我在。可以问：通信怎么样、卫星什么时候来、额度还剩几条、圆屏怎么连、车在哪。",
                 source = ReplySource.LocalRule,
                 turnId = "t-greet",
             ),
@@ -2416,6 +2782,7 @@ class AppRuntime(
         private const val KEY_VENDOR_EPH = "vendor_eph"
         private const val KEY_ACCEPT_SCREENS = "accept_screens"
         private const val KEY_SOS_ACTIVATED = "sos_activated"
+        private const val KEY_MAP_SDK_AGREE = "amap-map-sdk-agreed"
         private const val KEY_AI_URL = "ai_url"
         private const val KEY_AI_KEY = "ai_key"
         private const val KEY_AI_MODEL = "ai_model"
@@ -2429,6 +2796,10 @@ class AppRuntime(
         private const val KEY_ENGINE_STOP_HISTORY_ID = "engine_stop_history_id"
         private const val KEY_ENGINE_STOP_LOOKUP_ID = "engine_stop_lookup_id"
         private const val KEY_ENGINE_STOP_LOOKUP_SOURCE = "engine_stop_lookup_source"
+        private const val KEY_LOCK_DOOR_WIRE = "lock_door_wire"
+
+        /** 解锁/锁门第一次点击只提确认、不发送；超过这个窗口再点，重新当成第一次 */
+        private const val DOOR_CONFIRM_MS = 60_000L
         private const val DIGITAL_KEY_MAX_BYTES = 64 * 1024
         private const val KEY_VOICE_ENGINE = "voice_engine"
         private const val KEY_VOICE_TONE = "voice_tone"

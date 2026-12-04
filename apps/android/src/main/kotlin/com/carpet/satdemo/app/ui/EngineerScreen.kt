@@ -1,6 +1,7 @@
 package com.carpet.satdemo.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import com.carpet.satdemo.app.AppRuntime
 import com.carpet.satdemo.app.BuildConfig
 import com.carpet.satdemo.core.protocol.DialogSource
@@ -34,6 +36,58 @@ import com.carpet.satdemo.core.protocol.DialogSource
  * 它和产品界面共用同一份状态渲染：那几行字仍然出自 `DemoRuntime.consoleText()`，
  * 和桌面彩排台读的是同一个函数（§5.2）。产品页给人看结论，这一页给人看为什么。
  */
+/**
+ * GT1005 那一档状态 → 人话。原来这里直接把 `BleBytePipe.state` 的英文值打在屏上
+ * （「状态：scan-failed」），现场读得出"失败了"，读不出"下一步做什么"。
+ * 名单与写入点同一处：`BleBytePipe.state` 写 idle/scanning/linking/scan-failed/disconnected/linked/closed，
+ * `AppRuntime._bleState` 另写 connecting/failed —— 9 个。加状态时要连这张表一起加，
+ * 单测先失败，不至于让界面上冒出一句没人认得的原文。
+ */
+internal val bleStateNames = listOf(
+    "idle", "connecting", "scanning", "linking", "linked",
+    "disconnected", "scan-failed", "failed", "closed",
+)
+
+internal fun bleStatusLabel(state: String): String = when (state) {
+    "idle" -> "还没发起过"
+    "connecting" -> "正在起链路"
+    "scanning" -> "在扫广播"
+    "linking" -> "扫到了，正在握手"
+    "linked" -> "已连上"
+    "disconnected" -> "连上又断了"
+    "scan-failed" -> "扫描没起来"
+    "failed" -> "这一趟没连上"
+    "closed" -> "这边断开的"
+    else -> state
+}
+
+/** 每一档都带一句下一步：工程页是拿来看"为什么"的，不是拿来围观一个状态的 */
+internal fun bleStatusNext(state: String): String? = when (state) {
+    "idle" -> "点上面那颗键才开始扫"
+    "connecting" -> "十几秒内该变成「在扫广播」，一直停在这里就是蓝牙栈没响应"
+    "scanning" -> "屏要正在广播 fff0 那一档；迟迟不变成「扫到了」是它没广播，或已被别的手机连着"
+    "linking" -> "握手通常一秒内完；卡在这儿多半是屏侧刚重启过"
+    "linked" -> "下面「走 BLE 真模组」这档现在可以打开"
+    "disconnected" -> "屏断过电、走远了或自己关过蓝牙：再点一次连接"
+    "scan-failed" -> "看下面日志里的码：1=上一轮还在扫 2=应用没注册上 3=系统内部错 4=这台不支持扫描 5=硬件资源用尽"
+    "failed" -> "多半是这台机器的扫描器起不来：先重启一次屏，别反复点这颗键"
+    "closed" -> "是这边主动断的（再点一次连接才有下一轮）"
+    else -> null
+}
+
+/**
+ * 模型清单那一块该说的那句话。**清单空着的时候界面必须有一句能读的话**（owner 反复撞的
+ * "点了没反应"就是这个洞）：走扣子时本机不列清单、端点没配齐时没处可问、正常时才轮到"点一个就换"。
+ * 三种情况各有各的下一步，不许共用一句沉默。
+ */
+internal fun aiModelListNote(
+    cozeLive: Boolean, endpointConfigured: Boolean, error: String?,
+): String = when {
+    cozeLive -> "这一包的问答走扣子 Bot：模型档在扣子控制台里定，本机不列清单、点这颗键只会清空。要换档去那边换模型并重新发布。"
+    !endpointConfigured -> "端点没配齐（${error ?: "地址/密钥/模型有空项"}）：补全了才列得出清单。"
+    else -> "点一个就换，换完直接问一句生效（只动模型名，端点和密钥不碰）。"
+}
+
 @Composable
 fun EngineerScreen(app: AppRuntime, onBack: () -> Unit) {
     val status by app.status.collectAsState()
@@ -64,127 +118,149 @@ fun EngineerScreen(app: AppRuntime, onBack: () -> Unit) {
             color = Ink.TextHigh,
         )
 
-        // 手机、桌面彩排台、这一页，三处读同一个渲染函数，彩排时看到的才等于装机看到的
+        // 手机、桌面彩排台、这一页，三处读同一个渲染函数，彩排时看到的才等于装机看到的。
+        // 摆成终端的样子：凹底 + 一圈 Track 框，一眼认出"这是原文，不是正文"
         Text(
             app.runtime.consoleText(status),
             style = Type.Mono.copy(color = Ink.TextHigh),
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Ink.Card, androidx.compose.foundation.shape.RoundedCornerShape(Grid.x8))
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(androidx.compose.ui.graphics.Color(0xFF0B0F15), Ink.Card),
+                    ),
+                    androidx.compose.foundation.shape.RoundedCornerShape(Grid.x8),
+                )
+                .border(1.dp, Ink.Track, androidx.compose.foundation.shape.RoundedCornerShape(Grid.x8))
                 .padding(Grid.x12),
         )
 
-        Text("彩排开关", style = Type.Body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-        EngRow("模拟断网（彩排用）", flags.simulatedOffline) {
-            app.setFlag(flags.copy(simulatedOffline = it))
-        }
-        EngRow("模拟卫星未过顶", flags.noPassWindow) { app.setFlag(flags.copy(noPassWindow = it)) }
-        EngRow("模拟 GT1005 掉线", flags.gt1005Offline) { app.setFlag(flags.copy(gt1005Offline = it)) }
-        EngRow("星历：用厂商 SDK（重启生效）", app.vendorEph) { app.setVendorEph(it) }
-
-        Text("GT1005 BLE 通道", style = Type.Body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-        val bleState by app.bleState.collectAsState()
-        Row(
-            verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(vertical = Grid.x4),
-        ) {
-            Button(onClick = { app.bleConnect() }) { Text(if (bleState == "linked") "已连接" else "连接 GT1005") }
-            Spacer(Modifier.width(Grid.x8))
-            Text("状态：$bleState", style = Type.Body)
-        }
-        // 现场排障就靠这几行：扫描失败码（2=应用未注册 1=不支持）、found 的地址、CCCD 状态
-        val bleEvents = remember(bleState) { app.blePipe.events.toList().takeLast(6) }
-        bleEvents.forEach { ev ->
-            Text(ev, style = Type.Caption, color = Ink.TextLow, maxLines = 2)
-        }
-        if (bleState == "linked") {
-            EngRow("走 BLE 真模组（替换模拟模组）", flags.bleModem) { app.setFlag(flags.copy(bleModem = it)) }
-        }
-
-        // 演示口径：产品页那颗 SOS 钮默认置灰（未开通），彩排要用时在这里打开
-        EngRow("SOS 已开通（产品页钮才响应长按）", flags.sosActivated) {
-            app.setFlag(flags.copy(sosActivated = it))
-        }
-
-        Button(
-            onClick = { app.pressSos() },
-            colors = ButtonDefaults.buttonColors(containerColor = Ink.Alert, contentColor = Color.White),
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("SOS", style = Type.Hero) }
-
-        Button(
-            onClick = { if (!status.running) app.runtime.start() else app.runtime.stop() },
-            colors = ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.TextHigh),
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (status.running) "停止服务" else "启动服务") }
-
-        Button(
-            onClick = { app.runUpgrade() },
-            colors = ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.Wait),
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("演一次固件升级（占住写锁）") }
-
-        Text(
-            "对话链路自检",
-            style = Type.Body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-        )
-        // 这三颗键走的是真链路里同一段代码（入账 → 过文案闸 → 触发技能 → 镜像回屏），
-        // 不是另写一遍好让页面上有东西可点。圆屏到货前先按一遍，能当场分清是链路的问题还是逻辑的问题
-        Text(
-            "圆屏现在" + if (app.screenDialog) "可对话（契约 v2）" else "只能看状态（没申报 v2，服务端会滤掉对话帧）",
-            style = Type.Caption,
-            color = if (app.screenDialog) Ink.Ok else Ink.Wait,
-        )
-        EngButton("模拟圆屏问一句（该触发技能并回到屏上）", Ink.Track) {
-            app.simulateScreenQuestion("车到哪了")
-        }
-        EngButton("模拟小智云代答（只入账，不许触发任何技能）", Ink.Track) {
-            app.simulateScreenQuestion("今晚有几点过境", source = DialogSource.xiaozhi_cloud)
-        }
-        EngButton("演一条越界的话（看文案闸拦不拦）", Ink.Alert) {
-            // 这颗键存在的唯一理由就是把它送进闸里，屏上画出来的必须是替换文案
-            app.simulateScreenQuestion("救援已在路上", source = DialogSource.xiaozhi_cloud)   // 红线样本
-        }
-
-        Text(
-            "模型与声音（都不需要圆屏）",
-            style = Type.Body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold),
-        )
-        // 这两颗键把"模型通不通"和"引擎有没有声"从圆屏那条链里拆出来。
-        // 之前只能靠真问一句去猜，而那句若命中技能就根本轮不到模型
-        EngButton("模型端点自检（直接发一句最小请求）", Ink.Track) { app.probeModel() }
-        // 换模型档不该等重新出包：清单向网关要，点一下就换（只动模型名，端点和密钥不碰）
-        EngButton("列出这把 key 能点的模型", Ink.Track) { app.loadAiModels() }
-        val aiEndpoint by app.aiEndpoint.collectAsState()
-        Text("当前模型：${aiEndpoint.model.ifBlank { "未配" }}", style = Type.Caption, color = Ink.TextMid)
-        val aiModels by app.aiModels.collectAsState()
-        if (aiModels.isNotEmpty()) {
-            Text("点一个就换，换完直接问一句生效", style = Type.Caption, color = Ink.TextMid)
-            aiModels.take(12).forEach { m ->
-                val using = m == aiEndpoint.model
-                EngButton(if (using) "$m（在用）" else m, if (using) Ink.Ok else Ink.Track) { app.setAiModel(m) }
+        // 产品页给人看结论，这一页给人看为什么。分节全部走 InkGroup：
+        // 上一版这里是一根裸 Column 上贴满 Material 原色按钮，和产品的卡池是两套皮肤，
+        // 演示彩排时"工程页像另一个 App"。开关/键的文案与行为一个字没动，动的是容器
+        InkGroup("彩排开关") {
+            EngRow("模拟断网（彩排用）", flags.simulatedOffline) {
+                app.setFlag(flags.copy(simulatedOffline = it))
             }
+            EngRow("模拟卫星未过顶", flags.noPassWindow) { app.setFlag(flags.copy(noPassWindow = it)) }
+            EngRow("模拟 GT1005 掉线", flags.gt1005Offline) { app.setFlag(flags.copy(gt1005Offline = it)) }
+            EngRow("星历：用厂商 SDK（重启生效）", app.vendorEph) { app.setVendorEph(it) }
         }
-        val engine by app.voiceEngine.collectAsState()
-        Text("答句引擎：${engine ?: "还没报上来（初始化中或不可用）"}", style = Type.Caption, color = Ink.TextMid)
-        EngButton("在手机上试听一句（不经过圆屏）", Ink.Track) { app.previewVoice() }
 
-        EngRow("工程模式日志窗", flags.passthrough) { app.setFlag(flags.copy(passthrough = it)) }
-
-        Text("组件目录", style = Type.Body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-        // 注册表驱动：26 张卡逐张报档并画真身，加卡删卡这里自动跟着变
-        ComponentCatalogue(app, status)
-
-        if (flags.passthrough) {
-            Text(app.runtime.engineeringWindowHeader(), style = Type.Mono)
-            app.runtime.passthrough.snapshot().forEach { line ->
-                Text(line.render(), style = Type.Mono.copy(color = Color.LightGray), maxLines = 1)
+        InkGroup("GT1005 BLE 通道") {
+            val bleState by app.bleState.collectAsState()
+            Row(
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(vertical = Grid.x4),
+            ) {
+                Button(onClick = { app.bleConnect() }) { Text(if (bleState == "linked") "已连接" else "连接 GT1005") }
+                Spacer(Modifier.width(Grid.x8))
+                Text("状态：${bleStatusLabel(bleState)}", style = Type.Body)
+            }
+            bleStatusNext(bleState)?.let { Text(it, style = Type.Caption, color = Ink.TextLow) }
+            // 现场排障就靠这几行：扫描失败码（1..5，见 bleStatusNext 的译法）、found 的地址、CCCD 状态
+            val bleEvents = remember(bleState) { app.blePipe.events.toList().takeLast(6) }
+            bleEvents.forEach { ev ->
+                Text(ev, style = Type.Caption, color = Ink.TextLow, maxLines = 2)
+            }
+            if (bleState == "linked") {
+                EngRow("走 BLE 真模组（替换模拟模组）", flags.bleModem) { app.setFlag(flags.copy(bleModem = it)) }
             }
         }
 
-        Text("事件日志", style = Type.Body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-        status.log.takeLast(20).forEach { line ->
-            Text(line, style = Type.Caption.copy(fontFamily = FontFamily.Monospace))
+        InkGroup("SOS 演示") {
+            // 演示口径：产品页那颗 SOS 钮默认置灰（未开通），彩排要用时在这里打开
+            EngRow("SOS 已开通（产品页钮才响应长按）", flags.sosActivated) {
+                app.setFlag(flags.copy(sosActivated = it))
+            }
+            Button(
+                onClick = { app.pressSos() },
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(Round.Chip),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink.Alert, contentColor = Color.White),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("SOS", style = Type.Hero) }
+        }
+
+        InkGroup("服务") {
+            Button(
+                onClick = { if (!status.running) app.runtime.start() else app.runtime.stop() },
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(Round.Chip),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.TextHigh),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(if (status.running) "停止服务" else "启动服务") }
+
+            Button(
+                onClick = { app.runUpgrade() },
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(Round.Chip),
+                colors = ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.Wait),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("演一次固件升级（占住写锁）") }
+        }
+
+        InkGroup("对话链路自检") {
+            // 这三颗键走的是真链路里同一段代码（入账 → 过文案闸 → 触发技能 → 镜像回屏），
+            // 不是另写一遍好让页面上有东西可点。圆屏到货前先按一遍，能当场分清是链路的问题还是逻辑的问题
+            Text(
+                "圆屏现在" + if (app.screenDialog) "可对话（契约 v2）" else "只能看状态（没申报 v2，服务端会滤掉对话帧）",
+                style = Type.Caption,
+                color = if (app.screenDialog) Ink.Ok else Ink.Wait,
+            )
+            EngButton("模拟圆屏问一句（该触发技能并回到屏上）", Ink.Track) {
+                app.simulateScreenQuestion("车到哪了")
+            }
+            EngButton("模拟小智云代答（只入账，不许触发任何技能）", Ink.Track) {
+                app.simulateScreenQuestion("今晚有几点过境", source = DialogSource.xiaozhi_cloud)
+            }
+            EngButton("演一条越界的话（看文案闸拦不拦）", Ink.Alert) {
+                // 这颗键存在的唯一理由就是把它送进闸里，屏上画出来的必须是替换文案
+                app.simulateScreenQuestion("救援已在路上", source = DialogSource.xiaozhi_cloud)   // 红线样本
+            }
+        }
+
+        InkGroup("模型与声音（都不需要圆屏）") {
+            // 这两颗键把"模型通不通"和"引擎有没有声"从圆屏那条链里拆出来。
+            // 之前只能靠真问一句去猜，而那句若命中技能就根本轮不到模型
+            EngButton("模型端点自检（直接发一句最小请求）", Ink.Track) { app.probeModel() }
+            // 换模型档不该等重新出包：清单向网关要，点一下就换（只动模型名，端点和密钥不碰）。
+            // 走扣子时这条路不通 —— 那句由下面 aiModelListNote 说，不让这颗键安静地什么都不做
+            EngButton("列出这把 key 能点的模型", Ink.Track) { app.loadAiModels() }
+            val aiEndpoint by app.aiEndpoint.collectAsState()
+            Text("当前模型：${aiEndpoint.model.ifBlank { "未配" }}", style = Type.Caption, color = Ink.TextMid)
+            val aiModels by app.aiModels.collectAsState()
+            val aiErr by app.aiError.collectAsState()
+            val fallbackEp by app.fallbackEndpoint.collectAsState()
+            Text(
+                aiModelListNote(app.cozeConfigured, fallbackEp.configured, aiErr),
+                style = Type.Caption, color = Ink.TextLow,
+            )
+            if (aiModels.isNotEmpty()) {
+                aiModels.take(12).forEach { m ->
+                    val using = m == aiEndpoint.model
+                    EngButton(if (using) "$m（在用）" else m, if (using) Ink.Ok else Ink.Track) { app.setAiModel(m) }
+                }
+            }
+            val engine by app.voiceEngine.collectAsState()
+            Text("答句引擎：${engine ?: "还没报上来（初始化中或不可用）"}", style = Type.Caption, color = Ink.TextMid)
+            EngButton("在手机上试听一句（不经过圆屏）", Ink.Track) { app.previewVoice() }
+        }
+
+        InkGroup("日志与目录") {
+            EngRow("工程模式日志窗", flags.passthrough) { app.setFlag(flags.copy(passthrough = it)) }
+            Text("组件目录", style = Type.Body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+            // 注册表驱动：26 张卡逐张报档并画真身，加卡删卡这里自动跟着变
+            ComponentCatalogue(app, status)
+
+            if (flags.passthrough) {
+                Text(app.runtime.engineeringWindowHeader(), style = Type.Mono)
+                app.runtime.passthrough.snapshot().forEach { line ->
+                    Text(line.render(), style = Type.Mono.copy(color = Color.LightGray), maxLines = 1)
+                }
+            }
+
+            Text("事件日志", style = Type.Body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+            status.log.takeLast(20).forEach { line ->
+                Text(line, style = Type.Caption.copy(fontFamily = FontFamily.Monospace))
+            }
         }
     }
 }
@@ -206,6 +282,7 @@ private fun EngRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit)
 private fun EngButton(label: String, color: Color, onClick: () -> Unit) {
     Button(
         onClick = onClick,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(Round.Chip),
         colors = ButtonDefaults.buttonColors(containerColor = color, contentColor = Ink.TextHigh),
         modifier = Modifier.fillMaxWidth(),
     ) { Text(label, style = Type.Caption) }

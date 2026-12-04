@@ -168,10 +168,10 @@ fun MeTab(
                 if (on) guardHaptic()
                 vm.setGuard(on)
             }
-            ToggleRow("允许圆屏接入", ready.flags.acceptScreens, "开着才能把新圆屏配对进来；关掉后陌生设备一律拒绝") {
+            ToggleRow("允许圆屏接入", ready.flags.acceptScreens, "关掉后，新的圆屏配不上来") {
                 vm.setAcceptScreens(it)
             }
-            ToggleRow("演示模式", ready.flags.demoMode, "把等待和卫星经过都缩到几分钟，演示时一次看完") {
+            ToggleRow("演示模式", ready.flags.demoMode, "把卫星等待缩到几分钟，一次演示看得完") {
                 vm.setDemoMode(it)
             }
         }
@@ -198,7 +198,7 @@ fun MeTab(
                 "断联提醒（遗留车内）",
                 ready.leaveBehind,
                 ready.leaveBehindLine.ifBlank {
-                    "带手机走远、车上那台设备没跟上：断链满 60 秒且已离开停车圈就报警，不看温度和体征"
+                    "人带手机走远、车上设备没跟上：断链满 60 秒且已离开停车圈就报警（不看温度、不测体征）"
                 }) {
                 confirmHaptic(); vm.setLeaveBehind(it)
             }
@@ -325,7 +325,7 @@ private fun PetNameCard(vm: MeViewModel, current: String) {
                 },
             )
             Text(
-                "起了名，App 和圆屏上都会用它来称呼这个小家伙。",
+                "起了名，App 和圆屏上都这样称呼它。",
                 style = Type.Caption,
                 color = Ink.TextLow,
             )
@@ -360,17 +360,17 @@ internal fun albumPushLine(
     return when (report.outcome) {
         com.carpet.satdemo.app.PhotoOutcome.pushed -> when {
             page == ScreenPage.photo -> "$called 正在看这张"
-            nowMs - report.tsMs < PAGE_WAIT_MS -> "照片写进了 ${report.writtenTo} 台屏（这层不 ack，$called 报哪一页才算真到）"
-            else -> "照片写进了 ${report.writtenTo} 台屏，$called 没报相册页：要么固件不到 v3（收图要 11-27 之后），要么屏那边没画"
+            nowMs - report.tsMs < PAGE_WAIT_MS -> "照片写进了 ${report.writtenTo} 台屏，等 $called 报出相册页才算真到"
+            else -> "照片写进了 ${report.writtenTo} 台屏，但 $called 没报相册页：可能固件旧于 11-27，或屏那边没画"
         }
         // 这一支和上面那支必须分开说：连接在、帧也切了，可一块屏都没写进去。
         // 旧版把它算成"已推过去"，于是「发图没反应」在 App 这一侧永远查不下去
-        com.carpet.satdemo.app.PhotoOutcome.notWritten -> "${report.frames} 帧一块屏都没写进去（连接在，当下不可写）：$called 可能刚掉，重连后点「重推最近这几张」"
-        com.carpet.satdemo.app.PhotoOutcome.notConnected -> "圆屏没连上（或握手没完成），这次没推出去；连上后再选一次"
-        com.carpet.satdemo.app.PhotoOutcome.firmwareTooOld -> "这块屏谈的是 v${report.version}，收图要 v3 以上固件：照片没推，去刷 11-27 之后的固件"
-        com.carpet.satdemo.app.PhotoOutcome.tooBig -> "这张压完还是太大，圆屏一次放不下：换一张本地拍的照片再试"
+        com.carpet.satdemo.app.PhotoOutcome.notWritten -> "${report.frames} 帧一块屏都没写进去：$called 可能刚掉线，连上后点「重推最近这几张」"
+        com.carpet.satdemo.app.PhotoOutcome.notConnected -> "圆屏没连上，这次没推出去；连上后再选一次"
+        com.carpet.satdemo.app.PhotoOutcome.firmwareTooOld -> "这块屏版本是 v${report.version}，收图需要 v3 以上：照片没推，去刷 11-27 之后的固件"
+        com.carpet.satdemo.app.PhotoOutcome.tooBig -> "这张压完还是太大，屏一次放不下：换一张本地拍的照片再试"
         com.carpet.satdemo.app.PhotoOutcome.unreadable -> "这张读不出来（可能是云端相册里还没下载的）：换一张本地的"
-        com.carpet.satdemo.app.PhotoOutcome.failed -> "推图失败：${report.detail ?: "未知原因"}。日志里有这一条，再试一次还不行就拍卡面来反馈"
+        com.carpet.satdemo.app.PhotoOutcome.failed -> "推送失败：${report.detail ?: "原因未知"}。再试一次，还不行就记下这句来反馈"
     }
 }
 
@@ -392,7 +392,7 @@ private fun AlbumPushCard(app: AppRuntime, acceptScreens: Boolean, petName: Stri
             trailing = if (status.screenPage == ScreenPage.photo) "$called 正在看相册" else null,
         )
         Text(
-            "选一张照片，$called 会立刻看到。照片现选现推，不占手机的体积；$called 翻到相册页时也会把最近这张再看一遍。",
+            "选一张照片，$called 立刻就能看到；它翻到相册页时还会把这张再看一遍。",
             style = Type.Caption,
             color = Ink.TextLow,
         )

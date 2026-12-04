@@ -40,7 +40,7 @@ object Cards {
         listOf(
             // 卫星守护：数据全部来自 StatePayload / DemoRuntime，没有一张卡可以自己编数
             CardDescriptor("sos", "紧急求助", CardGroup.Guard, setOf(Capability.SatelliteLink)) { SosCard(it) },
-            CardDescriptor("link", "链路", CardGroup.Inline, setOf(Capability.SatelliteLink)) { LinkCard(it) },
+            CardDescriptor("link", "通信状态", CardGroup.Inline, setOf(Capability.SatelliteLink)) { LinkCard(it) },
             CardDescriptor("pass", "卫星什么时候来", CardGroup.Satellite, setOf(Capability.Ephemeris)) { PassWindowCard(it) },
             CardDescriptor("terminal", "卫星终端", CardGroup.Satellite, setOf(Capability.SatelliteLink)) { TerminalCard(it) },
             CardDescriptor("queue", "待发消息", CardGroup.Satellite, setOf(Capability.SatelliteLink)) { QueueCard(it) },
@@ -89,10 +89,16 @@ object Cards {
 
 /** 卡片是不是该出现，只看这一句 */
 @Composable
-fun RenderCard(key: String, scope: CardScope, hero: Boolean = false) {
+fun RenderCard(key: String, scope: CardScope, hero: Boolean = false, enterIndex: Int = -1) {
     val d = Cards.registry.resolve(key, scope) ?: return
-    if (!hero) d.body(scope)
+    if (!hero) EnterSlot(enterIndex) { d.body(scope) }
     // 强调档不在卡片自己手里：一屏只有一张能被标成 hero，由 [CardStream] 决定是谁，再从这个孔注进去。
     // 写在卡片里会变成"每张卡都声明自己最重要"，那正是上一版一摞同权重方块的成因
-    else CompositionLocalProvider(LocalCardLevel provides Level.Raised) { d.body(scope) }
+    else CompositionLocalProvider(LocalCardLevel provides Level.Raised) { EnterSlot(enterIndex) { d.body(scope) } }
+}
+
+/** 入场序号的注入口。序号是 -1 时（多数页面）这层等于不存在，卡片直接画 */
+@Composable
+private fun EnterSlot(index: Int, content: @Composable () -> Unit) {
+    if (index < 0) content() else CompositionLocalProvider(LocalCardEnter provides index) { content() }
 }

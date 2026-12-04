@@ -125,7 +125,7 @@ private fun PrimitivesGallery() {
 
     InkCard(Modifier.fillMaxWidth()) {
         Text("ValueRow / RowLine：标签—值", style = Type.Title)
-        Text("缺数据画 -- 不画 0；warming 画灰条", style = Type.Caption, color = Ink.TextLow)
+        Text("缺数据画「没拿到」不画 0；warming 画灰条", style = Type.Caption, color = Ink.TextLow)
         Gap(8)
         ValueRow("正常值", "412 km")
         ValueRow("语义色", "过境中", tone = Tone.Sat)
@@ -164,6 +164,11 @@ private fun PrimitivesGallery() {
         Row(horizontalArrangement = Arrangement.spacedBy(Grid.x16), verticalAlignment = Alignment.CenterVertically) {
             Tone.entries.forEach { t -> Row(verticalAlignment = Alignment.CenterVertically) { Dot(t); Gap(4); Text(t.label, style = Type.Caption) } }
         }
+        Gap(8)
+        // 呼吸只有真机才动（LocalLiveMotion），这一页上看到的是静止的那一枚
+        Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8), verticalAlignment = Alignment.CenterVertically) {
+            LiveDot(); Text("LiveDot：持续为真的状态（守护在跑）", style = Type.Caption)
+        }
     }
 
     InkCard(Modifier.fillMaxWidth()) {
@@ -188,7 +193,7 @@ private fun PrimitivesGallery() {
         Gap(8)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Grid.x12)) {
             SkeletonBar()
-            GhostAction("查看明细", onClick = {})
+            GhostAction("查看明细（目录示例）", onClick = {})
         }
         Gap(8)
         BlockError(reason = "星历还没回来（示例）", lastOkAtMs = null, onRetry = null)

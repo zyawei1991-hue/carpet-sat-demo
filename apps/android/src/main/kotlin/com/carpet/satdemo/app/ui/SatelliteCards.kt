@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -76,8 +77,8 @@ private fun phaseTone(p: LinkPhase): Tone = when (p) {
     LinkPhase.SAT -> Tone.Sat
 }
 
-private fun phaseLine(p: LinkPhase, clients: Int): String = when (p) {
-    LinkPhase.CELL -> "手机信号正常，卫星在旁边等着（它的圆屏 $clients 台在场）"
+private fun phaseLine(p: LinkPhase): String = when (p) {
+    LinkPhase.CELL -> "手机信号正常，卫星在旁边待命"
     LinkPhase.PROBE -> "手机没信号了，正在试卫星能不能发出去"
     LinkPhase.SAT -> "已经改用卫星发送，不再依赖手机信号"
     LinkPhase.RECOVER -> "手机信号回来了，正在把离线时攒下的消息补发出去"
@@ -91,15 +92,15 @@ private fun linkWord(p: LinkPhase): String = when (p) {
     LinkPhase.RECOVER -> "补发中"
 }
 
-/** 卫星那一侧的相位。同样只念人话：tx_no_ack 这种串只有我们自己看得懂 */
+/** 卫星那一侧的相位。tx_no_ack 这种串只有我们自己看得懂；中文口径与圆屏侧 PHASE_CN 逐字对齐 */
 internal fun phaseLabel(p: SatPhase): String = when (p) {
-    SatPhase.idle -> "空闲"
-    SatPhase.searching -> "搜星中"
+    SatPhase.idle -> "待命"
+    SatPhase.searching -> "对星中"
     SatPhase.locked -> "已锁定"
-    SatPhase.tx_pending -> "排队中"
-    SatPhase.tx_ok -> "卫星已收到"
+    SatPhase.tx_pending -> "待发"
+    SatPhase.tx_ok -> "星上已应答"
     SatPhase.tx_fail -> "发送失败"
-    SatPhase.tx_no_ack -> "星上没确认"
+    SatPhase.tx_no_ack -> "星上未确认"
 }
 
 internal fun minuteSecond(sec: Long): String {
@@ -154,9 +155,9 @@ fun LinkCard(s: CardScope) {
     val tone = phaseTone(st.phase)
     var detail by rememberSaveable { mutableStateOf(false) }
     InkCard(icon = MIcons.signal, tone = tone, emphasis = true) {
-        CardTitle("链路", trailing = null)
+        CardTitle("通信状态", trailing = null)
         Text(linkWord(st.phase), style = Type.Hero.copy(color = tone.color))
-        Text(phaseLine(st.phase, st.clients), style = Type.Body)
+        Text(phaseLine(st.phase), style = Type.Body)
         // 接入点 IP、主路选择、载噪比是排障数据，不是车主每天要读的数。
         // 混在状态正文里，等于让用户在三条工程参数里找那一句人话。收进"详情"
         GhostAction(if (detail) "收起详情" else "看详情") { detail = !detail }
@@ -232,7 +233,7 @@ fun SosCard(s: CardScope) {
             // 「圆屏侧键长按同样能触发」。三句是同一条操作，卡片因此三百多 dp 高，
             // 而家人页那屏上，重复的正文比它要回答的"现在什么状态"长得多
             Text(
-                "还没触发过。按住底部中间那颗红色 SOS 三秒才生效，中途松手就取消；长按它侧边的键同样能触发",
+                "还没触发过。按住底部中间那颗红色 SOS 三秒才生效，中途松手就取消；长按圆屏侧键也能触发",
                 style = Type.Body,
                 color = Ink.TextMid,
             )
@@ -343,8 +344,26 @@ fun SosDial(app: AppRuntime, modifier: Modifier = Modifier) {
         Box(
             modifier = Modifier
                 .size(56.dp)
-                .shadow(10.dp, CircleShape)
-                .background(if (activated) Ink.Alert else Ink.Card, CircleShape)
+                // 开通后带一圈红色辉光（唯一允许发光的控件），未开通只是普通的弱投影
+                .shadow(
+                    if (activated) Depth.ElevDial else Depth.ElevCard,
+                    CircleShape,
+                    clip = false,
+                    ambientColor = if (activated) Depth.SosGlow else Color.Black,
+                    spotColor = if (activated) Depth.SosGlow else Color.Black,
+                )
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        // 开通 = Alert 及其受光顶；未开通 = 卡底档，整颗置灰（owner 11-25 拍板）
+                        listOf(if (activated) Ink.Alert.copy(alpha = 0.72f) else Depth.CardTop, if (activated) Ink.Alert else Ink.Card),
+                    ),
+                    CircleShape,
+                )
+                .border(
+                    1.dp,
+                    if (activated) Color(0x80FFB4AE) else Ink.Outline,
+                    CircleShape,
+                )
                 .pointerInput(activated) {
                     detectTapGestures(
                         onPress = {
@@ -475,7 +494,7 @@ fun PassWindowCard(s: CardScope) {
         // 第一行只回答"还要等多久"这一个问题：数字等宽（1Hz 跳秒不抖行），后面跟一句人话
         if (left == null) {
             // 窗口算出来了、进入时间没算出来：这是真状态，不许画一个 0:00 让人以为现在就能发
-            Text("知道这一轮卫星会来，几点到还在算", style = Type.Body, color = Ink.TextMid)
+            Text("卫星会来，几点到还在算", style = Type.Body, color = Ink.TextMid)
         } else {
             Row(
                 verticalAlignment = Alignment.Bottom,
@@ -489,7 +508,7 @@ fun PassWindowCard(s: CardScope) {
                     Text(t, style = Type.Numeric.copy(color = c))
                 }
                 Text(
-                    if (inWindow) "卫星在头顶，能直接发" else "后卫星来，那时候能发",
+                    if (inWindow) "卫星在头顶，能直接发" else "后卫星经过，那时能发",
                     style = Type.Body,
                     color = Ink.TextMid,
                     modifier = Modifier.padding(bottom = 2.dp),
@@ -505,8 +524,8 @@ fun PassWindowCard(s: CardScope) {
         // 仰角和"够不够用"合成一句：分开写的话没人会分别读它们
         maxEl?.let { el ->
             Text(
-                if (el < 20) "卫星最高只升 %.0f°，偏低：楼和山体容易挡住".format(el)
-                else "卫星最高升 %.0f°，够高，挡不太住".format(el),
+                if (el < 20) "卫星最高只到 %.0f°，偏低，容易被楼和山挡住".format(el)
+                else "卫星最高到 %.0f°，够高，不太会被挡".format(el),
                 style = Type.Caption,
                 color = if (el < 20) Ink.Wait else Ink.TextMid,
             )
@@ -617,7 +636,7 @@ fun TpiCard(s: CardScope) {
         Text(
             when {
                 age == null -> "还没往外发过位置"
-                stale -> "位置已过期 ${minuteSecond(age)}，卫星可能投递失败"
+                stale -> "位置已过期 ${minuteSecond(age)}：发出去的可能不是现在的位置"
                 else -> "最近一次推送于 ${minuteSecond(age)}前"
             },
             style = Type.Body,
@@ -716,8 +735,8 @@ fun DockCard(s: CardScope) {
     InkCard(icon = MIcons.dock, tone = if (st.clients > 0) Tone.Ok else Tone.Neutral) {
         CardTitle("它", trailing = if (st.clients > 0) "在场" else "不在场")
         Text(
-            if (st.clients > 0) "${st.clients} 台圆屏在线，就是它的那张脸"
-            else "它还没连上来。首页那张「它」卡里配对",
+            if (st.clients > 0) "圆屏在线 ${st.clients} 台"
+            else "它还没连上：在首页「它」卡里配对",
             style = Type.Body,
         )
         // ws:// 是排障口径，车主不需要认这个地址；出问题时开发者模式里有
@@ -764,7 +783,7 @@ fun UsageCard(s: CardScope) {
             ValueRow("卫星用完收回来", "${u.reclaimed} 条")
         }
         Text(
-            if (u.model == null) "还没认出台端型号，总额度先空着"
+            if (u.model == null) "还没认出终端型号，总额度先空着"
             else "「交给终端」只是交到了终端手上，还不算发出去",
             style = Type.Caption,
             color = Ink.TextLow,
@@ -830,6 +849,6 @@ fun PresetCard(s: CardScope) {
             style = Type.Body,
             color = if (st.lastPreset == null) Ink.TextMid else Ink.TextHigh,
         )
-        Text("卫星确认收到 ≠ 对方已读。对方那边的回执要等平台下行，演示里没有平台", style = Type.Caption, color = Ink.TextLow)
+        Text("卫星收到不等于对方已读；对方那边的回执要等平台下行（演示里没有平台）", style = Type.Caption, color = Ink.TextLow)
     }
 }

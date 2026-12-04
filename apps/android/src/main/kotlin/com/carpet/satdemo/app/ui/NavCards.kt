@@ -1,8 +1,12 @@
 package com.carpet.satdemo.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -13,10 +17,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.sp
 import com.carpet.satdemo.app.AppRuntime
 import com.carpet.satdemo.app.DemoNavFeed
 import com.carpet.satdemo.app.NavFeed
+import com.carpet.satdemo.core.protocol.GeodeticPosition
 import com.carpet.satdemo.core.protocol.NavFlags
 import com.carpet.satdemo.core.protocol.NavManeuver
 import com.carpet.satdemo.core.protocol.NavState
@@ -82,7 +88,7 @@ internal fun navFlagsLine(flags: Int): String? {
 internal fun navIdleLine(running: Boolean, planning: Boolean): String = when {
     running -> "正在起步，第一帧指引马上到"
     planning -> "在算路线：高德回来那一刻就起导航"
-    else -> "在「想去哪儿」里填地址就走高德真路线；「算路去车位」用熄火记下的那个位；「开始一段演示」是写死的折线"
+    else -> "在下面填目的地走真实路线；「算路去车位」去熄火记下的位置；「开始一段演示」用一条预设折线"
 }
 
 /**
@@ -106,13 +112,37 @@ internal fun navRunNote(totalM: Int, totalSec: Long): String {
 internal fun navScreenLine(clients: Int, ver: Int, on: Boolean, page: ScreenPage? = null): String? {
     if (!on) return null
     return when {
-        clients == 0 -> "圆屏现在没连：这轮只在手机上走，屏一连上就会收到"
-        ver < 4 -> "这块屏谈到 v$ver：收不到路线底图，指引仍按拍走。要看线需要 11-25 之后的固件"
-        page == ScreenPage.nav -> "几何已按 v$ver 推给屏；屏自己报了「导航」这一页"
-        page == null -> "几何已按 v$ver 推给屏；这块屏没报过它在第几页（老 build 不报 nav），屏上要那一页得它自己切"
-        else -> "几何已按 v$ver 推给屏；屏现在报的是「${screenPageLabel(page)}」，导航页归屏自己切（L2）"
+        clients == 0 -> "圆屏没连：这轮先在手机上走，屏一连上就会收到"
+        ver < 4 -> "这块屏固件较旧（v$ver）：能收逐拍指引，收不到路线底图（需 11-25 之后的固件）"
+        page == ScreenPage.nav -> "路线已推给屏；屏自己报了「导航」这一页"
+        page == null -> "路线已推给屏；这块屏没报过自己在第几页，屏上要那一页得它自己切"
+        else -> "路线已推给屏；屏现在报的是「${screenPageLabel(page)}」，导航页归屏自己切"
     }
 }
+
+/**
+ * 起终点两行（owner 12-03 14:32 评论「导航起终点根本不对」）。
+ *
+ * 这一格的存在理由是**可核**：不写来源，"起终点不对"就只能靠猜是起点错、终点错还是算路错；
+ * 写上"手机定位 / 车的位置 / 兜底点（杭州）"之后，一眼就能指认错的是哪一个。
+ * 坐标给到小数点后 4 位（约 11 米），够现场对一眼，又不至于把一行撑爆。
+ */
+internal fun navEndpointLines(e: AppRuntime.NavEndpoints?): List<Pair<String, String>> {
+    e ?: return emptyList()
+    val start = e.start
+    return buildList {
+        add("起点" to when {
+            start == null -> "没有：这一轮没锚在任何位置上"
+            e.startIsFallback -> "${fmt(start)} · ${e.startFrom}（不是你现在的地方）"
+            else -> "${fmt(start)} · ${e.startFrom}"
+        })
+        val d = e.dest
+        add("终点" to if (d == null) e.destFrom else "${fmt(d)} · ${e.destFrom}")
+    }
+}
+
+private fun fmt(p: GeodeticPosition): String =
+    "%.4f, %.4f".format(p.latitude.degrees, p.longitude.degrees)
 
 /** 算路这件事在卡上怎么说。每种失败一句话说清下一步，不许合成一句"算路失败" */
 internal fun navRoutePlanLine(plan: AppRuntime.RoutePlan): String? = when (plan) {
@@ -128,6 +158,7 @@ fun NavDemoCard(s: CardScope) {
     val nav by s.app.navState.collectAsState()
     val shape by s.app.navShape.collectAsState()
     val plan by s.app.routePlan.collectAsState()
+    val amapNav by s.app.amapNav.collectAsState()
     val spot by s.app.parkingSpot.collectAsState()
     val on = feed != null
     val clients = s.app.runtime.status.value.clients
@@ -142,7 +173,6 @@ fun NavDemoCard(s: CardScope) {
     InkCard(icon = MIcons.nav, tone = tone, mock = on) {
         CardTitle(
             "导航副屏",
-            icon = MIcons.nav,
             trailing = if (on) "停止" else "开始一段演示",
             trailingAction = { if (on) s.app.stopNav() else s.app.startDemoNav() },
         )
@@ -160,6 +190,25 @@ fun NavDemoCard(s: CardScope) {
             style = Type.Caption,
             color = Ink.TextLow,
         )
+        // 起终点摆在这儿（owner 12-03 那句「根本不对」的可核版本）。
+        // 收进一格凹背板：这两行是"核账用"的，和正文隔开摆，才对得上它们那 4 位小数的分量
+        val ends = navEndpointLines(s.app.navEndpoints.collectAsState().value)
+        if (ends.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Ink.Sunk, RoundedCornerShape(Round.Chip))
+                    .padding(Grid.x12),
+                verticalArrangement = Arrangement.spacedBy(Grid.x4),
+            ) {
+                ends.forEach { (k, v) ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
+                        Text(k, style = Type.Mono, color = Ink.TextLow)
+                        Text(v, style = Type.Mono, color = Ink.TextMid)
+                    }
+                }
+            }
+        }
         // 目的地入口（owner 12-02：「怎么输入我的目的地呢？」）。此前这张卡只有两颗键，
         // 一颗跑写死的折线、一颗只能去熄火时记下的车位 —— 想去哪儿根本没法说
         var dest by remember { mutableStateOf("") }
@@ -178,9 +227,15 @@ fun NavDemoCard(s: CardScope) {
             KeyAction(if (spot == null) "算路去车位（先记车位）" else "算路去车位") {
                 s.app.navToSavedSpot()
             }
+            // owner 12-03：「APP 上的导航太蠢了，能不能变成拉起高德导航 APP」——能，
+            // 而且不必引 SDK：一条 ACTION_VIEW 就够。屏那一半仍是我们自己那条路线在驱动（见下）
+            KeyAction(if (dest.isNotBlank()) "用高德导航去这儿" else "用高德导航") {
+                s.app.openAmapNav(dest); dest = ""
+            }
         }
+        amapNav?.let { Text(it, style = Type.Caption, color = Ink.TextMid) }
         if (!s.app.amapConfigured) {
-            Text("这台包没配算路服务的 key（local.properties 的 amap.key）：真路线点不动，演示路线照跑。",
+            Text("这台没配高德算路服务：真路线用不了，演示路线照跑。",
                 style = Type.Caption, color = Ink.TextLow)
         }
         navRoutePlanLine(plan)?.let { Text(it, style = Type.Caption, color = Ink.TextLow) }
@@ -194,7 +249,8 @@ fun NavDemoCard(s: CardScope) {
         }
         navScreenLine(clients, ver, on, screenPage)?.let { Text(it, style = Type.Caption, color = Ink.TextLow) }
         shape?.let { (pts, frames) ->
-            Text("路线底图：$pts 个点，切了 $frames 帧推给屏", style = Type.Mono, color = Ink.TextMid)
+            // 这条是排查用的工程口径，不是车主下一步要干的事，摊在正文里就是第七行小字
+            CollapsableNote("路线底图是怎么推给屏的", "$pts 个点，切了 $frames 帧推给屏。屏上那条折线来自算路的那一份路线，不是高德回给我们的。")
         }
     }
 }

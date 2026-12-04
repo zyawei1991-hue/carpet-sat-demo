@@ -195,8 +195,8 @@ private fun HomeRail(app: AppRuntime, st: DemoRuntime.Status, guardOn: Boolean) 
                 "卫星",
                 when {
                     sat?.moduleOk == false -> "离线"
-                    left == null -> "未取"
-                    left <= 0 -> "开窗"
+                    left == null -> "没拿到"
+                    left <= 0 -> "能发"
                     // **倒计时不在这里出现**。上一版同一个 `561s` 一屏写三遍：这条栏一次、
                     // 兜底卡正文一次、兜底卡右下角那个 24sp 大数再一次。
                     // 这条栏的本分是"这台今天能不能用"，那是状态不是读数 —— 数字留给兜底卡那一处
@@ -286,15 +286,15 @@ private fun PetCard(
         if (!online) {
             Text(
                 when {
-                    st.serverError != null -> "接入服务没起来，重启一下 App 再试"
-                    st.attempts > 0 -> "$called 来过 ${st.attempts} 次但没握上手，去设备中心检查编号和开关"
-                    else -> "还没见过$called。配对方法在「我的 → 设备与底座」；连上后它就长现在圆里这个样子"
+                    st.serverError != null -> "服务没启动：重启 App 再试"
+                    st.attempts > 0 -> "$called 连过 ${st.attempts} 次没成功，去设备中心查编号和开关"
+                    else -> "还没连上$called：去「我的 → 设备与底座」配对"
                 },
                 style = Type.Body,
                 color = Ink.TextMid,
                 modifier = Modifier.announceChange(),
             )
-            GhostAction("去设备中心管理") { onManage() }
+            GhostAction("去设备中心") { onManage() }
         }
 
         // 模型没答上来的**具体原因**要摆出来，而不是让车主对着"未接模型"猜
@@ -326,7 +326,7 @@ private fun PetCard(
         InkField(
             value = draft,
             onValueChange = { draft = it },
-            placeholder = if (online) "跟它说一句" else "它不在场，先连上；想的话可以先记下来",
+            placeholder = if (online) "跟${called}说一句" else "它不在场；话可以先写下来",
             onSubmit = { if (draft.isNotBlank()) { vm.ask(draft); draft = "" } },
             trailing = {
                 IconButton(onClick = { if (draft.isNotBlank()) { vm.ask(draft); draft = "" } }) {
@@ -382,7 +382,7 @@ private fun VoiceSettingsBlock(vm: HomeViewModel, s: AssistantUiState) {
         }
         if (s.screenDialog && s.screenProtocol in 1..2) {
             Text(
-                "这块屏还不会自己出声，声音先放在手机上；屏升级之后会自动跟过去",
+                "这块屏还不会出声，声音先用手机的；屏升级后会自动切过去",
                 style = Type.Caption,
                 color = Ink.TextLow,
             )
@@ -397,7 +397,7 @@ private fun VoiceSettingsBlock(vm: HomeViewModel, s: AssistantUiState) {
                 Chip(t.label, selected = t.id == s.tone.id) { vm.setTone(t) }
             }
         }
-        Text("由哪个设备发声（手机上起头的话）", style = Type.Caption, color = Ink.TextLow)
+        Text("用哪台设备说话（从手机上问时）", style = Type.Caption, color = Ink.TextLow)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(Grid.x8),
@@ -431,7 +431,7 @@ private fun VoiceSettingsBlock(vm: HomeViewModel, s: AssistantUiState) {
                     }
                 } else {
                     Text(
-                        "手机上只找到 ${s.engines.firstOrNull()?.label ?: "一个语音"}；想换个声音可以装华为或讯飞的中文语音",
+                        "手机上只找到 ${s.engines.firstOrNull()?.label ?: "一个语音"}；想换声音可装华为或讯飞语音",
                         style = Type.Caption,
                         color = Ink.TextLow,
                     )
@@ -488,7 +488,7 @@ internal fun SceneAsk(
             ThinkingBubble()
         }
         if (screenOnThisPage) {
-            Text("它此刻就在这一页 · 它说的话落在这串里", style = Type.Caption, color = Ink.Ok)
+            Text("它正在这一页 · 它说的话会出现在这里", style = Type.Caption, color = Ink.Ok)
         }
         InkField(
             value = draft,
@@ -529,7 +529,14 @@ internal fun InkField(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Ink.Sunk, RoundedCornerShape(Round.Chip)),
+            // 输入槽是"凹"的：顶边压暗一档做出内影的方向，和卡片的"凸"（[InkCard] 的受光顶）反向。
+            // 仍然实心无框 —— 上面注释的"框套框"一条不破
+            .background(
+                androidx.compose.ui.graphics.Brush.verticalGradient(
+                    listOf(androidx.compose.ui.graphics.Color(0xFF0B0F15), Ink.Sunk),
+                ),
+                RoundedCornerShape(Round.Chip),
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicTextField(
@@ -617,7 +624,10 @@ private fun VoiceMicButton(app: AppRuntime, listening: Boolean, transcribing: Bo
             Modifier
         },
     ) {
-        IconButton(onClick = { if (!enabled) app.say("语音输入还没接：等 key 配上再按") }, modifier = holdModifier) {
+        IconButton(
+            onClick = { if (!enabled) app.say(if (transcribing) "正在转写，稍等" else "这台包没开通语音输入") },
+            modifier = holdModifier,
+        ) {
             Icon(
                 MIcons.mic,
                 contentDescription = when {
@@ -722,14 +732,14 @@ internal fun Bubble(app: AppRuntime, line: Turn, modelConfigured: Boolean) {
 private fun sourceLabel(line: Turn, modelConfigured: Boolean): String = when {
     // 屏或小智自己答的话，没有经过手机这一关：这句话必须自己站一排，
     // 和 AI 回答混在一起说，就等于替它担保了
-    line.source == ReplySource.MuseCloud -> "屏上直接答的 · 是它自己答的"
-    line.source == ReplySource.XiaozhiCloud -> "屏上直接答的 · 是它自己答的"
+    line.source == ReplySource.MuseCloud -> "它自己在屏上答的"
+    line.source == ReplySource.XiaozhiCloud -> "它自己在屏上答的"
     line.proactive -> "我主动提醒的"
     line.source == ReplySource.Model -> "AI 回答"
     line.source == ReplySource.Denied -> "这一步没被允许"
     // 规则答的话一定要和模型答的分开说，否则观众会把模板当成大模型
     line.source == ReplySource.LocalFallback ->
-        if (modelConfigured) "手机按规则答的 · 模型这次没接上" else "手机按规则答的"
+        if (modelConfigured) "手机按规则答的（模型没连上）" else "手机按规则答的"
     else -> "手机自己查的"
 }
 
@@ -784,7 +794,7 @@ private fun SatelliteStrip(
     val big = when {
         moduleOff || sat == null -> null
         left == null -> null
-        left <= 0 -> "开窗"
+        left <= 0 -> "能发"
         else -> "${left}s"
     }
     InkCard(icon = MIcons.satellite, tone = tone) {
@@ -793,7 +803,7 @@ private fun SatelliteStrip(
             trailing = when {
                 moduleOff -> "终端离线"
                 sat == null -> null
-                else -> "相位 $phase"
+                else -> phase
             },
         )
         Row(
@@ -809,8 +819,8 @@ private fun SatelliteStrip(
                     // **这句里不再抄一遍那个数**。上一版"距下次过顶 561s"和右下角那个 24sp 的
                     // "561s" 同屏各写一次，加上顶部状态栏就是三次 —— 数只留一处，这句退成它的标签
                     when {
-                        moduleOff -> "卫星终端没在线，要发的内容先攒在手机这边"
-                        left == null -> "还没拿到卫星位置数据。拿到之后，这里就是还要等多久"
+                        moduleOff -> "卫星终端离线：要发的先攒在手机里"
+                        left == null -> "卫星位置还没拿到，不知道还要等多久"
                         left <= 0 -> "卫星在头顶，能直接发"
                         else -> "卫星还有多久来"
                     },

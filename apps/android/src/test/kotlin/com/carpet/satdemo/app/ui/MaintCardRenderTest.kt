@@ -137,7 +137,7 @@ class MaintCardRenderTest {
         compose.onNodeWithText("这些提醒是按什么算的").performClick()
         compose.waitForIdle()
         // 不 assert 这一句，这张图就可能是一张"折叠区根本没展开"的图，而看上去像测过了
-        compose.onNode(hasText("保养间隔和标准胎压还等手册", substring = true)).assertExists()
+        compose.onNode(hasText("保养间隔和标准胎压还没拿到手册", substring = true)).assertExists()
         shoot("maint-384-font130")
         app.release()
     }
