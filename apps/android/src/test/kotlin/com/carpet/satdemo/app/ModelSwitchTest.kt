@@ -2,6 +2,7 @@ package com.carpet.satdemo.app
 
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.carpet.satdemo.app.ui.aiModelListNote
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -21,17 +22,26 @@ class ModelSwitchTest {
     @Test
     fun `换模型名只动模型，端点与密钥原样留着`() {
         val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
-        val before = app.aiEndpoint.value
+        // 这里测的是"换档这条动作"，所以读 [fallbackEndpoint] 那一条；
+        // `aiEndpoint` 报的是此刻真正在答的后端 —— 装了扣子的包里它是扣子，不随本机换档动（下面钉住这条）
+        val before = app.fallbackEndpoint.value
         app.setAiModel("some-stronger-model")
 
-        val after = app.aiEndpoint.value
+        val after = app.fallbackEndpoint.value
         assertEquals("模型名没换过来", "some-stronger-model", after.model)
         assertEquals("换模型把基址一起改了", before.baseUrl, after.baseUrl)
         assertEquals("换模型把密钥长度改了", before.apiKey.length, after.apiKey.length)
 
         // 空串不许把现在那档抹掉 —— 抹掉等于静默回到本机规则，界面上看着像模型变笨了
         app.setAiModel("   ")
-        assertEquals("空模型名把当前档抹了", "some-stronger-model", app.aiEndpoint.value.model)
+        assertEquals("空模型名把当前档抹了", "some-stronger-model", app.fallbackEndpoint.value.model)
+
+        if (app.cozeConfigured) {
+            assertTrue(
+                "走扣子时「当前模型」那一格被本机换档改了口：界面念的必须是在答的那一路",
+                app.aiEndpoint.value.model.startsWith("扣子"),
+            )
+        }
     }
 
     @Test
@@ -40,6 +50,12 @@ class ModelSwitchTest {
         app.setAiEndpoint("", "", "")
         app.loadAiModels()
         assertTrue("端点空着却列出了模型", app.aiModels.value.isEmpty())
-        assertTrue("没配端点却没留下原因", app.aiError.value != null)
+        // 清单给不出来的每一条路，界面上都得有一句能读的话：走扣子说扣子，端点空说端点空。
+        // 原来这里只认 aiError != null，于是装了扣子的那台机器上这颗键按下去就是安静
+        val note = aiModelListNote(app.cozeConfigured, app.fallbackEndpoint.value.configured, app.aiError.value)
+        assertTrue("列不出清单却没有一句解释：界面上就是点了没反应", note.isNotBlank())
+        if (!app.cozeConfigured) {
+            assertTrue("没配端点却没留下原因", app.aiError.value != null)
+        }
     }
 }

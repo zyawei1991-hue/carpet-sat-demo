@@ -53,6 +53,17 @@
         android:usesCleartextTraffic="false"
         tools:replace="android:usesCleartextTraffic">
 
+        <!--
+          高德地图 SDK 的 key。**档位是「Android 平台」**，和 local.properties 里 `amap.key`（Web 服务）
+          不是同一把：SDK 鉴权看的是「包名 + 签名证书 SHA-1」这对绑定，值错了不报编译错，
+          是运行期地图区一片白 + logcat 一句 INVALID_USER_SCODE。
+          值由 build.gradle.kts 的 manifestPlaceholders 从 local.properties 注入；那台机器没配就是空串，
+          空串时地图页走「没 key」那一格（见 MapStage.kt 的状态机），不假装加载。
+        -->
+        <meta-data
+            android:name="com.amap.api.v2.apikey"
+            android:value="${amapApiKey}" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

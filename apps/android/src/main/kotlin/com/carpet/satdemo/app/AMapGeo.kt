@@ -64,6 +64,20 @@ object AMapGeo {
             (g.latitude.degrees - p.latitude.degrees) * METERS_PER_DEG
     }
 
+    /**
+     * 锚点 ENU 米 → WGS-84：`RouteNavFeed` 那套投影的反函数，同一个 `METERS_PER_DEG`、同一个 cos 纬度。
+     *
+     * 地图卡要用它把 [NavFeed.shapePoints] 画回地图上 —— 折线在 feed 里存的就是锚点 ENU，
+     * 换一处公式等于让手机这张图和屏上那条线各算各的。
+     */
+    fun enuToWgs(anchor: GeodeticPosition, eastM: Double, northM: Double): GeodeticPosition {
+        val cosLat = cos(Math.toRadians(anchor.latitude.degrees))
+        return GeodeticPosition.of(
+            anchor.latitude.degrees + northM / METERS_PER_DEG,
+            anchor.longitude.degrees + if (cosLat == 0.0) 0.0 else eastM / (METERS_PER_DEG * cosLat),
+        )
+    }
+
     private const val METERS_PER_DEG = 111_320.0
 
     private fun offsetLat(x: Double, y: Double): Double {

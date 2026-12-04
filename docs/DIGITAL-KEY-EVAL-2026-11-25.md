@@ -90,7 +90,7 @@
 
 线上实据链（全部真凭据，非示例账号）：
 
-- 设备列表 1 台：imei 尾号 4707（完整值在 owner 评论与本机凭据文件，不入仓库）；
+- 设备列表 1 台：imei 尾号 4707（**这句原来写的"完整值在 owner 评论"是错的** —— 评论区从头到尾只有尾号 4707，完整 15 位是 12-03 拿 appid+KEY 调 `GET /device/info` 称出来的，见 §8）；
 - 状态 `code=0`：acc=false（熄火）、speed=0、`extVoltage=122` —— 该字段单位是 **0.1V**（12.2V 电瓶），无 chargePercentage/oilVolume，与 §1 预判「油量电量拿不到」一致，属该型号正常；
 - 定位 `code=0`：root 级 lng/lat/address/gpsTime，实拿上海徐汇真坐标。
 
@@ -151,3 +151,31 @@ manifest 实读 `usesCleartextTraffic=false`、`networkSecurityConfig` 存在、
 - **KEY 没抄错**：owner 原文的 32 位 KEY 与本机凭据文件**逐字符一致**（sha 指纹比对，不回显）。
 - 「浙江时空道宇科技有限公司」全角/半角括号也各试一发，同样 **10004**。至此两个主体名 × 两种括号共四发全 10004，而同一算法用文档示例账号 `testdemo` 实测 `code=0` 能拿到 token —— **签名实现没问题，卡在 appid 不是主体公司名**（文档 37 页：登录名是 `account`，示例就是「测试用户2」「testdemo」这类）。
 - 结论没变，要向万位要的是：**登录 open.figps.com 用的那个账户名**（不是公司抬头），并确认 KEY 未轮换。
+
+## 8. 12-03 发布机复核：为什么 1.29.32 装上去还是「未接入key」
+
+owner 在手机上看到卡片仍写「未接入key」、且看不到解锁/锁门两颗钮。这台逐项称完，根因**不在代码**：
+
+- 发布机仓库根 `local.properties` 只有 `amap.key`，**`digitalkey.*` 三行一条都没有**（`grep -c '^digitalkey'` = 0）；
+  `bakedDigitalKey()`（`AppRuntime.kt:140`）因此返回 null → `digitalKeyConfiguredFlow=false` →
+  `KeyCards.kt:116` 那颗闸门把解锁/锁门/换锁门写法整排藏掉。1.29.20 那次"烧进包"是在**另一台机器**做的，
+  这台从未经手那三个值，所以 1.29.29~1.29.32 四包全是空串。这条也解释了 §6 里"完整 imei 在 owner 评论"那句
+  为何复查不到：**评论里只有 appid 与 32 位 KEY，imei 只写过尾号 4707**（本轮把 62 条评论全量重扫过，
+  含已解决的，没有第二个 15 位数）。
+- 补法（值不进聊天、不进仓库）：从多维表 11-28 那条评论取出 appid（涟漪位置（广州）科技有限公司）
+  与轮换后那把 KEY 写回 `local.properties`；**imei 由本机直连 `device/info` 取回**（15 位，尾号 4707），
+  不再依赖评论里没写全的那个数。
+
+## 8.1 线上直连复核（12-03，本机，真凭据，非真机）
+
+| 动作 | 结果 |
+| --- | --- |
+| `POST /auth`（appid+time+md5(md5(key)+time)） | HTTP 200 `code=0`，拿到 32 位 accessToken，`expiresIn=7200000` |
+| `GET /device/info?accessToken=` | `code=0`，**设备 1 台**：imei 15 位·尾号 4707、`status=0`、带经纬度（上海徐汇） |
+| `GET /device/status?imei=` | `code=0`，回包含 `speed`（本轮读到 9），无 oilVolume/chargePercentage —— 与 §1、§6 预判一致 |
+| `GET /device/location?imei=` | `code=0`，有经纬度 |
+
+**新发现的可用入口**：`device/list`、`device/deviceList`、`devices`、`device/device-list` **全 404**，
+账号下设备清单只有 **`device/info`** 这一条通（§6 那次拿到"设备列表 1 台"用的也是它）。
+这条的价值是：**只要 appid+KEY，设备号能自己查出来**，不必再让 owner 手抄 15 位 imei；
+本轮先把值烧进包，自动取设备那条列在下一步，不做没称过的假设。

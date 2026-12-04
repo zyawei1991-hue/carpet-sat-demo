@@ -135,16 +135,16 @@ object BuiltinSkills {
         listOf(
             Skill(
                 id = "link.status",
-                title = "链路现在什么样",
+                title = "通信现在什么样",
                 // 「网络」「信号」两个单字级词太宽，任何一句都命中；留带卫星的，外加首页那颗
                 // 「有信号吗」的整句（demo 的黄金路径，收了会把建议词变成答不上的那种）
                 keywords = listOf("链路", "卫星网络", "有网", "卫星信号", "有信号吗", "现在能发吗", "能不能发"),
                 needs = PermissionTier.ReadLocal,
             ) { c ->
                 val module = when (c.moduleOnline) {
-                    null -> "终端状态未知"
-                    true -> "GT1005 在线"
-                    false -> "GT1005 离线"
+                    null -> "终端状态还没读到"
+                    true -> "卫星终端在线"
+                    false -> "卫星终端离线"
                 }
                 val f = buildMap {
                     put("phase", c.phase ?: "unknown")
@@ -154,7 +154,7 @@ object BuiltinSkills {
                     skillId = "link.status",
                     intent = "链路状态查询",
                     fields = f,
-                    line = "当前相位 ${phaseCn(phaseOf(c.phase))}，$module。" + passSentence(c),
+                    line = "卫星现在${phaseCn(phaseOf(c.phase))}，$module。" + passSentence(c),
                 )
             },
 
@@ -202,8 +202,8 @@ object BuiltinSkills {
                     ),
                     line = when {
                         c.queueCapacity == null || c.queueCapacity <= 0 ->
-                            "还没读到终端型号，额度说不准。"
-                        else -> "待发 ${wait ?: 0} 条 / 槽位 ${c.queueCapacity} 条，已交核心网 ${c.handedOver ?: 0} 条。"
+                            "卫星终端还没连上，额度暂时说不准。"
+                        else -> "待发 ${wait ?: 0} 条 / 一共 ${c.queueCapacity} 条位置，已交核心网 ${c.handedOver ?: 0} 条。"
                     },
                 )
             },

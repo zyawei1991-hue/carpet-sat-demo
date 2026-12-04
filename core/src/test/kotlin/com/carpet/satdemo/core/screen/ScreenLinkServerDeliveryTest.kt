@@ -6,6 +6,7 @@ import com.carpet.satdemo.core.protocol.CommandType
 import com.carpet.satdemo.core.protocol.HelloPayload
 import com.carpet.satdemo.core.protocol.MsgType
 import com.carpet.satdemo.core.protocol.ScreenMessage
+import java.net.InetSocketAddress
 import java.net.URI
 import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
@@ -49,26 +50,35 @@ class ScreenLinkServerDeliveryTest {
         server = s
         s.accepting = true
         s.start()
+        // start() 之后 bind 还在选择线程里跑，先拿裸 TCP 探到端口真在接了再往上连。
+        // 12-04 全量回归那三条红就是这个坑：见 [connect]
+        assertTrue(awaitListening(), "服务端 $port 口一直没开始接听")
         return s
     }
 
-    /** 连一条并送 hello；[protocols] 就是这块"屏"申报的契约档位 */
-    private fun connect(s: ScreenLinkServer, protocols: List<Int>?): WebSocketClient {
-        // start() 之后 bind 还在选择线程里跑，第一次连可能被拒；而 WebSocketClient 一个实例
-        // 只能连一次，所以每次重试都新建一个
-        var c = newClient()
-        var linked = false
-        repeat(10) {
-            if (!linked) {
-                linked = runCatching { c.connectBlocking(1, TimeUnit.SECONDS) }.getOrDefault(false)
-                if (!linked) {
-                    runCatching { c.close() }
-                    c = newClient()
-                }
-            }
+    private fun awaitListening(): Boolean {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline) {
+            val ok = runCatching { java.net.Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 300) } }.isSuccess
+            if (ok) return true
+            Thread.sleep(50)
         }
+        return false
+    }
+
+    /**
+     * 连一条并送 hello；[protocols] 就是这块"屏"申报的契约档位。
+     *
+     * 只建一个客户端，**失败也不换新的**：上一版这里写的是"1 秒没连上就 close 掉重建"，全量跑
+     * （491 条一起抢 CPU）时那个 1 秒超时会先于握手落地，被丢掉的那条客户端随后仍连上服务端
+     * 并留在 `connections` 里 —— 于是 `broadcast` 数到 2 台，第 3 条用例关掉自己那条后计数也不归 0，
+     * 三条红的是同一件事。单隔离跑必过、全量必挂就是这么来的。
+     */
+    private fun connect(s: ScreenLinkServer, protocols: List<Int>?): WebSocketClient {
+        val c = newClient()
         clients += c
-        assertTrue(linked, "客户端连不上这台服务端（端口 $port）")
+        assertTrue(c.connectBlocking(10, TimeUnit.SECONDS), "客户端连不上这台服务端（端口 $port）")
+        assertTrue(awaitUntil { s.clientCount == 1 }, "服务端上挂了 ${s.clientCount} 条连接，这一条称不出交付台数")
         c.send(
             ScreenMessage(
                 t = MsgType.hello,

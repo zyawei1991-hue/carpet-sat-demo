@@ -8,7 +8,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * 扣子后端的形状。transportStream/transport 全程是假流 —— **单测不许真出网**（同 [ProvidersStreamTest] 的注入约定）。
+ * 扣子后端的形状。transportStream 全程是假流 —— **单测不许真出网**（同 [ProvidersStreamTest] 的注入约定）。
  *
  * 看护的是三件会出事的地方：
  *  1. 只认 `type=answer` 的增量 —— function_call / tool_response 那些是中间过程，交给用户会念出一堆工具日志；
@@ -88,7 +88,7 @@ class CozeProviderTest {
     @Test
     fun `历史按有限条数摊进 additional_messages`() {
         var sentBody = ""
-        val p = CozeProvider("t", "b", transport = { _, body, _ -> sentBody = body; "{}" })
+        val p = CozeProvider("t", "b", transportStream = { _, body, _, _ -> sentBody = body })
         val hist = listOf(ChatTurn("user", "第一问"), ChatTurn("assistant", "第一答"))
         runBlocking { p.complete("f", hist, "第二问") }
         assertTrue(sentBody.contains("\"content\":\"第一问\""))
@@ -138,14 +138,52 @@ class CozeProviderTest {
     }
 
     @Test
-    fun `非流式整段认 data 里 type answer 顶层 code 非零不算正文`() {
-        val ok = """{"code":0,"data":[{"type":"answer","content":"整段答。"},{"type":"verbose","content":"噪声"}]}"""
-        val pOk = CozeProvider("t", "b", transport = { _, _, _ -> ok })
-        assertEquals("整段答。", runBlocking { pOk.complete("f", emptyList(), "q") })
+    fun `积分用完和限流这两种失败说得下一步动作`() {
+        // 12-03 实测：免费版积分耗尽时流是 created → in_progress → chat.failed，
+        // failed 的 data 里带 last_error.code=4028；请求过密是 4009
+        val quota = listOf(
+            "event: conversation.chat.failed",
+            "data: {\"id\":\"7714\",\"last_error\":{\"code\":4028,\"msg\":\"Insufficient coze credits balance\"}}",
+        )
+        val p1 = CozeProvider("t", "b", transportStream = { _, _, _, onLine -> feed(quota, onLine) })
+        assertNull(runBlocking { p1.completeStream("f", emptyList(), "q") {} })
+        assertTrue((p1.lastError ?: "").contains("积分用完"))
 
-        val err = """{"code":72001210,"msg":"invalid token","data":[]}"""
-        val pErr = CozeProvider("t", "b", transport = { _, _, _ -> err })
+        val limited = listOf(
+            "event: conversation.chat.failed",
+            "data: {\"id\":\"7714\",\"last_error\":{\"code\":4009,\"msg\":\"API Request limit\"}}",
+        )
+        val p2 = CozeProvider("t", "b", transportStream = { _, _, _, onLine -> feed(limited, onLine) })
+        assertNull(runBlocking { p2.completeStream("f", emptyList(), "q") {} })
+        assertTrue((p2.lastError ?: "").contains("限流"))
+    }
+
+    @Test
+    fun `扣子用 HTTP 200 回错误码时说得清是哪一种`() {
+        // 实测限流回的是 `{"code":4009,"msg":"API Request limit"}`，状态码却是 200、正文不是 SSE
+        assertEquals(
+            "业务码 4009：API Request limit",
+            CozeProvider.apiErrorOf("""{"code":4009,"msg":"API Request limit","detail":{}}"""),
+        )
+        // code=0 是成功体，不当错误；非 JSON（真流的一行）也不当错误
+        assertNull(CozeProvider.apiErrorOf("""{"code":0,"msg":""}"""))
+        assertNull(CozeProvider.apiErrorOf("event: conversation.message.delta"))
+    }
+
+    @Test
+    fun `整段 complete 也走流式 一句不提前交`() {
+        val p = CozeProvider("t", "b", transportStream = { _, _, _, onLine ->
+            feed(listOf(delta("整段答。"), delta("第二句。"), "event: done\ndata: [DONE]"), onLine)
+        })
+        assertEquals("整段答。第二句。", runBlocking { p.complete("f", emptyList(), "q") })
+
+        // 扣子 v3 的 stream:false 不等生成完（实测只回 status=in_progress、没正文），
+        // 所以自检那条 complete 不能再走非流式，否则永远报「没答上来」
+        val pErr = CozeProvider("t", "b", transportStream = { _, _, _, onLine ->
+            feed(listOf("event: error\ndata: {\"code\":72001210,\"message\":\"invalid token\"}"), onLine)
+        })
         assertNull(runBlocking { pErr.complete("f", emptyList(), "q") })
+        assertTrue((pErr.lastError ?: "").contains("扣子报错"))
     }
 
     @Test

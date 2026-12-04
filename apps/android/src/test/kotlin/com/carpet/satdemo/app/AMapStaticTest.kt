@@ -55,31 +55,75 @@ class AMapStaticTest {
     }
 
     @Test
-    fun `每个标记各一段且标签已净化`() {
+    fun `所有标记挤在一个markers参数里用竖线分组`() {
         val url = AMapStatic.requestUrl(
             key,
             listOf(
-                AMapStatic.Marker(vehicle, "车", AMapStatic.COLOR_VEHICLE), // 中文标签要裁成兜底 A
+                AMapStatic.Marker(vehicle, "车", AMapStatic.COLOR_VEHICLE), // 中文只留一个字
                 AMapStatic.Marker(dest, "D", AMapStatic.COLOR_DEST),
             ),
             null,
         )!!
-        assertEquals(2, Regex("&markers=").findAll(url).count(), "两个标记应是两段 markers=")
-        assertFalse(url.contains("车"), "中文标签不该进 URL")
-        assertTrue(url.contains("mid,${AMapStatic.COLOR_VEHICLE},A:"), "非法标签应净化为 A")
-        assertTrue(url.contains("mid,${AMapStatic.COLOR_DEST},D:"))
+        // 实测：重复 &markers= 参数高德只认其中一颗（回 200/png 但图上少点），必须 | 分组
+        assertEquals(1, Regex("&markers=").findAll(url).count(), "markers 只该有一段：$url")
+        val seg = url.substringAfter("&markers=")
+        assertEquals(2, seg.split("|").size, "两个标记应是两组：$seg")
+        assertTrue(seg.contains("mid,${AMapStatic.COLOR_VEHICLE},车:"), "单个中文字标签要原样留下：$seg")
+        assertTrue(seg.contains("|mid,${AMapStatic.COLOR_DEST},D:"))
+    }
+
+    /**
+     * 12-03 本机 curl 级称出来的：`paths=` 这一参数现在一律被判 20003（连官方文档自己那条示例
+     * 连同它贴的 key 也一样），而 `markers=` 正常回 png。所以这条 URL 里**一个 paths= 都不该有**，
+     * 路线改用沿路小点表达。这条钉住"别又把它加回去，加了整张图就没了"。
+     */
+    @Test
+    fun `URL 不含 paths`() {
+        val url = AMapStatic.requestUrl(
+            key,
+            listOf(AMapStatic.Marker(vehicle, "C")),
+            AMapStatic.Path(listOf(vehicle, GeodeticPosition.of(30.277, 120.157), dest)),
+        )!!
+        assertFalse(url.contains("paths="), "paths 会被高德判 20003，绝不能进 URL：$url")
+        assertTrue(url.contains("small,${AMapStatic.COLOR_ROUTE},:"), "路线应以小点 markers 出现：$url")
+    }
+
+    /** 实测 8 位（带 alpha）颜色直接 20003，6 位才回图——这条钉住颜色写法 */
+    @Test
+    fun `颜色必须是六位十六进制`() {
+        val url = AMapStatic.requestUrl(
+            key,
+            listOf(AMapStatic.Marker(vehicle, "C"), AMapStatic.Marker(dest, "D")),
+            AMapStatic.Path(listOf(vehicle, GeodeticPosition.of(30.277, 120.157), dest)),
+        )!!
+        Regex("0x[0-9a-fA-Z]+").findAll(url).forEach { m ->
+            assertEquals(8, m.value.length, "颜色段应是 0x + 6 位（共 8 字符），实得 ${m.value}")
+        }
+    }
+
+    /** 文档写死标注最大 10 个；超了整条请求被判错，所以拼 URL 时自己夹 */
+    @Test
+    fun `标记总数不超十个`() {
+        val many = (0 until 24).map { i ->
+            GeodeticPosition.of(30.274100 + i * 0.00001, 120.155100 + i * 0.00001)
+        }
+        val labeled = many.take(4).map { AMapStatic.Marker(it, "C") }
+        val url = AMapStatic.requestUrl(key, labeled, AMapStatic.Path(many))!!
+        val points = url.substringAfter("&markers=").split("|").sumOf { it.substringAfter(":").split(";").size }
+        assertEquals(AMapStatic.MAX_MARKERS, points, "markers 点数应正好夹在上限")
+        assertTrue(url.length < 800, "URL 长 ${url.length}，没必要这么长")
     }
 
     @Test
-    fun `折线用下划线连点`() {
-        val url = AMapStatic.requestUrl(
-            key,
-            emptyList(),
-            AMapStatic.Path(listOf(vehicle, dest)),
-        )!!
-        val paths = url.substringAfter("&paths=")
-        assertTrue(paths.contains("_"), "paths 内点应以 _ 分隔")
-        assertTrue(paths.startsWith("6,${AMapStatic.COLOR_ROUTE},0xcc:"))
+    fun `取中间点不留首尾`() {
+        val two = listOf(vehicle, dest)
+        assertEquals(emptyList<com.carpet.satdemo.core.protocol.GeodeticPosition>(), AMapStatic.sample(two),
+            "首尾留给带标签的起点/终点标记，不重复占配额")
+        val many = (0 until 300).map { i -> GeodeticPosition.of(30.27 + i * 0.0001, 120.15 + i * 0.0001) }
+        val picked = AMapStatic.sample(many)
+        assertEquals(AMapStatic.MAX_BREADCRUMBS, picked.size)
+        assertTrue(many.first() !in picked && many.last() !in picked, "首尾不该出现在小点里")
+        assertEquals(3, AMapStatic.sample(many, 3).size)
     }
 
     @Test

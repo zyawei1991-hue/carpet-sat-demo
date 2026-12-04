@@ -206,4 +206,34 @@ class RoutePlanningTest {
             a.release()
         }
     }
+
+    /**
+     * 拍板③（owner 12-03 拍了「导航跳页选 ③」）：真路线起导航那一拍，App 顺带把屏翻到导航页；
+     * 演示折线那一档**不许抢页** —— 人正在看别的页时，一条写死的折线没资格把屏拽走。
+     * 这条称的是"发没发那一帧"（`dialog.action=nav`），屏到底切没切归现场验收单 S8 那条称。
+     */
+    @Test
+    fun `真路线带跳页，演示折线不抢页`() {
+        val a = app(fetcher = { okBody })
+        try {
+            a.withHangzhouFix()
+            a.planRoute(dest, "车位")
+            a.settle()
+            val jumps = { a.status.value.log.count { it.contains("dialog.action") } }
+            assertEquals("算成真路线却没让屏跳页：${a.status.value.log}", 1, jumps())
+
+            a.stopNav()
+            a.startDemoNav()
+            assertEquals("演示折线也去抢屏的页了：${a.status.value.log}", 1, jumps())
+
+            // 上一轮还在跑时再点一次：不许静默返回（owner 那句"点了没反应"），要说清怎么换
+            a.startDemoNav()
+            assertTrue(
+                "重复起导航时什么都没提示：snack=${a.snack.value}",
+                a.snack.value?.contains("已经有一段在跑") == true,
+            )
+        } finally {
+            a.release()
+        }
+    }
 }

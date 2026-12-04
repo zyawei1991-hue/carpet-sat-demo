@@ -28,7 +28,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
  *  - 不可逆动作（SOS、远程熄火）不住在扣子里。命中的永远是本地 [SkillRegistry]，
  *    扣子只接「本机技能没接上的那部分」，车控、扣费不经它决定。
  *
- * 传输从外面注入（[transportStream]/[transport]）：单测喂假 SSE 就能验请求形状与解析，不需要真出网，
+ * 传输从外面注入（[transportStream]）：单测喂假 SSE 就能验请求形状与解析，不需要真出网，
  * 和 [OpenAiCompatProvider] 同一条「桌面彩排台和手机跑同一份代码」的约束 —— HTTP 只走 OkHttp，
  * 不许用 Android 没有的 `java.net.http`（AppRuntime 在 onCreate 就装配这个类，用错包是点开即闪退）。
  */
@@ -38,11 +38,9 @@ class CozeProvider(
     private var apiBase: String = DEFAULT_BASE,
     private val userId: String = DEFAULT_USER,
     private val timeout: Duration = Duration.ofSeconds(20),
-    /** 逐行回调 SSE。测试喂假流；放在 transport 前面是为了和 [OpenAiCompatProvider] 的参数次序一致 */
+    /** 逐行回调 SSE。测试喂假流 */
     private val transportStream: (url: String, body: String, headers: Map<String, String>, onLine: (String) -> Unit) -> Unit =
         { u, b, h, onLine -> streamPost(u, b, h, timeout.toMillis(), onLine) },
-    private val transport: (url: String, body: String, headers: Map<String, String>) -> String =
-        { u, b, h -> post(u, b, h, timeout.toMillis()) },
 ) : AiProvider {
 
     override val label: String get() = if (botId.isBlank()) "扣子智能体" else "扣子·${botId.takeLast(6)}"
@@ -77,28 +75,10 @@ class CozeProvider(
             error = "扣子没配齐（令牌 / Bot ID 少一项）"
             return null
         }
-        return withContext(Dispatchers.IO) {
-            val headers = headers()
-            val body = body(facts, history, question, persona, stream = false)
-            val raw = try {
-                transport(url(), body, headers)
-            } catch (e: HttpStatusException) {
-                error = "扣子 HTTP ${e.code}：${e.snippet.ifBlank { "没给正文" }}"
-                return@withContext null
-            } catch (e: Exception) {
-                error = reasonOf(e)
-                return@withContext null
-            }
-            // 非流式这一趟：整段 JSON 里找 answer 消息拼起来（v3 的回复在 additional_messages / 需另拉 history，
-            // demo 主用流式，这里保底能吃就能用；解析不出退 null，让网关的本机话术兜底，不假装成功）
-            val text = parseWhole(raw)
-            if (text.isNullOrEmpty()) {
-                error = "扣子回了但不是能认的正文（可能没发布、没开 Agent-as-API，或鉴权过期）"
-                return@withContext null
-            }
-            error = null
-            text
-        }
+        // 整段也走流式那一趟：扣子 v3 的 `stream:false` 不等生成完就返回，实测整段里只有
+        // `data.status="in_progress"`、一个正文字节都没有（12-03 手机自检报「不是能认的正文」就是这么来的）。
+        // onSentence 给空实现 = 一句都不提前交，等它跑完拿全文，和改造前 [complete] 的对外语义一致。
+        return completeStream(facts, history, question, persona, onSentence = {})
     }
 
     /**
@@ -148,7 +128,12 @@ class CozeProvider(
             val text = acc.toString().trim()
             when {
                 failure != null -> {
-                    error = reasonOf(failure as? Exception ?: Exception(failure))
+                    // HTTP 状态单独说：限流/鉴权这类是 200 带错误码或非 2xx，和超时/DNS 的下一步动作完全不同
+                    error = if (failure is HttpStatusException) {
+                        "扣子 HTTP ${failure.code}：${failure.snippet.ifBlank { "没给原因" }}"
+                    } else {
+                        reasonOf(failure as? Exception ?: Exception(failure))
+                    }
                     // 半句已出：把前半截交回去（不重打整段），一句没出则交回 null 让网关兜本机话术
                     if (emitted) text.takeIf { it.isNotEmpty() } else null
                 }
@@ -213,21 +198,27 @@ class CozeProvider(
         (obj["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
     }.getOrNull()
 
-    /** 非流式那一趟从整段里捞 answer：认 v3 的 `data.additional_messages[]`（每条带 type/content） */
-    private fun parseWhole(raw: String): String? = runCatching {
-        val obj = json.parseToJsonElement(raw) as? JsonObject ?: return null
-        // 顶层 code≠0 是业务失败（鉴权/参数），不当正文
-        ((obj["code"] as? JsonPrimitive)?.content)?.let { if (it != "0") return null }
-        val arr = obj["data"] as? kotlinx.serialization.json.JsonArray ?: return null
-        arr.filterIsInstance<JsonObject>()
-            .filter { (it["type"] as? JsonPrimitive)?.content == "answer" }
-            .mapNotNull { (it["content"] as? JsonPrimitive)?.content?.takeIf { c -> c.isNotBlank() } }
-            .lastOrNull()
-    }.getOrNull()
-
+    /**
+     * `conversation.chat.failed` 的 data 里带的是 `last_error:{code,msg}` —— 实测两种：
+     * 4028 是积分用完、4009 是请求过密被限流。原样贴 JSON 现场读不出下一步动作（等刷新、升级付费、
+     * 还是改代码），所以这两个码翻成人话，其余仍照 payload 报。
+     *
+     * 4028 那句里的「每天登录领 120」是 owner 12-04 给的口径（不是我从报错里读出来的），
+     * 所以下一步动作写的是"去扣子领当天积分"而不是"等明天"——领之前等是等不来的。
+     */
     private fun failedLine(payload: String): String {
+        val o = runCatching { json.parseToJsonElement(payload) as? JsonObject }.getOrNull()
+        val err = o?.get("last_error") as? JsonObject
+        val code = (err?.get("code") as? JsonPrimitive)?.content
+        val known = when (code) {
+            "4028" -> "扣子当天积分用完了（每天登录领 120）：去扣子领一下，或升级付费版"
+            "4009" -> "扣子把这个请求限流了（请求太频繁），稍等一下再问"
+            null -> null
+            else -> "扣子报错 $code：${(err?.get("msg") as? JsonPrimitive)?.content ?: "没给原因"}"
+        }
+        if (known != null) return known
+        // JsonNull 上取 content 会抛，这里照旧兜住：认不出原因就贴原文前 80 字，不许把解析异常冒到流式回调里
         val msg = runCatching {
-            val o = json.parseToJsonElement(payload) as? JsonObject
             (o?.get("message") ?: o?.get("error_message"))?.jsonPrimitive?.content
         }.getOrNull()
         return "扣子报错：${msg ?: payload.take(80).replace('\n', ' ')}"
@@ -265,17 +256,13 @@ class CozeProvider(
 
         private fun escape(s: String): String = OpenAiCompatProvider.escape(s)
 
-        private fun post(url: String, body: String, headers: Map<String, String>, readMs: Long): String {
-            val builder = Request.Builder().url(url).post(body.toRequestBody("application/json".toMediaType()))
-            headers.forEach { (k, v) -> builder.header(k, v) }
-            val call = client.newBuilder().readTimeout(readMs.coerceIn(1_000, 60_000), TimeUnit.MILLISECONDS)
-                .build().newCall(builder.build())
-            call.execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw HttpStatusException(resp.code, text.take(160).replace('\n', ' '))
-                return text
-            }
-        }
+        /** 非流错误体里的业务码：`{"code":4009,"msg":"API Request limit"}` → 「业务码 4009：API Request limit」 */
+        internal fun apiErrorOf(text: String): String? = runCatching {
+            val obj = json.parseToJsonElement(text) as? JsonObject ?: return null
+            val code = (obj["code"] as? JsonPrimitive)?.content ?: return null
+            if (code == "0") return null
+            "业务码 $code：${(obj["msg"] as? JsonPrimitive)?.content?.ifBlank { "没给原因" } ?: "没给原因"}"
+        }.getOrNull()
 
         private fun streamPost(
             url: String,
@@ -291,6 +278,13 @@ class CozeProvider(
             call.execute().use { resp ->
                 if (!resp.isSuccessful) {
                     throw HttpStatusException(resp.code, resp.body?.string().orEmpty().take(160).replace('\n', ' '))
+                }
+                // 扣子失败也回 HTTP 200，只是正文是一坨 JSON 而不是流（12-03 实测限流：
+                // `{"code":4009,"msg":"API Request limit"}`）。不认这一层，界面只能说「回了空正文」，
+                // 现场分不清是限流、额度、Bot 没发布还是鉴权过期 —— 这几种下一步动作完全不同。
+                if (!resp.header("Content-Type").orEmpty().contains("text/event-stream")) {
+                    val text = resp.body?.string().orEmpty()
+                    throw HttpStatusException(resp.code, apiErrorOf(text) ?: text.take(160).replace('\n', ' '))
                 }
                 val src = resp.body?.source() ?: return
                 src.use {

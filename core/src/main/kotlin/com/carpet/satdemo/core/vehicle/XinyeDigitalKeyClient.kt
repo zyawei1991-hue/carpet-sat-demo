@@ -53,6 +53,16 @@ data class XinyeCredentials(
 
 enum class XinyeInstruction(val wire: String) {
     ENGINE_STOP("ENGINE STOP"),
+
+    /** 解锁：文档正文列了这项，但没给正式枚举写法，先按 `ENGINE STOP` 的空格口径发 */
+    UNLOCK("UNLOCK"),
+
+    /**
+     * 锁门的两套写法。合作方文档表格里写 `LOCK DOOR`、示例里写 `LOCK`（评估 §2.3 那条口径不一），
+     * 对方没澄清前，界面上留一颗切换钮，现场一发就知道哪个被接受。
+     */
+    LOCK_DOOR("LOCK DOOR"),
+    LOCK("LOCK"),
 }
 
 enum class XinyeFailureKind { Network, Http, Auth, Rejected, Receipt, Protocol, RateLimited, Cancelled }
