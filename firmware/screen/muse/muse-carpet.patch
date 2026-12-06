@@ -12430,10 +12430,10 @@ index 0000000..a5026ef
 +void carpet_nav_dump(void);
 diff --git a/esp32/components/muse/carpet/carpet_page.c b/esp32/components/muse/carpet/carpet_page.c
 new file mode 100644
-index 0000000..9082e28
+index 0000000..3df1ec1
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_page.c
-@@ -0,0 +1,2351 @@
+@@ -0,0 +1,2354 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -13076,7 +13076,8 @@ index 0000000..9082e28
 +/* 只有"不正常"的呼救才抢强调色 —— 正常那一值不该一直晃人眼。 */
 +static uint32_t field_color(int field, const carpet_state_view_t *s, bool live)
 +{
-+    if (field == F_SOS && s->sos[0] && strcmp(s->sos, "正常") != 0) return COLOR_ACCENT;
++    if (field == F_SOS && s->sos[0] && strcmp(s->sos, "正常") != 0 &&
++        strcmp(s->sos, "—") != 0) return COLOR_ACCENT;   /* 占位"—"不算呼救，不上强调色 */
 +    return live ? COLOR_TEXT : COLOR_DIM;
 +}
 +
@@ -13438,8 +13439,10 @@ index 0000000..9082e28
 +    if (muse_ui_dark()) return;
 +    carpet_state_view_t st;
 +    carpet_link_state(&st);
-+    /* SOS 布防/待发/已发：四手势全冻结，屏上只有 SOS 进度。"正常"以外的值都算进行中。 */
-+    if (st.sos[0] && strcmp(st.sos, "正常") != 0) {
++    /* SOS 布防/待发/已发：四手势全冻结，屏上只有 SOS 进度。"正常"以外的值都算进行中；
++     * 唯独占位符"—"不算 —— 它是"这一帧没带 sos/级别不认识"（carpet_link.c kv_lookup 落默认），
++     * 而 on_state 是整帧替换，导航这类局部帧一过 sos 就成"—"，冻了手势长按回主页就死了（12-06 实称）。 */
++    if (st.sos[0] && strcmp(st.sos, "正常") != 0 && strcmp(st.sos, "—") != 0) {
 +        ESP_LOGI(TAG, "SOS 进行中（%s），四手势冻结", st.sos);
 +        return;
 +    }
