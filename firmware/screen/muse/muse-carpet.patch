@@ -12430,10 +12430,10 @@ index 0000000..a5026ef
 +void carpet_nav_dump(void);
 diff --git a/esp32/components/muse/carpet/carpet_page.c b/esp32/components/muse/carpet/carpet_page.c
 new file mode 100644
-index 0000000..adfed0a
+index 0000000..9082e28
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_page.c
-@@ -0,0 +1,2339 @@
+@@ -0,0 +1,2351 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -13343,14 +13343,15 @@ index 0000000..adfed0a
 +/* ---------- 触摸手势：B 的四方向 ---------- */
 +
 +/*
-+ * docs/ROUND-SCREEN-GESTURES.md（owner 2026-11-13 拍「以 B 为准」），一次触摸只认一个动作：
-+ *   下拉 ≥60px → 场景环（ring 格，picker）
-+ *   上滑 ≥60px → 功能层（func 格，当前场景那一页）
-+ *   左滑 ≥60px → 设置（Muse 那格）
-+ *   右滑 ≥60px → 氛围（amb 格；已在氛围则在这几页间轮换）
-+ *   单击空处   → 回脸（兜底；脸/设置那两格的点击归 Muse 自己）
++ * docs/ROUND-SCREEN-GESTURES.md（owner 2026-11-13 拍「以 B 为准」；2026-12-05 用户报
++ * 「任一划动都回 avatar」P0 拍板改主页手势），一次触摸只认一个动作：
++ *   脸那格：下拉 ≥60px → 场景环（ring 格，picker）；上滑 → 功能层；左滑 → 设置；右滑 → 氛围
++ *   外页：横滑只有氛围右滑仍轮换 时钟↔相册，其余横/竖滑不动作 —— 不再回中心脸
++ *   长按 ≥800ms 且位移 <24px → 回中心 Avatar（唯一显式的主页手势；带位移算慢拖不认）
++ *   单击空处：外页不动作（原「回脸」兜底随中心枢纽一起撤）；脸那格仍进对话
 + * 位移优先于时长，横滑优先于竖滑。60px 约 5.7mm（266dpi），是算出来的，
-+ * 还没在真玻璃上称过。长按 B 没派导航动作（SOS 圆钮那条不适用：这屏没有圆钮），只判不发。
++ * 还没在真玻璃上称过。原来「外页任何划动/点空处都回脸 + <60px 的小划按单击回脸」
++ * 就是用户报的「任一划动都回 avatar」的根。
 + *
 + * 互斥（B §2.1）：SOS 布防/待发/已发四手势全冻结；对话中上下滑保留、左右滑忽略；
 + * 熄屏全无效。这三道在 gesture_settle / drag_timer 里判。
@@ -13362,6 +13363,9 @@ index 0000000..adfed0a
 + */
 +#define SWIPE_MIN_PX  SC(60)
 +#define LONG_PRESS_MS 800
++/* 长按（主页手势）允许的最大位移。按住够久但手指滑出这个圈的算"慢拖"，不当主页手势：
++ * 24px 以下才是"按着不走"，24~60px 的慢拖两不算（既非单击也非长按），防误触。 */
++#define HOLD_MAX_MOVE_PX  SC(24)
 +
 +static lv_indev_t *s_ptr;
 +static bool s_down;
@@ -13451,9 +13455,9 @@ index 0000000..adfed0a
 +    case G_SWIPE_X:
 +        if (talking) { ESP_LOGI(TAG, "对话中，左右滑忽略"); return; }
 +        if (s_tile != 0) {
-+            /* owner 2026-11-14：Avatar 是中心枢纽。在任何外页横滑都先回中心脸，
-+             * 不再按绝对方向跳到对侧外页（那会跳过中心）。唯一例外：氛围页右滑
-+             * 仍是时钟/相册/照片轮换（留在氛围、不穿中心）。 */
++            /* 拍板 2026-12-05（P0-1）：外页横滑不再回中心脸 —— 用户报「任一划动都回
++             * avatar」，回主页只认长按（见 G_HOLD），划动各留各层。唯一保留：氛围页
++             * 右滑仍是时钟/相册轮换（owner 2026-11-14/12-01 的例外，留在氛围、不穿中心）。 */
 +            if (dx > 0 && s_tile == 4) {
 +                /* 12-01 owner 实测「相册找不到入口」：轮换里夹着 gallery 这张占位页
 +                 *（写着"还没接上"），把真相册挡在它后面。轮换收敛成 时钟↔相册 两页；
@@ -13463,8 +13467,7 @@ index 0000000..adfed0a
 +                nav_to(next);
 +                ESP_LOGI(TAG, "氛围页右滑 → 轮换到 %s", PAGE_NAMES[next]);
 +            } else {
-+                nav_to(PG_FACE);
-+                ESP_LOGI(TAG, "外页横滑 → 回中心 Avatar");
++                ESP_LOGI(TAG, "外页横滑：不动作（回主页=长按）");
 +            }
 +            break;
 +        }
@@ -13480,23 +13483,28 @@ index 0000000..adfed0a
 +        break;
 +    case G_SWIPE_Y:
 +        if (s_tile != 0) {
-+            /* 外页竖滑也先回中心脸，不跳到对侧外页（owner 2026-11-14）。 */
-+            nav_to(PG_FACE);
-+            ESP_LOGI(TAG, "外页竖滑 → 回中心 Avatar");
++            /* 拍板 2026-12-05（P0-1）：外页竖滑不回中心脸（原中心枢纽路由已撤）。 */
++            ESP_LOGI(TAG, "外页竖滑：不动作（回主页=长按）");
 +            break;
 +        }
 +        if (dy > 0) { nav_to(PG_PICKER);   ESP_LOGI(TAG, "下拉 → 场景环"); }
 +        else        { nav_to(s_scene_pg);  ESP_LOGI(TAG, "上滑 → 功能层（%s）", PAGE_NAMES[s_scene_pg]); }
 +        break;
 +    case G_HOLD:
-+        /* B 没给长按派导航动作（SOS 圆钮那条不适用：这屏没有圆钮）。只判不发。 */
-+        ESP_LOGI(TAG, "长按：B 未派动作，不动");
-+        break;
-+    default:   /* G_TAP：点空处回脸（兜底）。设置那一格的点击归 Muse 自己。 */
-+        if (s_tile == 2 || s_tile == 3 || s_tile == 4) {
++        /* 拍板 2026-12-05（P0-1）：长按是唯一显式的主页手势 —— 外页按住 ≥800ms、
++         * 位移 < HOLD_MAX_MOVE_PX 回中心脸；位移大了算慢拖，不当主页手势。
++         * 原「长按空转」的待拍板项（SCREEN-UX-FIX §4）就此落定。 */
++        if (s_tile != 0 && abs(dx) < HOLD_MAX_MOVE_PX && abs(dy) < HOLD_MAX_MOVE_PX) {
 +            nav_to(PG_FACE);
-+            ESP_LOGI(TAG, "单击空处 → 回脸");
-+        } else if (s_tile == 0) {
++            ESP_LOGI(TAG, "长按 → 回中心 Avatar（唯一主页手势）");
++        } else {
++            ESP_LOGI(TAG, "长按：不动（%s）",
++                     s_tile == 0 ? "已在主页" : "带位移，按慢拖防误触处理");
++        }
++        break;
++    default:   /* G_TAP：外页点空处不动作 —— 原「回脸」兜底随中心枢纽一起撤（拍板 2026-12-05）。
++                * 设置那一格的点击归 Muse 自己。 */
++        if (s_tile == 0) {
 +            /* B §1：点 Avatar。有未读守护事件 → 先播报那一句，念完由 carpet_link
 +             * 的 hold 到期处自动请求进对话；没事件（或正念半句念不动）→ 直接进对话。
 +             * 立记号，采集任务下一拍走和唤醒词同一条 talk_to_phone（闸一道都不放宽）。
@@ -13552,8 +13560,12 @@ index 0000000..adfed0a
 +        lv_obj_t *at = active_tile_obj();
 +        /* 圆点也算控件：那一格由 dot_clicked_cb 自己跳，抬手别再判单击。 */
 +        s_on_control = (at && hits_control(at, &p, at)) || muse_ui_dot_hit(p.x, p.y);
-+        ESP_LOGI(TAG, "按下 (%d,%d) 格=%d 页=%s", p.x, p.y, (int)s_tile,
-+                 s_tile >= 2 ? PAGE_NAMES[s_pg] : (s_tile == 0 ? "face" : "settings"));
++        /* 在控件 一并列进按下行（gesture_log.py 的 RX_PRESS 是前缀匹配，不挑这条尾巴）：
++         * 「点了没反应」三判一 —— 在控件=1 且副行出反馈=点击已通、卡没变是手机侧的事；
++         * 在控件=0 = 命中测试没认出控件（贴坐标来查）；都没出现=这条按压根没进来。 */
++        ESP_LOGI(TAG, "按下 (%d,%d) 格=%d 页=%s 在控件=%d", p.x, p.y, (int)s_tile,
++                 s_tile >= 2 ? PAGE_NAMES[s_pg] : (s_tile == 0 ? "face" : "settings"),
++                 (int)s_on_control);
 +        return;
 +    }
 +    if (s_down) {
@@ -13576,7 +13588,7 @@ index 0000000..adfed0a
 +        if (!down) {
 +            s_down = false;
 +            s_bench = false;
-+            gesture_settle();   /* 四方向从任何一格都判；互斥/回脸在 settle 里分 */
++            gesture_settle();   /* 四方向从任何一格都判；互斥/主页手势（长按）在 settle 里分 */
 +        }
 +    }
 +}
@@ -15996,7 +16008,7 @@ index 677df36..0978684 100644
          strlcpy(out->detail, "Connects when you talk", sizeof(out->detail));
      }
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..22f9e3d 100644
+index 7c579bb..0abfc63 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -48,6 +48,29 @@
@@ -16236,7 +16248,7 @@ index 7c579bb..22f9e3d 100644
  /*
   * Console-only commands; false for setup commands. Their buffers are taken
   * per command: without PSRAM, static ones would hold internal RAM for good.
-@@ -892,6 +1014,490 @@ static bool console_command(char *line, bool whole)
+@@ -892,6 +1014,493 @@ static bool console_command(char *line, bool whole)
          }
          return true;
      }
@@ -16501,7 +16513,8 @@ index 7c579bb..22f9e3d 100644
 +        return true;
 +    }
 +    /* `>gestfrom <dir>`：和 >gest 同一条判定路，但不先回脸——从当前格起判。
-+     * 称「外页划动回中心」（owner 2026-11-14）：先 >gestfrom 到外页，再 >gestfrom 划一下。 */
++     * 12-05 起外页划动不回中心（拍板见 carpet_page.c 头注），这里主要称
++     * 「外页划动不动作」「长按回主页」：先 >dot 到外页，再 >gestfrom 划/按。 */
 +    if (!strncmp(line, "gestfrom", 8) && (line[8] == '\0' || line[8] == ' ')) {
 +        const char *rest = line + 8;
 +        while (*rest == ' ') rest++;
@@ -16510,8 +16523,9 @@ index 7c579bb..22f9e3d 100644
 +        else if (!strcmp(rest, "up"))    carpet_page_gesture_bench_from(0, -80, 120);
 +        else if (!strcmp(rest, "down"))  carpet_page_gesture_bench_from(0, 80, 120);
 +        else if (!strcmp(rest, "tap"))   carpet_page_gesture_bench_from(0, 0, 120);
++        else if (!strcmp(rest, "hold"))  carpet_page_gesture_bench_from(0, 0, 900);
 +        else {
-+            printf("@gestfrom 只认 left / right / up / down / tap（从当前格判，不回脸）\n");
++            printf("@gestfrom 只认 left / right / up / down / tap / hold（从当前格判，不回脸）\n");
 +            fflush(stdout);
 +            return true;
 +        }
@@ -16561,9 +16575,10 @@ index 7c579bb..22f9e3d 100644
 +        while (*rest == ' ') rest++;
 +        int n = rest[0] ? rest[0] - '0' : 0;
 +        if (rest[1] || n < 1 || n > 4 || !muse_ui_bench_dot(n)) {
-+            printf("@dot 只认 1 设置 / 2 功能 / 3 场景环 / 4 氛围（点不到的会说）\n");
++            printf("@dot 只认 1 设置 / 2 功能 / 3 场景环 / 4 氛围\n");
 +        } else {
-+            printf("@dot %d 已点\n", n);
++            /* 只是记号：LVGL 任务 0.25s 内落地（chrome tick），落不落得成看那颗点显不显。 */
++            printf("@dot %d 已记，tick 落地\n", n);
 +        }
 +        fflush(stdout);
 +        return true;
@@ -16727,7 +16742,7 @@ index 7c579bb..22f9e3d 100644
      bool reset = !strcmp(line, "power.reset");
      if (reset || !strcmp(line, "power")) {
          if (reset) {
-@@ -926,6 +1532,12 @@ static bool console_command(char *line, bool whole)
+@@ -926,6 +1535,12 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_page(!strcmp(line, "ui=settings"));
          return true;
      }
@@ -16740,7 +16755,7 @@ index 7c579bb..22f9e3d 100644
      if (!strncmp(line, "ui.settings=", 12)) {
          if (muse_settings_ui_bench_open(line + 12)) {
              muse_ui_bench_page(true);
-@@ -935,6 +1547,10 @@ static bool console_command(char *line, bool whole)
+@@ -935,6 +1550,10 @@ static bool console_command(char *line, bool whole)
          }
          return true;
      }
@@ -16751,7 +16766,7 @@ index 7c579bb..22f9e3d 100644
  #endif
      if (!strncmp(line, "face=", 5)) {
          set_face(line + 5);
-@@ -1020,7 +1636,7 @@ esp_err_t muse_input_start(QueueHandle_t queue)
+@@ -1020,7 +1639,7 @@ esp_err_t muse_input_start(QueueHandle_t queue)
          return ESP_FAIL;
      }
      /* Bench-test and setup console; the input still works if it can't start. */
@@ -16760,7 +16775,7 @@ index 7c579bb..22f9e3d 100644
      return ESP_OK;
  }
  
-@@ -1028,3 +1644,8 @@ void muse_input_request_power_off(void)
+@@ -1028,3 +1647,8 @@ void muse_input_request_power_off(void)
  {
      s_power_off_requested = true;
  }
@@ -17876,7 +17891,7 @@ index 394a4fc..b82f10b 100644
 +bool muse_settings_ui_bench_hatch_test(void);
  #endif
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 4a98f64..7799ffb 100644
+index 4a98f64..e4dd629 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
 @@ -43,6 +43,9 @@
@@ -18001,7 +18016,7 @@ index 4a98f64..7799ffb 100644
          face = s_face;
      }
  
-@@ -1275,6 +1351,52 @@ static void on_image_clicked(lv_event_t *e)
+@@ -1275,6 +1351,70 @@ static void on_image_clicked(lv_event_t *e)
      image_hide_locked();
  }
  
@@ -18041,20 +18056,38 @@ index 4a98f64..7799ffb 100644
 +}
 +
 +/* `>dot <n>` 台架口：给那颗圆点发一次 CLICKED，走的是和真手指同一个
-+ * dot_clicked_cb —— 用来证「点圆点翻页不再被拉回脸」（1 设置 2 功能 3 场景环 4 氛围）。 */
++ * dot_clicked_cb —— 用来证「点圆点翻页不再被拉回脸」（1 设置 2 功能 3 场景环 4 氛围）。
++ * 这里**只立记号**：解析跑在串口任务，跨线程发 LVGL 事件会在渲染中途 invalidate
++ * （lv_refr.c:286 abort，12-05 实拍真撞过一次）；落地在 update_chrome 的 LVGL 任务里。 */
++static volatile int s_bench_dot = -1;   /* 0 无；1..4 = 那颗圆点 */
++
 +bool muse_ui_bench_dot(int idx)
 +{
-+    if (idx < 0 || idx >= DOT_COUNT || !s_dots[idx]) return false;
-+    if (lv_obj_has_flag(s_dots[idx], LV_OBJ_FLAG_HIDDEN)) return false;
-+    lv_obj_send_event(s_dots[idx], LV_EVENT_CLICKED, NULL);
++    if (idx < 1 || idx >= DOT_COUNT) return false;
++    s_bench_dot = idx;
 +    return true;
++}
++
++/* LVGL task only：把 >dot 记的号在圆点可见性刷新完的同一帧里落地。
++ * 落在 update_chrome 的圆点循环**之后**，hidden 状态就是这一帧的。 */
++static void bench_dot_pending(void)
++{
++    int idx = s_bench_dot;
++    if (idx < 0) {
++        return;
++    }
++    s_bench_dot = -1;
++    lv_obj_t *d = (idx < DOT_COUNT) ? s_dots[idx] : NULL;
++    if (d && !lv_obj_has_flag(d, LV_OBJ_FLAG_HIDDEN)) {
++        lv_obj_send_event(d, LV_EVENT_CLICKED, NULL);
++    }
 +}
 +#endif
 +
  #if CONFIG_MUSE_WATCHER_CAMERA
  static void on_camera_hint_clicked(lv_event_t *e)
  {
-@@ -1313,10 +1435,10 @@ static void update_control_hints(muse_mode_t mode)
+@@ -1313,10 +1453,10 @@ static void update_control_hints(muse_mode_t mode)
  {
      if (!s_ptt_hint) return;
      /* Don't obscure settings rows/keyboards with floating physical icons. */
@@ -18069,7 +18102,7 @@ index 4a98f64..7799ffb 100644
      static int last_mode = -1;
      if ((int)mode != last_mode) {
          color_mic(s_ptt_hint, mode == MUSE_MODE_LISTENING ? 0x64d4ff : 0x80bfff);
-@@ -1335,15 +1457,36 @@ static void build_overlays(void)
+@@ -1335,15 +1475,36 @@ static void build_overlays(void)
      lv_obj_t *scr = lv_screen_active();
  
      /* Page dots. */
@@ -18109,7 +18142,7 @@ index 4a98f64..7799ffb 100644
          s_dots[i] = d;
      }
  
-@@ -1450,6 +1593,18 @@ bool muse_ui_dark(void)
+@@ -1450,6 +1611,18 @@ bool muse_ui_dark(void)
      return s_dark;
  }
  
@@ -18128,7 +18161,7 @@ index 4a98f64..7799ffb 100644
  /* Returns true while asleep (skip rendering). */
  static bool update_sleep(void)
  {
-@@ -1482,6 +1637,11 @@ static bool update_sleep(void)
+@@ -1482,6 +1655,11 @@ static bool update_sleep(void)
                  target = s_preview_brightness;
              }
          }
@@ -18140,7 +18173,7 @@ index 4a98f64..7799ffb 100644
          apply_brightness(target);
      }
      return s_dark;
-@@ -1514,19 +1674,55 @@ static void update_chrome(float now)
+@@ -1514,19 +1692,58 @@ static void update_chrome(float now)
      s_next_settings_tick = now + SETTINGS_TICK_S;
  
      if (s_tv) {
@@ -18167,6 +18200,9 @@ index 4a98f64..7799ffb 100644
              }
              s_shown_page = shown;
          }
++#if CONFIG_MUSE_CARPET_CARDS
++        bench_dot_pending();   /* >dot 台架口在 LVGL 任务里落地（串口任务摸不得） */
++#endif
 +#if CONFIG_MUSE_CARPET_CARDS
 +        /* 脸在 (1,1)，scroll_x 恒 >0，拿它判"露着设置"会永远为真。 */
 +        muse_settings_ui_tick(page == 1);
@@ -18200,7 +18236,7 @@ index 4a98f64..7799ffb 100644
      }
  
      /* Joining, the icon blinks: the compact layout has no state label. */
-@@ -1680,7 +1876,7 @@ static void update_status(muse_mode_t mode, float now)
+@@ -1680,7 +1897,7 @@ static void update_status(muse_mode_t mode, float now)
      if (s_talk_hint_lbl) {
          /* Hidden over the settings rows, as the rim icons are, and once the
           * call is ending (an empty hint). */
@@ -18209,7 +18245,7 @@ index 4a98f64..7799ffb 100644
          lv_obj_set_flag(s_talk_hint_lbl, LV_OBJ_FLAG_HIDDEN, !show);
          lv_obj_set_flag(s_end_hint_lbl, LV_OBJ_FLAG_HIDDEN, !show);
          if (show && strcmp(lv_label_get_text(s_talk_hint_lbl), hint)) {
-@@ -1838,6 +2034,14 @@ void muse_ui_bench_page(bool settings)
+@@ -1838,6 +2055,14 @@ void muse_ui_bench_page(bool settings)
  {
      s_bench_page = settings ? 1 : 0;   /* applied in the LVGL task */
  }
@@ -18224,7 +18260,7 @@ index 4a98f64..7799ffb 100644
  #endif
  
  /* Streams the screen over the USB cable as base64 RGB565 (bench testing; needs
-@@ -1845,7 +2049,11 @@ void muse_ui_bench_page(bool settings)
+@@ -1845,7 +2070,11 @@ void muse_ui_bench_page(bool settings)
  static void send_snapshot(void)
  {
  #if LV_USE_SNAPSHOT
@@ -18237,7 +18273,7 @@ index 4a98f64..7799ffb 100644
      if (!buf) {
          return;
      }
-@@ -1887,9 +2095,21 @@ static void frame_tick(lv_timer_t *timer)
+@@ -1887,9 +2116,21 @@ static void frame_tick(lv_timer_t *timer)
  {
  #if LV_USE_SNAPSHOT
      if (s_bench_page >= 0) {
@@ -18261,7 +18297,7 @@ index 4a98f64..7799ffb 100644
      }
  #endif
      update_control_hints(muse_state_mode(NULL));
-@@ -1928,9 +2148,17 @@ static void frame_tick(lv_timer_t *timer)
+@@ -1928,9 +2169,17 @@ static void frame_tick(lv_timer_t *timer)
      if (s_image_dsc.data) {
          return;   /* the image covers the face */
      }
@@ -18282,7 +18318,7 @@ index 4a98f64..7799ffb 100644
          return;
      }
  
-@@ -2004,6 +2232,11 @@ esp_err_t muse_ui_start(void)
+@@ -2004,6 +2253,11 @@ esp_err_t muse_ui_start(void)
      } else {
          muse_menu_build(lv_screen_active(), s_w, s_h);
      }
@@ -18294,7 +18330,7 @@ index 4a98f64..7799ffb 100644
      build_overlays();
      lv_timer_create(frame_tick, muse_board->frame_ms, NULL);
      s_ready = true;
-@@ -2018,11 +2251,40 @@ void muse_ui_show_face(void)
+@@ -2018,10 +2272,39 @@ void muse_ui_show_face(void)
      if (!s_tv) {
          return;
      }
@@ -18312,8 +18348,8 @@ index 4a98f64..7799ffb 100644
 +#else
      lv_tileview_set_tile(s_tv, s_face, muse_board->epaper ? LV_ANIM_OFF : LV_ANIM_ON);
 +#endif
- }
- 
++}
++
 +#if CONFIG_MUSE_CARPET_CARDS
 +/* 按格跳：0 脸 / 1 设置 / 2 功能层 / 3 场景环 / 4 氛围。手势引擎和圆点都走这里，
 + * 保证"露哪格"和 page_index()/carpet_page_notify_tile() 讲的是同一件事。 */
@@ -18329,12 +18365,11 @@ index 4a98f64..7799ffb 100644
 +    s_swipe_enabled = false;
 +    update_tileview_swipe();
 +    lv_tileview_set_tile(s_tv, tile, LV_ANIM_OFF);   /* 瞬切不穿格：一次划动只露一屏 */
-+}
+ }
 +#endif
-+
+ 
  void muse_ui_set_swipe_enabled(bool enabled)
  {
-     if (!s_tv) {
 diff --git a/esp32/components/muse/muse_ui.h b/esp32/components/muse/muse_ui.h
 index a671bbc..9b95b5e 100644
 --- a/esp32/components/muse/muse_ui.h
