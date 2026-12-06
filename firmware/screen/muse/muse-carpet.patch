@@ -12430,10 +12430,10 @@ index 0000000..a5026ef
 +void carpet_nav_dump(void);
 diff --git a/esp32/components/muse/carpet/carpet_page.c b/esp32/components/muse/carpet/carpet_page.c
 new file mode 100644
-index 0000000..3df1ec1
+index 0000000..1036441
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_page.c
-@@ -0,0 +1,2354 @@
+@@ -0,0 +1,2370 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -13345,10 +13345,13 @@ index 0000000..3df1ec1
 +
 +/*
 + * docs/ROUND-SCREEN-GESTURES.md（owner 2026-11-13 拍「以 B 为准」；2026-12-05 用户报
-+ * 「任一划动都回 avatar」P0 拍板改主页手势），一次触摸只认一个动作：
++ * 「任一划动都回 avatar」P0 拍板关掉外页划动、只留长按；2026-12-06 用户实测
++ * 「想回 avatar 滑不回去」—— 长按不可发现，拍板外页下滑=回主页），一次触摸只认一个动作：
 + *   脸那格：下拉 ≥60px → 场景环（ring 格，picker）；上滑 → 功能层；左滑 → 设置；右滑 → 氛围
-+ *   外页：横滑只有氛围右滑仍轮换 时钟↔相册，其余横/竖滑不动作 —— 不再回中心脸
-+ *   长按 ≥800ms 且位移 <24px → 回中心 Avatar（唯一显式的主页手势；带位移算慢拖不认）
++ *   外页：下滑 → 回中心 Avatar（设置格除外：它有页内竖向滚动，回主页走长按）；
++ *         横滑只有氛围右滑仍轮换 时钟↔相册；其余横/竖滑不动作
++ *   长按 ≥800ms 且位移 <24px → 回中心 Avatar（与下滑并行的主页手势，设置格唯一的
++ *         手势出口；带位移算慢拖不认）
 + *   单击空处：外页不动作（原「回脸」兜底随中心枢纽一起撤）；脸那格仍进对话
 + * 位移优先于时长，横滑优先于竖滑。60px 约 5.7mm（266dpi），是算出来的，
 + * 还没在真玻璃上称过。原来「外页任何划动/点空处都回脸 + <60px 的小划按单击回脸」
@@ -13486,20 +13489,33 @@ index 0000000..3df1ec1
 +        break;
 +    case G_SWIPE_Y:
 +        if (s_tile != 0) {
-+            /* 拍板 2026-12-05（P0-1）：外页竖滑不回中心脸（原中心枢纽路由已撤）。 */
-+            ESP_LOGI(TAG, "外页竖滑：不动作（回主页=长按）");
++            /* 拍板 2026-12-06（用户实测「想回 avatar 滑不回去」）：下滑=回主页。
++             * 12-05 把外页滑动全关、只留长按，长按不可发现 —— 用户在跟随前车/绿灯
++             * 这类页直觉就是往下滑一下。功能层（vehicle/kids/avatar/nav、含 L3 明细）、
++             * 场景环、氛围都认下滑；设置格除外 —— 它的列表要竖向滚动（muse_settings_ui
++             * 页列 LV_DIR_VER），下滑留给滚动，回主页仍走长按。氛围右滑轮换
++             * （G_SWIPE_X 那支）不受影响。瞬切无动画（LV_ANIM_OFF），不存在
++             * 「下滑却往回滑」的视觉反向问题。 */
++            if (dy > 0 && s_tile != 1) {
++                nav_to(PG_FACE);
++                ESP_LOGI(TAG, "下滑 → 回中心 Avatar");
++            } else {
++                ESP_LOGI(TAG, "外页竖滑：不动作（%s）",
++                         s_tile == 1 ? "设置格：下滑留给页内滚动" : "回主页=下滑/长按");
++            }
 +            break;
 +        }
 +        if (dy > 0) { nav_to(PG_PICKER);   ESP_LOGI(TAG, "下拉 → 场景环"); }
 +        else        { nav_to(s_scene_pg);  ESP_LOGI(TAG, "上滑 → 功能层（%s）", PAGE_NAMES[s_scene_pg]); }
 +        break;
 +    case G_HOLD:
-+        /* 拍板 2026-12-05（P0-1）：长按是唯一显式的主页手势 —— 外页按住 ≥800ms、
-+         * 位移 < HOLD_MAX_MOVE_PX 回中心脸；位移大了算慢拖，不当主页手势。
-+         * 原「长按空转」的待拍板项（SCREEN-UX-FIX §4）就此落定。 */
++        /* 拍板 2026-12-05（P0-1）+ 2026-12-06 用户实测后补：长按回主页保留为冗余
++         * 路径 —— 主路径改下滑（见 G_SWIPE_Y），长按给不看提示、闭着眼也能用的那一路；
++         * 设置格的下滑留给页内滚动，长按是它唯一的手势回主页通道。外页按住 ≥800ms、
++         * 位移 < HOLD_MAX_MOVE_PX 回中心脸；位移大了算慢拖，不当主页手势。 */
 +        if (s_tile != 0 && abs(dx) < HOLD_MAX_MOVE_PX && abs(dy) < HOLD_MAX_MOVE_PX) {
 +            nav_to(PG_FACE);
-+            ESP_LOGI(TAG, "长按 → 回中心 Avatar（唯一主页手势）");
++            ESP_LOGI(TAG, "长按 → 回中心 Avatar（主页手势，与下滑并行）");
 +        } else {
 +            ESP_LOGI(TAG, "长按：不动（%s）",
 +                     s_tile == 0 ? "已在主页" : "带位移，按慢拖防误触处理");
