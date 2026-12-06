@@ -129,6 +129,14 @@ class DemoRuntime(
      */
     var onDialog: (ScreenMessage) -> Unit = {}
 
+    /**
+     * 屏 hello 过了白名单、ack 和 pushState 都发完之后的最后一个动作。
+     * 宿主用它补发**只在特定时刻发过一次**的东西：导航几何（nav_shape）整轮只在起导航
+     * 第一拍广播一次，屏中途掉线重连手里就永远没有那条线 —— 重连这一刻是唯一的补发窗口。
+     * 参数是 screen_id 和谈下来的契约版本，收不到的连接 broadcast 自己会按版本过滤。
+     */
+    var onScreenReady: ((screenId: String, version: Int) -> Unit)? = null
+
     /** 每一批出站消息都过这里。演示驱动器用它录成 jsonl，回放给展示端 UI 看 */
     var onSend: (List<ScreenMessage>) -> Unit = {}
 
@@ -160,6 +168,46 @@ class DemoRuntime(
     )
 
     /**
+     * hello 的整段闸（原先是 [start] 里那个匿名 lambda，抽成方法给单测直调 —— 起 start 就要
+     * bind 真端口，测一个回调不值得占 8443）。
+     * 谈得下来 = 双方版本有交集。v1 的屏**不是**"契约不匹配"，它只是不能说话 ——
+     * 把老固件标成降级并打红字，明天到货现场会让人以为屏坏了。
+     */
+    internal fun handleHello(msg: ScreenMessage) {
+        // 没有 hello 帧体却进了这一闸，只能是屏那边把包拼错了。
+        // **不许 requireNotNull**：这个调用链跑在 WebSocket 的读线程上，
+        // 那儿的未捕获异常会把整个 App 带走 —— 一颗屏发错一个字段，不该让车上这块屏和手机一起没
+        val hello = msg.hello ?: run {
+            log("展示端 hello 缺字段，已忽略这一帧")
+            return
+        }
+        val ver = ScreenCodec.negotiated(hello.protocols)
+        val ok = ScreenCodec.compatible(hello.protocols)
+        log(
+            "展示端接入 ${hello.screenId} fw=${hello.fw} 契约 v$ver" +
+                if (ok) (if (ver >= 2) " · 可对话" else " · 只能看状态") else "（契约不匹配）",
+        )
+        devices.upsert(
+            Device(
+                id = "screen:${hello.screenId}",
+                kind = DeviceKind.DisplayScreen,
+                title = hello.screenId,
+                transport = Transport.LanWs,
+                link = if (ok) DeviceLink.Online(clockMs()) else DeviceLink.Degraded(clockMs(), "契约版本不匹配"),
+                detail = screenDetail(hello),
+                actions = listOf("revoke"),
+            ),
+        )
+        ackNow(
+            forSeq = msg.seq,
+            screenId = hello.screenId,
+            error = if (ok) null else "proto_mismatch",
+        )
+        pushState()
+        onScreenReady?.invoke(hello.screenId, ver)
+    }
+
+    /**
      * @param autoTick false = 只起服务和接线，1Hz 那圈由调用方推。
      *   演示驱动器要自己控制假时钟，不能再让内部循环掺进来跳。
      */
@@ -189,40 +237,7 @@ class DemoRuntime(
             if (msg.t == MsgType.dialog) onDialog(msg)
             _status.value = _status.value.copy(clients = server.clientCount, attempts = server.attemptCount)
         }
-        server.onHello = hello@{ msg ->
-            // 谈得下来 = 双方版本有交集。v1 的屏**不是**"契约不匹配"，它只是不能说话 ——
-            // 把老固件标成降级并打红字，明天到货现场会让人以为屏坏了
-            val hello = msg.hello ?: run {
-                // 没有 hello 帧体却进了 onHello，只能是屏那边把包拼错了。
-                // **不许 requireNotNull**：这个 lambda 跑在 WebSocket 的读线程上，
-                // 那儿的未捕获异常会把整个 App 带走 —— 一颗屏发错一个字段，不该让车上这块屏和手机一起没
-                log("展示端 hello 缺字段，已忽略这一帧")
-                return@hello
-            }
-            val ver = ScreenCodec.negotiated(hello.protocols)
-            val ok = ScreenCodec.compatible(hello.protocols)
-            log(
-                "展示端接入 ${hello.screenId} fw=${hello.fw} 契约 v$ver" +
-                    if (ok) (if (ver >= 2) " · 可对话" else " · 只能看状态") else "（契约不匹配）",
-            )
-            devices.upsert(
-                Device(
-                    id = "screen:${hello.screenId}",
-                    kind = DeviceKind.DisplayScreen,
-                    title = hello.screenId,
-                    transport = Transport.LanWs,
-                    link = if (ok) DeviceLink.Online(clockMs()) else DeviceLink.Degraded(clockMs(), "契约版本不匹配"),
-                    detail = screenDetail(hello),
-                    actions = listOf("revoke"),
-                ),
-            )
-            ackNow(
-                forSeq = msg.seq,
-                screenId = hello.screenId,
-                error = if (ok) null else "proto_mismatch",
-            )
-            pushState()
-        }
+        server.onHello = { handleHello(it) }
         // 断开不能只减计数：台账上那台屏要立刻变成"离线，最后一次见到是几点"，
         // 否则现场会让人以为还连着
         server.onDisconnect = { id ->

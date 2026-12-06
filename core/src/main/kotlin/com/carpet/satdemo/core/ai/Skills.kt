@@ -131,7 +131,12 @@ internal fun humanSpan(sec: Int): String {
  */
 object BuiltinSkills {
 
-    fun registry(): SkillRegistry = SkillRegistry(
+    /**
+     * [amapKey]：高德 **Web 服务** key（`local.properties` 的 `amap.key`，静态图/算路同一把），
+     * 由宿主（App 用 `BuildConfig.AMAP_KEY`）在构造网关时给。null/空 = 这台包没配，
+     * poi.nearby 会明说查不了，不去打必然失败的请求（同 AppRuntime 静态图那条规矩）。
+     */
+    fun registry(amapKey: String? = null): SkillRegistry = SkillRegistry(
         listOf(
             Skill(
                 id = "link.status",
@@ -373,6 +378,108 @@ object BuiltinSkills {
                         else -> "屏上最近有 ${said.size} 句：" + said.joinToString("、") { "「$it」" }
                     },
                 )
+            },
+
+            // 12-05 场景表 #6：用户问「附近哪修车/充电/停车」，直接查高德周边（Web 服务那把 key），
+            // 答句落在聊天里（最近 3 条带距离）。出网与天气同档：没开「读云端」连位置都不发出去。
+            Skill(
+                id = "poi.nearby",
+                title = "附近修车/充电/停车",
+                // 「停车」故意的宽：「附近哪停车」要接得住；「停车位置」四字更长，
+                // match 按最长关键词赢，寻车那问还是归 device.find
+                // 「保养」12-06 补进路由（问题 ④）：owner 问「附近保养网点」，这句话以前
+                // 只靠「附近」两个字命中，抽词层又没「保养」的落点
+                keywords = listOf("修车", "汽修", "修理厂", "保养", "充电桩", "充电站", "充电", "加油站", "加油",
+                    "停车场", "停车", "洗车", "4s", "吃饭", "餐厅", "超市", "药店", "医院", "厕所", "附近", "周边"),
+                needs = PermissionTier.ReadCloud,
+                deniedLine = { "找附近的店要出网问高德 —— 先在设置里把 AI 权限开到「读云端」，开之前我不把你的位置发出去。" },
+            ) { c ->
+                val kw = PoiNearby.keywordOf(c.question)
+                if (kw == null) {
+                    SkillResult(
+                        skillId = "poi.nearby",
+                        intent = "周边搜索",
+                        fields = mapOf("searchable" to "false"),
+                        line = "附近要找什么？比如「附近哪有充电桩」「附近停车场」，或者直接说店名。",
+                    )
+                } else {
+                    val lat = c.gnssLat
+                    val lon = c.gnssLon
+                    val key = amapKey?.takeIf { it.isNotBlank() }
+                    when {
+                        lat == null || lon == null -> SkillResult(
+                            skillId = "poi.nearby",
+                            intent = "周边搜索",
+                            fields = mapOf("located" to "false"),
+                            line = "现在没有定位，找不了附近的$kw —— 位置一到我再帮你找。",
+                        )
+                        key == null -> SkillResult(
+                            skillId = "poi.nearby",
+                            intent = "周边搜索",
+                            fields = mapOf("located" to "true", "key" to "false"),
+                            line = "这台包没配高德的查询 key（local.properties 的 amap.key），查不了附近的$kw。",
+                        )
+                        else -> {
+                            val places = PoiNearby.search(key, kw, lat, lon)
+                            // 3 公里没有就把范围放到 10 公里再问一次（12-06 任务书 §8：
+                            // 「空结果 → 扩大范围」是验收口径之一；失败要给可解释的下一步，不是让用户自己去别处查）
+                            val wide = if (places.isNullOrEmpty()) PoiNearby.search(key, kw, lat, lon, PoiNearby.WIDE_RADIUS_M) else null
+                            when {
+                                places == null -> SkillResult(
+                                    skillId = "poi.nearby",
+                                    intent = "周边搜索",
+                                    fields = mapOf("located" to "true", "fetched" to "false"),
+                                    line = "附近的$kw 这会儿没查到（没网或者服务没回），等一会儿再问。",
+                                )
+                                places.isEmpty() && wide.isNullOrEmpty() -> SkillResult(
+                                    skillId = "poi.nearby",
+                                    intent = "周边搜索",
+                                    fields = mapOf("located" to "true", "fetched" to "true", "count" to "0", "wide" to "false"),
+                                    line = if (wide == null) "附近 10 公里内没找到「$kw」（也没查成第二次）。等一会儿再问，" +
+                                        "或者到地图卡里换「$kw」再搜一次。" +
+                                        "如果你说的是「${kw}」之外的东西（比如具体的店名），直接说店名我再帮你找。"
+                                    else "10 公里内没找到「$kw」—— 这一片确实没有，说个店名或换个词我再帮你找。",
+                                )
+                                places.isEmpty() -> {
+                                    val top = wide!!.take(3)
+                                    SkillResult(
+                                        skillId = "poi.nearby",
+                                        intent = "周边搜索",
+                                        fields = buildMap {
+                                            put("located", "true")
+                                            put("fetched", "true")
+                                            put("count", wide.size.toString())
+                                            put("radius_m", PoiNearby.WIDE_RADIUS_M.toString())
+                                            top.forEachIndexed { i, p ->
+                                                put("poi_${i + 1}_name", p.name)
+                                                p.distanceM?.let { put("poi_${i + 1}_distance_m", it.toString()) }
+                                            }
+                                        },
+                                        line = "3 公里内没找到「$kw」，把范围放到 10 公里，最近的是：" +
+                                            top.joinToString("；") { PoiNearby.placeLine(it) } + "。",
+                                    )
+                                }
+                                else -> {
+                                    val top = places.take(3)
+                                    SkillResult(
+                                        skillId = "poi.nearby",
+                                        intent = "周边搜索",
+                                        fields = buildMap {
+                                            put("located", "true")
+                                            put("fetched", "true")
+                                            put("count", places.size.toString())
+                                            top.forEachIndexed { i, p ->
+                                                put("poi_${i + 1}_name", p.name)
+                                                p.distanceM?.let { put("poi_${i + 1}_distance_m", it.toString()) }
+                                            }
+                                        },
+                                        line = "最近的$kw：" + top.joinToString("；") { PoiNearby.placeLine(it) } + "。",
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             },
         ),
     )

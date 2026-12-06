@@ -117,7 +117,10 @@ fun CarpetRoot(app: AppRuntime) {
                     label = "tab",
                 ) { t ->
                     when (t) {
-                        AppRuntime.Tab.Home -> HomeShell(app, status)
+                        // 12-06 任务书 A：**首页 = 对话页**。启动直接落在这里；
+                        // 原卡片首页（HomeShell）不再是落地页 —— 卡片流在「车辆」「家人」两个 Tab
+                        // 照常可看，卫星兜底与「它」的镜像在对话页留了入口
+                        AppRuntime.Tab.Home -> ChatShell(app, status)
                         AppRuntime.Tab.Vehicle -> VehicleTab(app, status)
                         AppRuntime.Tab.Family -> FamilyTab(app, status)
                         AppRuntime.Tab.Me -> MeTab(app, status, onEngineer = { app.setFlag(flags.copy(engineering = true)) })

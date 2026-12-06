@@ -236,6 +236,9 @@ private fun PetCard(
     var draft by rememberSaveable { mutableStateOf("") }
     var configuring by rememberSaveable { mutableStateOf(false) }
     var historyOpen by rememberSaveable { mutableStateOf(false) }
+    // 英语陪练（12-05 场景表 #11）：开关开着时，这张卡上发的话走 TurnScene.english ——
+    // 人格换成陪练、历史单独一条道；关掉就回到原来的守护问答，别的场景一字不动
+    var tutorMode by rememberSaveable { mutableStateOf(false) }
     val listenState by vm.listenState.collectAsState()
     val online = st.clients > 0
     val hadOnline = remember { mutableStateOf(false) }
@@ -326,10 +329,14 @@ private fun PetCard(
         InkField(
             value = draft,
             onValueChange = { draft = it },
-            placeholder = if (online) "跟${called}说一句" else "它不在场；话可以先写下来",
-            onSubmit = { if (draft.isNotBlank()) { vm.ask(draft); draft = "" } },
+            placeholder = when {
+                tutorMode -> "说两句英语，它陪你练"
+                online -> "跟${called}说一句"
+                else -> "它不在场；话可以先写下来"
+            },
+            onSubmit = { if (draft.isNotBlank()) { vm.ask(draft, tutorMode); draft = "" } },
             trailing = {
-                IconButton(onClick = { if (draft.isNotBlank()) { vm.ask(draft); draft = "" } }) {
+                IconButton(onClick = { if (draft.isNotBlank()) { vm.ask(draft, tutorMode); draft = "" } }) {
                     Icon(MIcons.send, contentDescription = "发送", tint = Ink.Sat)
                 }
                 VoiceMicButton(
@@ -345,8 +352,11 @@ private fun PetCard(
             horizontalArrangement = Arrangement.spacedBy(Grid.x8),
             verticalArrangement = Arrangement.spacedBy(Grid.x8),
         ) {
+            // 开关是一颗选中的 Chip，不是新页面也不是新卡片：陪练是「它」的一种说话方式，
+            // 开着时底下那些快捷问句也进陪练，不给用户留"这句走的是哪个模式"的猜谜
+            Chip("英语陪练", selected = tutorMode) { tutorMode = !tutorMode }
             listOf("有信号吗", "卫星什么时候来", "额度还剩多少", "车在哪").forEach { q ->
-                Chip(q, selected = false) { vm.ask(q) }
+                Chip(q, selected = false) { vm.ask(q, tutorMode) }
             }
         }
 
@@ -363,7 +373,7 @@ private fun PetCard(
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun VoiceSettingsBlock(vm: HomeViewModel, s: AssistantUiState) {
+internal fun VoiceSettingsBlock(vm: HomeViewModel, s: AssistantUiState) {
     val reduce = LocalReduceMotion.current
     var voiceAdvanced by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(Grid.x8)) {
@@ -571,7 +581,7 @@ internal fun InkField(
  * "语音（未接）"那版长得一样，只是现在按下去有真话说了。
  */
 @Composable
-private fun VoiceMicButton(app: AppRuntime, listening: Boolean, transcribing: Boolean) {
+internal fun VoiceMicButton(app: AppRuntime, listening: Boolean, transcribing: Boolean) {
     val ctx = LocalContext.current
     // 权限弹窗关掉之后（不管给没给）重算一次"能不能直接录"。
     var permTick by rememberSaveable { mutableStateOf(0) }

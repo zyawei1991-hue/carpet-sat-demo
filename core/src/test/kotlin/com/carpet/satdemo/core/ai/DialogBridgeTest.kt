@@ -431,4 +431,19 @@ class DialogBridgeTest {
         assertContains(h.texts(), "第一句到了。这是后半句。")
         assertEquals("第一句到了。这是后半句。", h.pushed.last().text)
     }
+
+    /**
+     * 分隔线（12-06 任务书 A §5/§7）：切场景、新开话题的记号。
+     * **只入账** —— 不回镜（屏没切场景，页由屏定）、不出声（TTS 不念排版记号）。
+     */
+    @Test
+    fun `分隔线只入账 不回镜不出声`() = runBlocking {
+        val h = Harness()
+        h.bridge.marker("── 已切换到养车顾问 · 上下文延续 ──")
+        assertTrue(h.texts().any { it.contains("已切换到养车顾问") }, h.texts().toString())
+        assertTrue(h.pushed.isEmpty(), "分隔线不许推给屏：${h.pushed}")
+        assertTrue(h.answered.isEmpty(), "分隔线不出声：${h.answered}")
+        // 记的那条带 divider 标记，界面据此画成居中一行，不进气泡
+        assertTrue(h.bridge.log.turns.value.last().divider)
+    }
 }

@@ -17,6 +17,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,6 +61,8 @@ object MapLive {
         val ready = app.routePlan.collectAsState().value as? AppRuntime.RoutePlan.Ready
         val dk = app.digitalKey.collectAsState().value
         val eps = app.navEndpoints.collectAsState().value
+        // 手机自己的定位（LocationMonitor 每 2s 推一颗；静态图早就在画 M，SDK 图 12-05 起同权）
+        val self = app.selfFix.collectAsState().value
         val route = ready?.route
         val park = dk.parkLat to dk.parkLng
 
@@ -102,6 +105,17 @@ object MapLive {
         // 只有"换了另一条路线"才重新取景。挂在 1 Hz 的导航 tick 上重设相机，用户每拖一次就被弹回去
         var lastFit by remember { mutableIntStateOf(Int.MIN_VALUE) }
 
+        // 首颗定位自动居中一次：拿到「我在哪」就该让用户看见，不用他再找按钮。
+        // 只做一次——之后用户拖到哪就是哪，定位每 2s 刷新一次要是都跟着转，图就没法看了
+        var selfCentered by remember { mutableStateOf(false) }
+        LaunchedEffect(self?.pos) {
+            val fix = self ?: return@LaunchedEffect
+            if (!selfCentered) {
+                selfCentered = true
+                map.animateCamera(CameraUpdateFactory.newLatLngZoom(gcj(fix.pos), 15f))
+            }
+        }
+
         Box(modifier = Modifier.fillMaxSize()) {
             AndroidView(
                 factory = { view },
@@ -116,17 +130,22 @@ object MapLive {
                         setTiltGesturesEnabled(false)
                     }
                     m.mapType = if (night) AMap.MAP_TYPE_NIGHT else AMap.MAP_TYPE_NORMAL
-                    drawLayers(ctx, m, route, park, eps)
+                    drawLayers(ctx, m, route, park, eps, self?.pos)
                     val token = route?.let { System.identityHashCode(it) } ?: 0
                     if (token != lastFit) {
                         lastFit = token
-                        fitAll(m, overlayPoints(route, park, eps), ctx)
+                        fitAll(m, overlayPoints(route, park, eps, self?.pos), ctx)
                     }
                 },
             )
-            // 手势是这页存在的理由，但 SDK 不会告诉用户"这里能拖"，所以留一句安静的提示
+            // 手势是这页存在的理由，但 SDK 不会告诉用户"这里能拖"，所以留一句安静的提示；
+            // 定位状态挂在同一行：M 徽标为什么不在，站在这页的人不用猜（权限没开时这句就是答案）
             Text(
-                "底图可拖动 · 双指缩放",
+                "底图可拖动 · 双指缩放" + when {
+                    self?.hdop != null -> " · 定位中 ±${self.hdop!!.toInt()}m"
+                    self != null -> " · 定位中"
+                    else -> " · 定位：还没拿到（检查位置权限，或到露天处等几秒）"
+                },
                 style = Type.Mono,
                 color = Ink.TextMid,
                 modifier = Modifier.align(Alignment.TopStart).padding(Grid.x8),
@@ -135,7 +154,19 @@ object MapLive {
                 modifier = Modifier.align(Alignment.BottomEnd).padding(Grid.x8),
                 horizontalArrangement = Arrangement.spacedBy(Grid.x4),
             ) {
-                GhostAction(text = "看全程", onClick = { fitAll(map, overlayPoints(route, park, eps), ctx) })
+                GhostAction(text = "看全程", onClick = { fitAll(map, overlayPoints(route, park, eps, self?.pos), ctx) })
+                GhostAction(
+                    text = "重新定位",
+                    onClick = {
+                        val me = self
+                        if (me == null) {
+                            app.say("还没拿到手机定位：确认给这台 App 开了位置权限，再到窗边/露天处等几秒再点")
+                        } else {
+                            map.animateCamera(CameraUpdateFactory.newLatLngZoom(gcj(me.pos), 16f))
+                            app.say("已定位到你现在的地方（图上 M 那颗）")
+                        }
+                    },
+                )
                 GhostAction(
                     text = "车标居中",
                     onClick = {
@@ -159,12 +190,14 @@ object MapLive {
         route: PlannedRoute?,
         park: Pair<Double?, Double?>,
         eps: AppRuntime.NavEndpoints?,
+        self: GeodeticPosition? = null,
     ): List<LatLng> {
         val out = ArrayList<LatLng>()
         route?.polyline?.forEach { out += LatLng(it.latitude.degrees, it.longitude.degrees) }
         carPoint(park)?.let { out += it }
         eps?.start?.let { out += gcj(it) }
         eps?.dest?.let { out += gcj(it) }
+        self?.let { out += gcj(it) }
         return out
     }
 
@@ -180,6 +213,7 @@ object MapLive {
         route: PlannedRoute?,
         park: Pair<Double?, Double?>,
         eps: AppRuntime.NavEndpoints?,
+        self: GeodeticPosition? = null,
     ) {
         map.clear()
         if (route != null && route.polyline.size >= 2) {
@@ -193,10 +227,11 @@ object MapLive {
                     .zIndex(2f),
             )
         }
-        // 徽标字母沿用静态图图例那套读法（C=车 / D=终点 / S=这一轮起点），跳页时不用重新认
+        // 徽标字母沿用静态图图例那套读法（C=车 / D=终点 / S=这一轮起点 / M=手机自己），跳页时不用重新认
         carPoint(park)?.let { map.addMarker(marker(ctx, it, "C", AMapStatic.COLOR_VEHICLE, 6f)) }
         eps?.dest?.let { map.addMarker(marker(ctx, gcj(it), "D", AMapStatic.COLOR_DEST, 5f)) }
         eps?.start?.let { map.addMarker(marker(ctx, gcj(it), "S", AMapStatic.COLOR_POINT, 4f)) }
+        self?.let { map.addMarker(marker(ctx, gcj(it), "M", AMapStatic.COLOR_SELF, 7f)) }
     }
 
     private fun marker(ctx: Context, at: LatLng, letter: String, hex: String, z: Float) =

@@ -37,7 +37,8 @@ class CozeProvider(
     private var botId: String,
     private var apiBase: String = DEFAULT_BASE,
     private val userId: String = DEFAULT_USER,
-    private val timeout: Duration = Duration.ofSeconds(20),
+    /** 12-06 任务书 A §6：后端失败 12 秒超时，重试 1 次（重试在 [AiGateway.model] 那一层收口） */
+    private val timeout: Duration = Duration.ofSeconds(12),
     /** 逐行回调 SSE。测试喂假流 */
     private val transportStream: (url: String, body: String, headers: Map<String, String>, onLine: (String) -> Unit) -> Unit =
         { u, b, h, onLine -> streamPost(u, b, h, timeout.toMillis(), onLine) },
@@ -101,6 +102,16 @@ class CozeProvider(
             var emitted = false
             var done = false
             var failed: String? = null
+            // —— 插件失败透传检测（12-05 P0：owner 实测「明天上海有啥活动」→ 答句 "gen fail"）——
+            // 实探（同 token 直连）：bot 调「联网问答（抢先版）」complex_search，插件 tool_response
+            // 原文就是 "gen fail"，bot 把它**一字不差当 answer 吐回来**。流式解析只认 answer，
+            // 于是英文报错被当人话念出来。规矩：这次回答经过插件（见过 function_call/tool_response）
+            // 就先扣住早到句；扣住的内容和 tool_response 原文**分道**了才放行 —— 那是模型自己的话；
+            // 一直没分道（整段答句==插件原文）就是插件失败被透传，一个字都不许当答句交出去。
+            var pluginTurn = false
+            var toolOut: String? = null
+            val toolAcc = StringBuilder()
+            val held = StringBuilder()
             val splitter = SentenceSplitter { s -> if (s.isNotBlank()) { emitted = true; onSentence(s) } }
             var curEvent = ""
             val failure: Throwable? = try {
@@ -112,8 +123,41 @@ class CozeProvider(
                             val payload = line.substring(5).trim()
                             if (payload == "[DONE]" || curEvent == "done") done = true
                             when (curEvent) {
-                                "conversation.message.delta" ->
-                                    answerDelta(payload)?.let { piece -> acc.append(piece); splitter.feed(piece) }
+                                "conversation.message.delta", "conversation.message.completed" -> {
+                                    val o = runCatching { json.parseToJsonElement(payload) as? JsonObject }.getOrNull()
+                                    if (o != null) {
+                                        val t = (o["type"] as? JsonPrimitive)?.content
+                                        val content = (o["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                                        when (t) {
+                                            "function_call" -> pluginTurn = true
+                                            "tool_response" -> {
+                                                pluginTurn = true
+                                                if (content != null) {
+                                                    if (curEvent == "conversation.message.completed") toolAcc.clear()
+                                                    toolAcc.append(content)
+                                                    toolOut = toolAcc.toString()
+                                                }
+                                            }
+                                            else -> if (curEvent == "conversation.message.delta") {
+                                                answerDelta(payload)?.let { piece ->
+                                                    acc.append(piece)
+                                                    if (pluginTurn && toolOut != null) {
+                                                        held.append(piece)
+                                                        val h = held.toString().trimStart()
+                                                        if (!toolOut!!.trimStart().startsWith(h)) {
+                                                            // 和插件原文分道了：这是真答句，把扣住的整段一次性放行
+                                                            pluginTurn = false
+                                                            splitter.feed(held.toString())
+                                                            held.clear()
+                                                        }
+                                                    } else {
+                                                        splitter.feed(piece)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 "conversation.chat.failed", "error" ->
                                     failed = failedLine(payload)
                             }
@@ -141,6 +185,12 @@ class CozeProvider(
                     error = failed
                     if (emitted) text.takeIf { it.isNotEmpty() } else null
                 }
+                // 插件失败透传：整段答句和插件 tool_response 原文一字不差 —— 那是插件的失败输出
+                // 不是回答。走这轮时一个早到句都没放行过（分道检测扣着），整条退回本机话术。
+                toolOut?.trim() != null && text == toolOut!!.trim() -> {
+                    error = "扣子的插件这趟没跑成（插件把「${toolOut!!.trim().take(40)}」当答句透传）：稍后再问，或先问不联网的事；根治要在扣子控制台换掉这个插件"
+                    null
+                }
                 text.isNotEmpty() -> { error = null; text }
                 else -> {
                     error = if (done) "扣子结束了但没吐正文（多半 Bot 没发布或没开对话权限）" else "扣子回了空正文"
@@ -166,10 +216,22 @@ class CozeProvider(
      * 否则两处记忆各记各的，"接上第二句时第一句到底算谁的"就说不清。
      */
     private fun body(facts: String, history: List<ChatTurn>, question: String, persona: Persona, stream: Boolean): String {
-        val composed = buildString {
-            append(persona.identity).append('\n')
-            append("已知事实（只有这些是真的，缺的就说缺，绝不编数字）：\n").append(facts).append('\n')
-            append("用户问题：").append(question)
+        // 12-06 实探（直连 /v3/chat）：「缺的就说缺」这条指令无条件挂在**所有**问句前，闲聊问
+        // 活动/资讯时 bot 把「事实表里没有」当成了「这条我没有真数据源」的由头（owner 实测复现）。
+        // 收窄成只约束**数字与状态**：车宠自身状态以外的问题（闲聊、资讯、活动）正常回答，
+        // 联网能查就查 —— 诚实红线留在数字上，不再外溢成对整个话题的推辞。
+        // 英语陪练整条不喂：事实表对练英语只有干扰，答句「中英混杂」一半是它带出来的。
+        val composed = when (persona) {
+            Persona.EnglishTutor -> buildString {
+                append(persona.identity).append('\n')
+                append("本轮消息：").append(question)
+            }
+            else -> buildString {
+                append(persona.identity).append('\n')
+                append("车宠自身状态（数字只能来自这里，不要编；之外的闲聊、资讯、活动类问题正常回答，联网能查就查）：\n")
+                    .append(facts).append('\n')
+                append("用户问题：").append(question)
+            }
         }
         return buildString {
             append("{\"bot_id\":\"").append(escape(botId)).append("\",")

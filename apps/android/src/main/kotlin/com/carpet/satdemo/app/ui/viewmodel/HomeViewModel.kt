@@ -12,6 +12,7 @@ import com.carpet.satdemo.app.ui.ScreenDialogLine
 import com.carpet.satdemo.core.ai.AiEndpoint
 import com.carpet.satdemo.core.ai.PermissionTier
 import com.carpet.satdemo.core.ai.Turn
+import com.carpet.satdemo.core.ai.TurnScene
 import com.carpet.satdemo.core.devices.Device
 import com.carpet.satdemo.core.devices.DeviceKind
 import kotlinx.coroutines.flow.SharingStarted
@@ -154,8 +155,11 @@ class HomeViewModel(private val app: AppRuntime) : ViewModel() {
     val listenState: StateFlow<Pair<Boolean, Boolean>> =
         micFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false to false)
 
-    fun ask(text: String) {
-        if (text.isNotBlank()) app.askAi(text)
+    fun ask(text: String, tutor: Boolean = false) {
+        if (text.isBlank()) return
+        // 英语陪练（12-05 场景表 #11）：开关开着的那几轮打进 TurnScene.english ——
+        // 人格/历史道跟着换，页面归属还是「它」卡（不是新页面，不动别的场景）
+        app.askAi(text, scene = if (tutor) TurnScene.english else null)
     }
 
     fun skillTitle(id: String?): String? = id?.let { app.skillTitle(it) }

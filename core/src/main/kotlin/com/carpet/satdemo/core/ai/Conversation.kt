@@ -27,13 +27,15 @@ enum class TurnFrom { Me, Ai }
  * 一句话归手机上的哪一页，以及这句话该用哪副"对话人格"。
  *
  * [vehicle] 车载守护、[family] 亲子陪伴、[assistant] 屏的 avatar/对话页 —— 通用助手。
+ * [english] 英语陪练（12-05 场景表 #11）：**没有自己的页面**，由「它」卡上的「英语陪练」
+ * 开关把那几轮打进这一档 —— 人格、历史道、事实表取材全跟着换，页面归属仍是发起的那块。
  * null = 归不进任何一页 —— 比如屏报它在「时钟」页时说的话，那种句子只属于总时间线。
  *
  * 这一刀是"不同场景的功能页面还是应该区分开"和"所有对话整合成一份"的接缝：
  * 记录**永远只有一份**（[ConversationLog]），页面上按 scene 各取各的视图，
  * 不是每页存一份再想办法对齐 —— 存两份就一定会有对不上的那一天。
  */
-enum class TurnScene { vehicle, family, assistant }
+enum class TurnScene { vehicle, family, assistant, english }
 
 /**
  * 屏报上来的那一页换算成手机的一页。avatar/对话页映射到助手态（owner 2026-11-15：
@@ -62,6 +64,12 @@ data class Turn(
      * 圆屏起的从 [screenSceneOf] 换算，**屏没报过页就是 null**（只在总时间线里出现）。
      */
     val scene: TurnScene? = null,
+    /**
+     * 分隔线记号（12-06 任务书 A §5/§7）：切场景、新开话题的排版记号，不是一轮对话。
+     * 界面画成居中的一行小字，不进气泡、不进模型历史（模型历史走 [AiGateway] 的 track，
+     * 这类记号根本不入道）；落盘照常 —— 重装后时间线还是能读出"当时在哪个话题里"。
+     */
+    val divider: Boolean = false,
 ) {
     /** 是不是"我们生成的话"。屏那侧的云答的不是，界面上必须分开标 */
     val ours: Boolean get() = !source.foreignCloud

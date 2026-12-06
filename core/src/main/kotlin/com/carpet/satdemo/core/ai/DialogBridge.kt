@@ -80,6 +80,8 @@ class DialogBridge(
         via: DialogOrigin = DialogOrigin.phone,
         turnId: String? = null,
         scene: TurnScene? = null,
+        /** 对话场景的提示词（12-06 任务书 A）：手动场景锁定的口吻，只对手机起头的那一轮生效 */
+        hint: String? = null,
     ) {
         val q = question.trim()
         if (q.isEmpty()) return
@@ -108,6 +110,7 @@ class DialogBridge(
         try {
             val reply = gateway.ask(
                 q, context(id), personaScene, turnId = id,
+                hint = hint,
                 onSentence = { s ->
                     val line = s.trim()
                     if (line.isNotEmpty()) launch {
@@ -143,6 +146,23 @@ class DialogBridge(
         } finally {
             _thinking.value = false
         }
+    }
+
+    /**
+     * 一条**分隔线**（12-06 任务书 A §5/§7）：切场景、新开话题时插进时间线。
+     * 只入账、不回镜、不出声 —— 它是给人看的排版记号，不是一轮对话：
+     * 屏上没切场景（页由屏定），TTS 更不该念一行「已切换到养车顾问」。
+     */
+    fun marker(text: String) {
+        log.append(
+            Turn(
+                from = TurnFrom.Ai,
+                text = text,
+                source = ReplySource.LocalRule,
+                turnId = "div-${newTurnId()}",
+                divider = true,
+            ),
+        ) ?: return
     }
 
     /**

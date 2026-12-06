@@ -190,6 +190,17 @@ fun NavDemoCard(s: CardScope) {
             style = Type.Caption,
             color = Ink.TextLow,
         )
+        // 几何这一趟的账（12-06 问题 ②）：点数/帧数/写入台数/屏契约版本。
+        // 「圆屏没有任何导航信息」现场排查的第一格 —— 0 台写入还是 N 台写入，下一步动作完全不同
+        val shapeLine = s.app.navShapeLine.collectAsState().value
+        if (on && shapeLine != null) {
+            Text(
+                "路线底图：$shapeLine",
+                style = Type.Caption,
+                color = if (shapeLine.contains("写入 0 台")) Ink.Alert else Ink.TextMid,
+                modifier = Modifier.announceChange(),
+            )
+        }
         // 起终点摆在这儿（owner 12-03 那句「根本不对」的可核版本）。
         // 收进一格凹背板：这两行是"核账用"的，和正文隔开摆，才对得上它们那 4 位小数的分量
         val ends = navEndpointLines(s.app.navEndpoints.collectAsState().value)

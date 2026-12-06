@@ -38,6 +38,50 @@ class CozeProviderTest {
         assertTrue((p.lastError ?: "").contains("没配齐"))
     }
 
+    /**
+     * 12-05 P0 实探（owner 手机「明天上海有啥活动」→ 答句 gen/sen fail）：插件挂了会把失败原文
+     * **当 answer 一字不差吐回来**，chat 是 completed、一个错误事件都没有。看护：这种透传一个字
+     * 都不许当答句交出去（早到句也不许念），整条退回 null 让网关兜本机话术，原因写清下一步动作。
+     */
+    @Test
+    fun `插件把失败原文当答句透传 整条退回不念报错`() {
+        val lines = listOf(
+            "event: conversation.chat.created",
+            "data: {\"status\":\"created\"}",
+            delta("查上海活动", type = "function_call"),
+            "event: conversation.message.completed",
+            "data: {\"type\":\"tool_response\",\"role\":\"assistant\",\"content\":\"gen fail\"}",
+            delta("gen "), delta("fail"),
+            "event: conversation.chat.completed",
+            "data: {\"status\":\"completed\"}",
+        )
+        val seen = mutableListOf<String>()
+        val p = CozeProvider("t", "b", transportStream = { _, _, _, onLine -> feed(lines, onLine) })
+        val out = runBlocking { p.completeStream("f", emptyList(), "明天上海有啥活动", onSentence = { seen += it }) }
+        assertNull(out)
+        assertTrue(seen.isEmpty(), "插件失败原文一个字都不许上屏，实际交了：$seen")
+        assertTrue((p.lastError ?: "").contains("插件"))
+    }
+
+    /** 插件回合里**真答句**与失败原文分道后要照常放行 —— 成功的搜索回合不能被这道闸误伤 */
+    @Test
+    fun `插件回合真答句与失败原文分道后照常流式`() {
+        val lines = listOf(
+            delta("查上海活动", type = "function_call"),
+            delta("gen fail", type = "tool_response"),
+            delta("上海明天"), delta("多云，适合"),
+            delta("逛外滩。"),
+            "event: conversation.chat.completed",
+            "data: {\"status\":\"completed\"}",
+        )
+        val seen = mutableListOf<String>()
+        val p = CozeProvider("t", "b", transportStream = { _, _, _, onLine -> feed(lines, onLine) })
+        val out = runBlocking { p.completeStream("f", emptyList(), "明天上海有啥活动", onSentence = { seen += it }) }
+        assertEquals("上海明天多云，适合逛外滩。", out)
+        assertEquals(listOf("上海明天多云，适合逛外滩。"), seen)
+        assertNull(p.lastError)
+    }
+
     @Test
     fun `流式只认 answer 增量 工具过程不交 按句凑齐`() {
         val lines = listOf(
@@ -78,11 +122,30 @@ class CozeProviderTest {
         assertTrue(sentBody.contains("\"bot_id\":\"bot_777\""))
         assertTrue(sentBody.contains("\"auto_save_history\":false"))
         assertTrue(sentBody.contains("\"stream\":true"))
-        // 人格身份 + 已知事实 + 问题都塞进了那条 user 正文
+        // 人格身份 + 自身状态块 + 问题都塞进了那条 user 正文
         assertTrue(sentBody.contains("你是车宠守护助手"))
-        assertTrue(sentBody.contains("已知事实"))
+        // 12-06 改口：指令收窄成只约束数字 —— 原来那句「缺的就说缺」把闲聊问活动
+        // 也教成了「这条我没有真数据源」（owner 实测复现，直连 /v3/chat 复现过）
+        assertTrue(sentBody.contains("车宠自身状态"))
+        assertTrue(sentBody.contains("联网能查就查"))
         assertTrue(sentBody.contains("胎压右后偏低"))
         assertTrue(sentBody.contains("用户问题：胎压咋样"))
+        assertFalse(sentBody.contains("缺的就说缺"), "旧指令不许再回来：它会污染闲聊")
+    }
+
+    /**
+     * 12-06 问题 ⑥ 的钉子：英语陪练**整条不喂事实表、不套「用户问题：」的壳** ——
+     * 事实表全是中文车况，是答句中英混杂的一半来源；壳也是。
+     */
+    @Test
+    fun `英语陪练不喂事实表 消息不套壳`() {
+        var sentBody = ""
+        val p = CozeProvider("t", "b", transportStream = { _, body, _, _ -> sentBody = body })
+        runBlocking { p.completeStream("胎压右后偏低", emptyList(), "Let's practice English", Persona.EnglishTutor) {} }
+        assertTrue(sentBody.contains("英语陪练"))
+        assertTrue(sentBody.contains("本轮消息：Let's practice English"), sentBody)
+        assertFalse(sentBody.contains("车宠自身状态"), "陪练不吃事实表")
+        assertFalse(sentBody.contains("用户问题："), "陪练不套中文壳")
     }
 
     @Test

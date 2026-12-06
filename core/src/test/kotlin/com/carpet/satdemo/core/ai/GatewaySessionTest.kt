@@ -68,6 +68,23 @@ class GatewaySessionTest {
         assertContains(r.logs.joinToString(), "会话窗口过了")
     }
 
+    /**
+     * 12-06 问题 ③ 的钉子：**生产默认窗口是 600 秒**，练两句英语停几分钟回来，上下文必须还在。
+     * owner 实测「你怎么没有回忆 → 记忆都是散的」，一半根因就是旧默认 120 秒把历史清光。
+     * 机制本身由上面那条 120 秒的 Rig 钉着；这条钉的是**默认值本身**。
+     */
+    @Test
+    fun `默认窗口放宽到十分钟 停五分钟回来上下文还在`() {
+        val r = Rig(sessionWindowMs = 600_000)
+        r.ask("let's practice english")
+        r.clock += 300_000
+        r.ask("what did we just say")
+        assertTrue(r.spy.seen[1].isNotEmpty(), "隔了 5 分钟再问，历史不该被清（owner 实测的断裂点就在这）")
+        r.clock += 700_000
+        r.ask("hello again")
+        assertTrue(r.spy.seen[2].isEmpty(), "隔到窗外的确该清：${r.spy.seen[2]}")
+    }
+
     @Test
     fun `屏侧空闲窗内追问仍带前文`() {
         val r = Rig()
@@ -114,5 +131,46 @@ class GatewaySessionTest {
         assertTrue(sentBody.contains("[t-1] 那就好"), sentBody)
         // 本轮问句没带 id 就不许凭空钉
         assertFalse(sentBody.contains("[null] 然后呢"), sentBody)
+    }
+
+    /** 12-06 任务书 A §6：首趟一个字没回来重试 1 次 —— 现场最常吃的「要问两遍才答」在这里收 */
+    @Test
+    fun `首趟没回 第二趟回来答句照常`() {
+        var calls = 0
+        val logs = mutableListOf<String>()
+        var clock = 1_795_200_000_000L
+        val flaky = object : AiProvider {
+            override val label = "抖一次的假源"
+            override val live = true
+            override val lastError: String? get() = null
+            override suspend fun complete(f: String, h: List<ChatTurn>, q: String, p: Persona): String? = null
+            override suspend fun completeStream(
+                f: String, h: List<ChatTurn>, q: String, p: Persona, onSentence: (String) -> Unit,
+            ): String? = if (++calls == 1) null else "第二趟答。"
+        }
+        val gw = AiGateway(provider = flaky, log = { logs += it }, nowMs = { clock })
+        val r = runBlocking { gw.ask("你好呀", SkillContext(scene = "车")) }
+        assertEquals("第二趟答。", r.text)
+        assertEquals(2, calls, "失败该重试一次")
+        assertTrue(logs.joinToString().contains("再试一次"))
+    }
+
+    /** 场景提示（任务书 §3 SceneProfile 的提示词）拼进事实表交给模型 */
+    @Test
+    fun `场景提示拼进给模型的那份事实`() {
+        var seenFacts = ""
+        var clock = 1_795_200_000_000L
+        val spy2 = object : AiProvider {
+            override val label = "收事实的假源"
+            override val live = true
+            override val lastError: String? get() = null
+            override suspend fun complete(f: String, h: List<ChatTurn>, q: String, p: Persona): String? = "答。"
+            override suspend fun completeStream(
+                f: String, h: List<ChatTurn>, q: String, p: Persona, onSentence: (String) -> Unit,
+            ): String? { seenFacts = f; return "答。" }
+        }
+        val gw = AiGateway(provider = spy2, log = {}, nowMs = { clock })
+        runBlocking { gw.ask("胎压咋样", SkillContext(scene = "车"), hint = "现在按养车顾问的口吻回答") }
+        assertContains(seenFacts, "对话场景提示：现在按养车顾问的口吻回答")
     }
 }

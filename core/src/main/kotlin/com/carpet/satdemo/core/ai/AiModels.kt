@@ -80,6 +80,12 @@ data class SkillContext(
      * 每条读数自带的 `source` 会一起进表（示意/推算/你填的），假源的数不许被当成真源说出口。
      */
     val vehicle: List<Reading> = emptyList(),
+    /**
+     * 这一轮用户问的原话。**不由宿主填**：宿主构造 [SkillContext] 时往往还没有问句
+     * （[DialogBridge] 是先取数后问），由网关在路由前盖上去（[AiGateway.ask] 顶部 `copy`）。
+     * 技能要用原话抽关键词的（周边搜索「附近哪修车」→「汽修」）从这里读。
+     */
+    val question: String? = null,
 )
 
 /** Skill 的取数结果。[fields] 是给模型的结构化上下文，也是日志与单测要比对的东西 */

@@ -7,8 +7,10 @@ import com.carpet.satdemo.core.ai.AiEndpoint
 import com.carpet.satdemo.core.ai.AiGateway
 import com.carpet.satdemo.core.ai.AiProvider
 import com.carpet.satdemo.core.ai.AzureSpeech
+import com.carpet.satdemo.core.ai.BuiltinSkills
 import com.carpet.satdemo.core.ai.CozeProvider
 import com.carpet.satdemo.core.ai.DialogBridge
+import com.carpet.satdemo.core.ai.EmergencyWords
 import com.carpet.satdemo.core.ai.MicUplink
 import com.carpet.satdemo.core.ai.OpenAiCompatProvider
 import com.carpet.satdemo.core.ai.PermissionTier
@@ -263,9 +265,28 @@ class AppRuntime(
     private val _navShape = MutableStateFlow<Pair<Int, Int>?>(null)
     val navShape: StateFlow<Pair<Int, Int>?> = _navShape
 
+    /**
+     * 几何这一趟「到底写进几台屏」的一行账（12-06 问题 ②）。broadcast 的返回值原来只进工程日志，
+     * 而联调的人手里只有导航卡 —— 现在卡上直接念：点数/帧数/写入台数/屏契约版本。
+     * `written=0` 时这行就是「@nav frames=0」的现场答案，不用再两头猜。
+     */
+    private val _navShapeLine = MutableStateFlow<String?>(null)
+    val navShapeLine: StateFlow<String?> = _navShapeLine
+
     /** 算路这件事走到哪儿了。六种失败六种说法，全落在这根流上（§5「失败原因必须可分辨」） */
     private val _routePlan = MutableStateFlow<RoutePlan>(RoutePlan.Idle)
     val routePlan: StateFlow<RoutePlan> = _routePlan
+
+    /**
+     * 手机自己这一颗定位（12-05 P0：交互地图要能看到「我现在在哪」）。
+     * [currentPosition] 是拉式读引擎快照，SDK 地图要的是**推式**——
+     * LocationMonitor 每 2s 一颗 fix 直接推这儿，MapLive 观察它画 M 徽标、首颗自动居中。
+     * hdop 原样带上（LocationMonitor 已折成米级），状态行要拿它说「±X m」。
+     */
+    data class SelfFix(val pos: GeodeticPosition, val hdop: Double?)
+
+    private val _selfFix = MutableStateFlow<SelfFix?>(null)
+    val selfFix: StateFlow<SelfFix?> = _selfFix
 
     /** 「交给高德 App 导航」那一句的结果（拉起了 / 没装 / 系统拒了）。null = 这颗键还没按过 */
     private val _amapNav = MutableStateFlow<String?>(null)
@@ -469,6 +490,7 @@ class AppRuntime(
         navJob = null
         _navState.value = null
         _navShape.value = null
+        _navShapeLine.value = null
         navShapeId = null
         navGuide?.stop()
         navDest = null
@@ -502,8 +524,20 @@ class AppRuntime(
             if (frames.isEmpty()) {
                 runtime.log("这一轮的几何一个点都没生成：屏上只有指引、没底图")
             } else {
-                runtimeRef?.server?.broadcast(frames)
-                runtime.log("路线几何已切 ${frames.size} 帧推给屏（同一屏只会留这一条线）")
+                // broadcast 的返回值是"写进发送通道的台数"，0 = 一台都没写进去 —— 没连上，
+                // 或屏的固件没报到契约 v4（nav_shape 只发 v4 的连接）。旧版把返回值丢掉照样说
+                // 「已推给屏」，屏上等不到线还以为 App 发过（12-06 屏侧实测 @nav frames=0 查不下去的入口）
+                val written = runtimeRef?.server?.broadcast(frames) ?: 0
+                val ver = runtimeRef?.server?.negotiatedVersion ?: 0
+                _navShapeLine.value = "${feed.shapePoints.size} 点 / ${frames.size} 帧 · 写入 $written 台 · 屏契约 v$ver"
+                if (written == 0) {
+                    runtime.log(
+                        "路线几何 ${frames.size} 帧一台都没写进去（在线屏契约 v$ver，nav_shape 只发 v4）：屏上只有指引、没底图",
+                    )
+                    say("路线图画不进屏：屏没连上，或屏的固件没报到契约 v4")
+                } else {
+                    runtime.log("路线几何已切 ${frames.size} 帧推给屏（写入 $written 台，同一屏只会留这一条线）")
+                }
             }
         }
         if (feed.arrived) {
@@ -517,6 +551,22 @@ class AppRuntime(
             }
         }
         return true
+    }
+
+    /**
+     * 屏（重）连上来把这一轮的路线几何补一遍。几何整轮只在起导航第一拍广播一次，
+     * 屏中途掉线重连手里就永远没有那条线；hello 过闸这一刻是唯一的补发窗口。
+     * 收不到的连接 broadcast 自己会按契约版本过滤，这里不用再判版本。
+     */
+    private fun repushNavShape() {
+        val feed = _navFeed.value ?: return
+        if (navPushedShape != feed.shapeId) return // 这一轮还没发过：tickNav 马上会发，别抢拍
+        val frames = feed.shapeMessages(System.currentTimeMillis())
+        if (frames.isEmpty()) return
+        val written = runtimeRef?.server?.broadcast(frames) ?: 0
+        val ver = runtimeRef?.server?.negotiatedVersion ?: 0
+        _navShapeLine.value = "${feed.shapePoints.size} 点 / ${frames.size} 帧 · 重连补发写入 $written 台 · 屏契约 v$ver"
+        runtime.log("屏重连：路线几何 ${frames.size} 帧补发（写入 $written 台）")
     }
 
     /**
@@ -978,6 +1028,105 @@ class AppRuntime(
     /** 文案层用的称呼：起了名用名字，没起名兜一个中性代词 */
     fun petCalled(): String = _petName.value.ifEmpty { "它" }
 
+    // ─────────────────────────────────────────────────────────────────────────────
+    // 对话场景（12-06 任务书 A）：7 手动场景 + 自动，单一状态源在 [ChatSceneState]。
+    // 手动锁路由与提示词，不剥夺通用 skill；英语开关严格同源（没有独立的陪练布尔，
+    // 「英语」chip 就是开关）；LBS 只预留状态，不实现入口与触发。
+    // ─────────────────────────────────────────────────────────────────────────────
+
+    private val _chatScene = MutableStateFlow(loadChatScene())
+    val chatScene: StateFlow<ChatSceneState> = _chatScene
+
+    /** 紧急词硬切之前的场景状态。非 null = 正处在安全硬切里，红横幅和「退出」按钮都读它 */
+    private val _emergencyReturn = MutableStateFlow<ChatSceneState?>(null)
+    val emergencyReturn: StateFlow<ChatSceneState?> = _emergencyReturn
+
+    /** 冷启动回灌：上次是手动就恢复那个场景，id 失效回自动（任务书 §3/§6） */
+    private fun loadChatScene(): ChatSceneState {
+        val mode = prefs.getString(KEY_CHAT_SCENE_MODE, null)
+        val id = ChatSceneId.of(prefs.getString(KEY_CHAT_SCENE_ID, null))
+        return if (mode == ChatSceneState.Mode.MANUAL.name && id != null && id != ChatSceneId.AUTO) {
+            ChatSceneState(ChatSceneState.Mode.MANUAL, id, 0, System.currentTimeMillis())
+        } else {
+            ChatSceneState.auto()
+        }
+    }
+
+    /**
+     * 手动切场景。返回**切换前**的状态给调用方留作撤销（任务书 §5：3 秒 toast + 撤销）；
+     * rev 单调递增，撤销也是一次状态变更。
+     */
+    fun setChatScene(id: ChatSceneId): ChatSceneState {
+        val prev = _chatScene.value
+        val next = if (id == ChatSceneId.AUTO) {
+            ChatSceneState.auto(prev.rev + 1)
+        } else {
+            ChatSceneState(ChatSceneState.Mode.MANUAL, id, prev.rev + 1, System.currentTimeMillis())
+        }
+        _chatScene.value = next
+        persistChatScene(next)
+        return prev
+    }
+
+    /** 撤销上一次切换：恢复调用方留的那份旧状态 */
+    fun undoChatScene(prev: ChatSceneState) {
+        _chatScene.value = prev.copy(rev = _chatScene.value.rev + 1, updatedAtMs = System.currentTimeMillis())
+        persistChatScene(_chatScene.value)
+    }
+
+    /** 紧急词硬切进安全场景。不叠层：已在硬切里再来一句紧急词，原状态不被覆盖 */
+    private fun hardSwitchToSafety() {
+        val prev = _chatScene.value
+        if (prev.isManual && prev.sceneId == ChatSceneId.SAFETY) return
+        if (_emergencyReturn.value != null) return
+        _emergencyReturn.value = prev
+        _chatScene.value = ChatSceneState(
+            ChatSceneState.Mode.MANUAL, ChatSceneId.SAFETY, prev.rev + 1, System.currentTimeMillis(),
+        )
+        persistChatScene(_chatScene.value)
+        runtime.log("紧急词命中，硬切到「安全」场景（原：${if (prev.isManual) prev.sceneId.label else "自动"}）")
+    }
+
+    /** 红横幅上的「退出」：回硬切前的模式 */
+    fun exitEmergency() {
+        val prev = _emergencyReturn.value ?: return
+        _emergencyReturn.value = null
+        _chatScene.value = prev.copy(rev = _chatScene.value.rev + 1, updatedAtMs = System.currentTimeMillis())
+        persistChatScene(_chatScene.value)
+    }
+
+    /** 新开话题（任务书 §5「全部」面板）：清模型上下文 + 时间线插分隔线。二次确认在 UI 侧 */
+    fun newChatTopic() {
+        ai.newSession()
+        dialog.marker("── 新开话题 · 上面的记录保留 ──")
+    }
+
+    /** 切场景的分隔线（任务书 §7：切换保留消息，插「已切换到 X · 上下文延续」） */
+    fun sceneSwitchMarker(scene: ChatSceneId) {
+        dialog.marker("── 已切换到${scene.label} · 上下文延续 ──")
+    }
+
+    private fun persistChatScene(s: ChatSceneState) {
+        prefs.edit()
+            .putString(KEY_CHAT_SCENE_MODE, s.mode.name)
+            .putString(KEY_CHAT_SCENE_ID, s.sceneId.name)
+            .apply()
+    }
+
+    /** 手机起头、调用方没点名页时，手动场景的路由人格道（自动 = null，语义路由照旧） */
+    private fun chatTurnScene(): TurnScene? =
+        _chatScene.value.takeIf { it.isManual }?.sceneId?.turn
+
+    /**
+     * 手动场景的提示词。调用方**点名了页**（车辆/家人 Tab 的发问条）就不套 ——
+     * 那两根条有自己的语境，对话场景的口吻不该盖过去。
+     */
+    private fun chatHint(explicit: TurnScene?): String? {
+        if (explicit != null) return null
+        val s = _chatScene.value
+        return if (s.isManual) s.sceneId.hint else null
+    }
+
     fun toggleCard(key: String, hidden: Boolean) {
         _hidden.value = if (hidden) _hidden.value + key else _hidden.value - key
     }
@@ -1039,6 +1188,7 @@ class AppRuntime(
             monitorsUp = true
             location = LocationMonitor(host) { lat, lon, source, hdop, age ->
                 locationActive = true
+                _selfFix.value = SelfFix(GeodeticPosition.of(lat, lon), hdop)
                 runtime.onFix(lat, lon, source, hdop, age)
             }
             monitor = NetworkMonitor(host) { sample: CellStatus ->
@@ -1783,6 +1933,8 @@ class AppRuntime(
      * 出网发送和不可逆动作要在「我的」里明确放开，SOS 那一档就算放开也不许由对话触发（§6.1）。
      */
     private val ai = AiGateway(
+        // poi.nearby 用 Web 服务那把 key 查高德周边（12-05 场景表 #6）；没配就让它明说查不了
+        skills = BuiltinSkills.registry(amapKey = BuildConfig.AMAP_KEY.takeIf { it.isNotBlank() }),
         provider = activeProvider,
         initialGranted = runCatching {
             PermissionTier.valueOf(prefs.getString(KEY_AI_TIER, PermissionTier.ReadLocal.name) ?: "ReadLocal")
@@ -2297,8 +2449,14 @@ class AppRuntime(
      * 回答回来时用户可能已经切走了，那一条也不该跑到别的页里去。
      */
     fun askAi(question: String, via: DialogOrigin = DialogOrigin.phone, turnId: String? = null, scene: TurnScene? = null) {
+        // 紧急词硬切（任务书 §3/§6）：手机起头的问句带紧急说法 → 立刻切「安全」。
+        // 问句本身照常在安全场景里被回答 —— 硬切改变的是语境，不是吞掉这句话。
+        // 只认手机起头：屏上来的句子归屏自己的页，不替圆屏做场景决定。
+        if (via == DialogOrigin.phone && EmergencyWords.matched(question) != null) hardSwitchToSafety()
+        val effective = scene ?: chatTurnScene()
+        val hint = chatHint(scene)
         scope.launch {
-            dialog.ask(question, via, turnId, scene)
+            dialog.ask(question, via, turnId, effective, hint)
             // 每一次问完把失败原因带上来。成功时 provider 会清掉它，界面上的那句提示也就一起消失
             _aiError.value = ai.lastModelError
         }
@@ -2358,6 +2516,13 @@ class AppRuntime(
             _transcribing.value = false
             when (r) {
                 is SiliconFlowAsr.AsrResult.Text -> {
+                    // 12-06 问题 ⑤：手机麦同一条残缺闸（判据在 [SiliconFlowAsr.isFragment]）
+                    val audioMs = wav.size / 32L // 16k/16bit/mono WAV ≈ 32 B/ms（头部 44B 忽略不计）
+                    if (SiliconFlowAsr.isFragment(r.text, audioMs)) {
+                        runtime.log("语音输入转写像半句：「${r.text}」（${audioMs} ms）—— 当没听清，不生成回答")
+                        withContext(Dispatchers.Main) { say("没听清，这句没说完整 —— 再说一遍？") }
+                        return@launch
+                    }
                     runtime.log("语音输入：「${r.text}」")
                     withContext(Dispatchers.Main) { askAi(r.text, scene = scene) }
                 }
@@ -2365,7 +2530,10 @@ class AppRuntime(
                     runtime.log("转写服务拒绝（HTTP ${r.status}）：${r.bodyHead}")
                 else -> {}
             }
-            withContext(Dispatchers.Main) { say(asrFailLine(r)) }
+            // 失败才开口：Text 那一格 asrFailLine 是空串，旧代码每句成功转写都白 snack 一回
+            if (r !is SiliconFlowAsr.AsrResult.Text) {
+                withContext(Dispatchers.Main) { say(asrFailLine(r)) }
+            }
         }
     }
 
@@ -2675,6 +2843,20 @@ class AppRuntime(
      */
     internal fun wireCommands() {
         runtime.onDialog = { msg -> dialog.onScreenFrame(msg) }
+        // 屏（重）连上来补发两样东西（12-06 问题 ②③）：
+        // ① 这一轮的路线几何 —— 起导航只广播一次，重连的屏手里没有那条线；
+        // ② 最近推成过的照片 —— 屏断电相册就空了，以前只能用户手点「重推」，
+        //    现在重连这一刻自动补一遍（PhotoPush 自己会按 v3 闸过滤，连不上就报 notWritten）
+        runtime.onScreenReady = { _, _ ->
+            repushNavShape()
+            if (recentPhotoCount > 0) repushRecentPhotos()
+            // 屏离线时选的那张照片当时推不出去（notConnected）：重连这一刻补推一次，
+            // 不然用户得自己想起来「先选照片 → 等屏连上 → 再选一遍」这套顺序
+            pendingAlbumPick?.let { uri ->
+                runtime.log("屏连上了：补推离线时选定的那张照片")
+                pushPhoto(uri)
+            }
+        }
         // 屏上行的那段录音收齐了：封 WAV → 转写 → 合成一帧 dialog{dir:up} 回灌对话那条线。
         // turn_id 用屏起的那个（m- 前缀），重编号会坏掉问答配对；转写失败只出一句人话，不留半句
         runtime.onMicSegment = { seg ->
@@ -2702,6 +2884,18 @@ class AppRuntime(
                     is SiliconFlowAsr.AsrResult.Text -> {
                         // §5.1 打点第 ① 段：这句的字已经出来了，后面两段（模型、合成）拿同一个 turn_id 接
                         turnTrace.asrDone(seg.turnId)
+                        // 12-06 问题 ⑤：中英混说被截断时 SenseVoice 会吐「How would you」这种半句，
+                        // 拿半句生成一个错误回答比「没听清」更误事 —— 残缺的转写走没听清，不进模型
+                        val audioMs = seg.pcm.size / 32L // 16k/16bit/mono = 32 B/ms
+                        if (SiliconFlowAsr.isFragment(r.text, audioMs)) {
+                            runtime.log("屏上转写像半句：「${r.text}」（${audioMs} ms 语音）—— 当没听清，不生成回答")
+                            val line = "没听清，这句没说完整 —— 再说一遍？"
+                            withContext(Dispatchers.Main) {
+                                say(line)
+                                dialog.notice(line, seg.turnId)
+                            }
+                            return@launch
+                        }
                         withContext(Dispatchers.Main) { say("屏上说了：「${r.text}」") }
                         dialog.onScreenFrame(
                             ScreenMessage(
@@ -2724,10 +2918,19 @@ class AppRuntime(
                     else -> {}
                 }
                 if (r !is SiliconFlowAsr.AsrResult.Text) {
-                    val line = asrFailLine(r)
-                    withContext(Dispatchers.Main) {
-                        say(line)
-                        dialog.notice(line, seg.turnId)
+                    // 空转写 + 段子本身过短 = 误触/屏端空段，不进对话：一句话都没说就不挂
+                    // 「没听清」，否则它和手机那一路的 AI 答各成一套（12-06 owner 实录里
+                    // 「没听清 + AI 回答」同屏出现，这条噪声线占一半）。闸口和手机侧同一条 0.4 秒
+                    val silent = r is SiliconFlowAsr.AsrResult.Empty &&
+                        seg.pcm.size < MicUplink.SAMPLE_RATE * 2 * 2 / 5
+                    if (silent) {
+                        runtime.log("屏上那段 ${seg.frames} 帧没转出字、语音不足 0.4 秒：当误触，不打扰")
+                    } else {
+                        val line = asrFailLine(r)
+                        withContext(Dispatchers.Main) {
+                            say(line)
+                            dialog.notice(line, seg.turnId)
+                        }
                     }
                 }
             }
@@ -2806,6 +3009,8 @@ class AppRuntime(
         private const val KEY_VOICE_FACE = "voice_face"
         private const val KEY_ANSWER_DEVICE = "answer_device"
         private const val KEY_PET_NAME = "pet_name"
+        private const val KEY_CHAT_SCENE_MODE = "chat_scene_mode"
+        private const val KEY_CHAT_SCENE_ID = "chat_scene_id"
 
         /** 主动扫描的间隔。比 1Hz 慢一个量级：提醒是"这事值得说一句"，不是刷屏 */
         private const val AI_SCAN_MS = 10_000L

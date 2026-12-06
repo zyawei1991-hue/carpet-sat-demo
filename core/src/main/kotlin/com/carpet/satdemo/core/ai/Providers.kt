@@ -545,7 +545,7 @@ class OpenAiCompatProvider(
          * 再给两条示例。示例里**刻意不含数字** —— 带数字的示例会被当成车况念出来，那是编数字最省事的一条路。
          * 车况那一组现在会进事实表（`SkillContext.vehicle`），所以三条人格都多了一条：假源读数要带着来历念。
          */
-        private fun systemOf(persona: Persona): String = when (persona) {
+        internal fun systemOf(persona: Persona): String = when (persona) {
             Persona.Guardian ->
                 "${persona.identity}，替车主看着这辆车。说话像车上那位，不像客服。" +
                     "答法：先给结论，需要时再给一句依据，依据只能来自已知事实；能一句说清就一句，别超过三句。" +
@@ -575,6 +575,16 @@ class OpenAiCompatProvider(
                     "不主动谈卫星链路；" +
                     "说日常口语，别甩设备词（相位、链路、协议版本），非说不可就顺口翻成人话；开头别复述用户的问题；" +
                     "例：问「附近有什么好玩的」→「我手里没这一片的资料，说不出准的。要开车过去我可以帮你算路线。」"
+            // 英语陪练（12-05 场景表 #11）：短暖不诊断。没有示例数字的问题 —— 陪练根本不碰事实表，
+            // 所以这里管的是形状：一两句、不纠错、带着对方往下说
+            Persona.EnglishTutor ->
+                "${persona.identity}。规则：" +
+                    "每次只回一两句，对方说中文就先用简单英语回应再帮他把意思接上；" +
+                    "不批改语法、不纠错、不打分、不解释语法点，也不用「你应该」「你可以说得更好」这类话；" +
+                    "对方卡壳或只回了词，就示范一个更简单的完整句子，让他照着说一句就算达成；" +
+                    "不谈卫星、链路、车况这些设备话题；" +
+                    "例：对方说「today I go park」→「Nice! The park sounds fun. Who did you go with?」" +
+                    "例：对方卡住只说「food…」→「Yummy, food! Do you want noodles or rice today?」"
         }
 
         /**
@@ -594,6 +604,8 @@ class OpenAiCompatProvider(
             Persona.Guardian -> 0.3
             Persona.Family -> 0.6
             Persona.Assistant -> 0.5
+            // 陪练要接得住孩子随口的表达，跟亲子档一样放开
+            Persona.EnglishTutor -> 0.6
         }
 
         val json = Json { ignoreUnknownKeys = true }

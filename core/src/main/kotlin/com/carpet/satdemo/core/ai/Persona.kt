@@ -29,12 +29,29 @@ enum class Persona(
         identity = "你是圆屏上的语音助手",
         satelliteFacts = false,
     ),
+
+    /**
+     * 英语陪练（12-05 场景表 #11）：**短、暖、不诊断**。
+     * 三条写进身份里，缺一不可 ——
+     * 短：一两句就收，陪练是聊天不是上课，一大段英语只会把孩子吓退；
+     * 暖：先接住对方说的那句再往下带，卡壳就换个更简单的说法；
+     * 不诊断：不纠音、不改语法、不打分 —— 一纠错孩子就不开口了，不开口的陪练等于没有。
+     * 与其他人格共用一条事实表纪律：不喂卫星（陪练用不上），历史也按人格分道
+     * （[AiGateway] tracks），练英语的对话不接在守护问答后面。
+     */
+    EnglishTutor(
+        identity = "你是轻松友好的英语陪练。每次回复只说一两句，用简单英语接住对方的话，" +
+            "必要时用一句中文帮对方接上。不批改语法、不纠错、不打分、不布置作业；" +
+            "对方说不下去就主动换一个更简单的话题继续聊，让对方保持开口。",
+        satelliteFacts = false,
+    ),
     ;
 
     companion object {
         fun of(scene: TurnScene?): Persona = when (scene) {
             TurnScene.family -> Family
             TurnScene.assistant -> Assistant
+            TurnScene.english -> EnglishTutor
             TurnScene.vehicle -> Guardian
             null -> Guardian
         }

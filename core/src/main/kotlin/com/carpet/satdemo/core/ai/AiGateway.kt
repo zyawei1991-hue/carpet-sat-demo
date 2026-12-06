@@ -25,8 +25,13 @@ class AiGateway(
     private val nowMs: () -> Long = System::currentTimeMillis,
     /** §5.1-2：技能话术「先答」要等多久。模型超过这个数还没吐第一个字，本机那句就先开口 */
     private val localFirstMs: Long = 1_500,
-    /** §5.2：会话窗口。同一个人格隔过这个窗再问，算新一轮 —— 旧话不陪跑（覆盖屏侧 45 秒滑动空闲窗） */
-    private val sessionWindowMs: Long = 120_000,
+    /**
+     * §5.2：会话窗口。同一个人格隔过这个窗再问，算新一轮 —— 旧话不陪跑。
+     * 12-06 从 120s 放宽到 600s：owner 实测「多轮英文练习上下文接不上」「你怎么没有回忆 →
+     * 记忆都是散的」，根因就是练两句停两分钟历史就被清光（屏侧 45 秒空闲窗仍在下面兜着，
+     * 那条不动）。模型记忆的真实口径 = 本窗口内的按人格历史 + 扣子侧插件取材。
+     */
+    private val sessionWindowMs: Long = 600_000,
 ) {
     /** 授予档。默认只读本机 —— 出网和不可逆动作要在设置里明确开（§6 第 3 条同一条思路：取更严的） */
     @Volatile
@@ -45,6 +50,15 @@ class AiGateway(
     val history: List<ChatTurn> get() = tracks.values.flatMap { it.turns.toList() }
 
     fun historyFor(persona: Persona): List<ChatTurn> = tracks.getValue(persona).turns.toList()
+
+    /**
+     * 「新开话题」（12-06 任务书 A §5 全部面板）：把**所有人格**的历史道清掉，下一句从零起。
+     * 只清模型上下文 —— 对话时间线（[ConversationLog]）是台账，不归这里管。
+     */
+    fun newSession() {
+        tracks.values.forEach { it.turns.clear() }
+        log("新开话题：模型上下文已清（各人格历史道归零）")
+    }
 
     /** 会话窗口在这一刀收：窗一过先清这条人格的历史，别人格的不动 */
     private fun trackFor(persona: Persona): Track = tracks.getValue(persona).also { t ->
@@ -79,23 +93,30 @@ class AiGateway(
      */
     suspend fun ask(
         question: String,
-        ctx: SkillContext,
+        ctx0: SkillContext,
         scene: TurnScene? = null,
         /** §5.2 多轮指代：这一轮的轮次 id，进历史、发给模型时钉在正文前 */
         turnId: String? = null,
         onSentence: (String) -> Unit = {},
         onLocalFirst: (AiReply) -> Unit = {},
+        /**
+         * 对话场景的提示词（12-06 任务书 A：手动场景锁定的那一句口吻）。
+         * 追加在事实表之后交给模型；自动场景为 null，行为照旧。
+         */
+        hint: String? = null,
     ): AiReply {
         val q = question.trim()
         if (q.isEmpty()) return AiReply("想说点什么？", skill = null, source = ReplySource.LocalRule)
         val persona = Persona.of(scene)
+        // 问句原话盖进事实上下文：技能要用原话抽搜索词（poi.nearby 的「附近哪修车」→「汽修」）
+        val ctx = ctx0.copy(question = q)
 
         val skill = skills.match(q)
         if (skill == null) {
             // 没命中关键词也要能答：走模型，但事实表里只有状态机给得出的东西。
             // 事实表按人格取材 —— 亲子/助手态不喂卫星，模型手里没卫星料就绕不回卫星
             val facts = summarize(ctx, persona, nowMs())
-            val out = model(facts, q, persona, onSentence = onSentence)
+            val out = model(facts + hintLine(hint), q, persona, onSentence = onSentence)
             return record(
                 if (out != null) AiReply(guard(out), skill = null, source = ReplySource.Model)
                 else AiReply(noMatch(persona), skill = null, source = ReplySource.LocalFallback),
@@ -147,7 +168,7 @@ class AiGateway(
                 }
             } else null
             val answer = model(
-                facts + summarize(ctx, persona, nowMs()), q, persona,
+                facts + hintLine(hint) + summarize(ctx, persona, nowMs()), q, persona,
                 fallbackNote = "用技能自己的话术兜底", onSentence = streamGate,
             )
             job?.cancel()
@@ -189,9 +210,16 @@ class AiGateway(
     fun recordProactive(text: String, skill: String?): AiReply =
         AiReply(text, skill = skill, source = ReplySource.LocalRule, proactive = true)
 
+    /** 场景提示拼成事实表尾部的一行；空就不占地方 */
+    private fun hintLine(hint: String?): String = hint?.takeIf { it.isNotBlank() }?.let { "对话场景提示：$it\n" } ?: ""
+
     /**
      * 真模型那一趟。两个调用点只差兜底那句的措辞，所以失败日志在这里统一带上耗时和原因。
      * 没有这行，"屏上这句到底是模型写的还是本机话术"在日志里就分不出来（同 2026-11-06 那条）。
+     *
+     * 12-06 任务书 A §6：**首趟一个字没回来就重试一次**（12 秒超时 + 1 次重试）。
+     * 只在 `out == null` 时试 —— 半句已交的双嘴红线不许碰；额度/限流这两类重试也是白烧，
+     * 但多等的只是一次 12s，比现场"要问两遍才答"便宜。
      */
     private suspend fun model(
         facts: String,
@@ -211,10 +239,18 @@ class AiGateway(
         // 首句时刻在 IO 线程上写、协程恢复后在别的线程读：用一个数说清，不靠可见性运气
         val firstMs = AtomicLong(-1L)
         // 发给模型的历史只取这一轮人格那一条道（§5.2）；会话窗口也在这里收
-        val out = provider.completeStream(facts, trackFor(persona).turns.toList(), question, persona) { s ->
+        val history = trackFor(persona).turns.toList()
+        var out = provider.completeStream(facts, history, question, persona) { s ->
             if (firstMs.get() < 0) firstMs.set(nowMs() - t0)
             // 红线逐句过：这一句马上要合成开口，等不到整段回来再把关
             onSentence(guard(s))
+        }
+        if (out == null) {
+            log("${provider.label} 第一趟没回来（${provider.lastError ?: "原因未知"}），按 12s+1 次的口径再试一次")
+            out = provider.completeStream(facts, history, question, persona) { s ->
+                if (firstMs.get() < 0) firstMs.set(nowMs() - t0)
+                onSentence(guard(s))
+            }
         }
         val ms = nowMs() - t0
         if (out == null) {
@@ -246,6 +282,8 @@ class AiGateway(
     /** 亲子和助手态不谈卫星 —— 兜底话术也分场景，别说"可以说链路"给人指到卫星上去 */
     private fun noMatch(persona: Persona): String = when (persona) {
         Persona.Guardian -> NO_MATCH
+        // 陪练没有本机话术可兜：全靠模型接话，端点不在就明说，不拿"没有数据"糊弄
+        Persona.EnglishTutor -> "英语陪练要连着大模型才能聊 —— 现在端点没配齐或没答上，先把模型接好再来练。"
         else -> "这件事我现在没有数据，不能凭印象答。天气、聊天、讲故事都可以问我。"
     }
 

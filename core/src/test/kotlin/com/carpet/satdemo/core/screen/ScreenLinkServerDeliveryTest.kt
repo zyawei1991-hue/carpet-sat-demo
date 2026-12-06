@@ -1,11 +1,25 @@
 package com.carpet.satdemo.core.screen
 
 import com.carpet.satdemo.core.ai.PhotoChunks
+import com.carpet.satdemo.core.nav.NavShapes
 import com.carpet.satdemo.core.protocol.CommandPayload
 import com.carpet.satdemo.core.protocol.CommandType
+import com.carpet.satdemo.core.protocol.FenceState
+import com.carpet.satdemo.core.protocol.GeodeticPosition
+import com.carpet.satdemo.core.protocol.GnssSource
+import com.carpet.satdemo.core.protocol.GnssState
 import com.carpet.satdemo.core.protocol.HelloPayload
+import com.carpet.satdemo.core.protocol.LinkPrimary
+import com.carpet.satdemo.core.protocol.LinkState
 import com.carpet.satdemo.core.protocol.MsgType
+import com.carpet.satdemo.core.protocol.NavManeuver
+import com.carpet.satdemo.core.protocol.NavState
+import com.carpet.satdemo.core.protocol.SatPhase
+import com.carpet.satdemo.core.protocol.SatState
 import com.carpet.satdemo.core.protocol.ScreenMessage
+import com.carpet.satdemo.core.protocol.SosLevel
+import com.carpet.satdemo.core.protocol.SosState
+import com.carpet.satdemo.core.protocol.StatePayload
 import java.net.InetSocketAddress
 import java.net.URI
 import java.util.concurrent.TimeUnit
@@ -145,4 +159,84 @@ class ScreenLinkServerDeliveryTest {
     /** wake 不在 [ScreenLinkServer] 的版本闸名单里：拿它当"任何档位都写得出去"的那一帧 */
     private fun wakeFrame(): ScreenMessage =
         ScreenMessage(t = MsgType.command, seq = 2, command = CommandPayload(CommandType.wake))
+
+    // —— 12-05 P0：owner「App 里用高德导航，圆屏没有任何导航信息」—— App 侧先自证发到线上。
+    // 导航两层：指引骑 state.nav（任何档位都投）、几何走 nav_shape command（只投 v4+），
+    // 这正是 nav-frame.md §6 的两条验收口径，在这里用真 socket 各钉一条。
+
+    /** 指引帧。字段照 nav-frame.md §2 必填五项给真值（seg_m=200 不是"不知道"） */
+    private fun navStateFrame(): ScreenMessage = ScreenMessage(
+        t = MsgType.state,
+        seq = 9,
+        state = StatePayload(
+            link = LinkState(primary = LinkPrimary.cell, cellOk = true, satOk = false),
+            sat = SatState(phase = SatPhase.idle, moduleOk = true, queuePending = 0),
+            gnss = GnssState(lat = 30.2741, lon = 120.1551, source = GnssSource.phone),
+            fence = FenceState(active = false, inside = true),
+            sos = SosState(level = SosLevel.normal),
+            nav = NavState(
+                maneuver = NavManeuver.turn_right,
+                segM = 200,
+                routeM = 1200,
+                etaMin = 4,
+                flags = 0,
+            ),
+        ),
+    )
+
+    /** 一条 ~80 米的折线 → 投影分帧，成几何 command 帧（App 起导航第一拍发的那种） */
+    private fun navShapeFrames(): List<ScreenMessage> {
+        val anchor = GeodeticPosition.of(30.2741, 120.1551)
+        val path = listOf(anchor, GeodeticPosition.of(30.2745, 120.1551), GeodeticPosition.of(30.2748, 120.1556))
+        val pts = NavShapes.project(anchor, path)
+        assertTrue(pts.isNotEmpty(), "这条 80 米折线连 int16 都超不出，测不出分帧")
+        return NavShapes.commands("shape-test", anchor, pts, 1_700_000_000_000L)
+    }
+
+    private fun connectRecording(s: ScreenLinkServer, protocols: List<Int>?): Pair<WebSocketClient, MutableList<String>> {
+        val inbox = mutableListOf<String>()
+        val c = object : WebSocketClient(URI.create("ws://127.0.0.1:$port")) {
+            override fun onOpen(handshake: ServerHandshake) {}
+            override fun onMessage(message: String) {
+                synchronized(inbox) { inbox += message }
+            }
+            override fun onClose(code: Int, reason: String, remote: Boolean) {}
+            override fun onError(ex: Exception) {}
+        }
+        clients += c
+        assertTrue(c.connectBlocking(10, TimeUnit.SECONDS), "客户端连不上这台服务端（端口 $port）")
+        assertTrue(awaitUntil { s.clientCount == 1 }, "服务端上挂了 ${s.clientCount} 条连接")
+        c.send(
+            ScreenMessage(
+                t = MsgType.hello,
+                seq = 1,
+                hello = HelloPayload(screenId = ScreenLinkServer.DEFAULT_SCREEN_ID, fw = "test", protocols = protocols),
+            ).encode(),
+        )
+        return c to inbox
+    }
+
+    private fun received(inbox: MutableList<String>, mustContain: String): Boolean =
+        awaitUntil { synchronized(inbox) { inbox.any { it.contains(mustContain) } } }
+
+    @Test
+    fun `v4 屏真收得到导航几何与指引`() {
+        val s = started()
+        val (_, inbox) = connectRecording(s, listOf(3, 4))
+        assertTrue(awaitUntil { s.negotiatedVersion >= 4 }, "hello 没谈到 v4：档位 ${s.negotiatedVersion}")
+        assertEquals(1, s.broadcast(navShapeFrames()), "v4 屏在线，几何帧却没写出去")
+        assertEquals(1, s.broadcast(listOf(navStateFrame())), "指引帧没写出去")
+        assertTrue(received(inbox, "nav_shape"), "线上没看到 nav_shape 帧")
+        assertTrue(received(inbox, "\"nav\""), "线上没看到 state.nav 指引块")
+    }
+
+    @Test
+    fun `v1 屏收得到导航指引 几何被版本闸挡住`() {
+        val s = started()
+        val (_, inbox) = connectRecording(s, listOf(1))
+        assertTrue(awaitUntil { s.negotiatedVersion == 1 }, "hello 没落到 v1")
+        assertEquals(0, s.broadcast(navShapeFrames()), "v1 屏不该收到几何，还被数成了接住")
+        assertEquals(1, s.broadcast(listOf(navStateFrame())), "指引帧不该被版本闸挡：它骑在 v1 就有的 state 上")
+        assertTrue(received(inbox, "\"nav\""), "线上没看到 state.nav 指引块")
+    }
 }

@@ -26,6 +26,22 @@ object SiliconFlowAsr {
 
     val configured: Boolean get() = apiKey.isNotBlank()
 
+    /**
+     * 残缺转写判别（12-06 问题 ⑤）：中英混说、话被截断时，SenseVoice 常吐出
+     * 「How would you」这种半句 —— 拿它当问题生成一个错误回答，比「没听清」更误事。
+     * 判据刻意保守：**音频短**（<2s）+ **纯英文且不超过 3 个词**才判残缺。
+     * 带汉字的转写（「导航回家」这类正常短指令）永远不判；成句的英文一般超过 2 秒，
+     * 也不判 —— 漏放宁可留给模型接一句"你想说什么？"，误杀正常指令代价更高。
+     */
+    fun isFragment(text: String, audioMs: Long): Boolean {
+        if (audioMs >= 2_000) return false
+        val t = text.trim()
+        if (t.isEmpty()) return false
+        if (t.any { it.code in 0x4E00..0x9FFF }) return false
+        val words = t.split(Regex("\\s+")).count { it.isNotEmpty() }
+        return words <= 3 && !t.contains('?') && !t.contains('？') && !t.contains('!')
+    }
+
     /** connect 6 秒跟其它几条 HTTP 路同一口径；读超时按每次转写单独设 */
     private val client = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
