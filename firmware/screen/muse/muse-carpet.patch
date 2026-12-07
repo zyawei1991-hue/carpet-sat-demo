@@ -1,5 +1,5 @@
 diff --git a/esp32/avatar/muse_pixel.c b/esp32/avatar/muse_pixel.c
-index de2542f..de28b28 100644
+index de2542f..d34ce1d 100644
 --- a/esp32/avatar/muse_pixel.c
 +++ b/esp32/avatar/muse_pixel.c
 @@ -44,9 +44,33 @@ enum {
@@ -119,7 +119,7 @@ index de2542f..de28b28 100644
  static uint8_t s_fb[W * H];
  static uint8_t s_mask[W * H];
  
-@@ -185,6 +244,19 @@ uint32_t muse_pixel_accent(muse_mode_t mode)
+@@ -185,6 +244,24 @@ uint32_t muse_pixel_accent(muse_mode_t mode)
      return SCHEMES[mode < MUSE_MODE_COUNT ? mode : MUSE_MODE_IDLE].acc;
  }
  
@@ -131,6 +131,11 @@ index de2542f..de28b28 100644
 +    s_scene_hue = hex_rgb(hue[s_scene]);
 +}
 +
++int muse_pixel_get_scene(void)
++{
++    return s_scene;
++}
++
 +void muse_pixel_set_emotion(muse_emotion_t e)
 +{
 +    s_emotion = (int)e;
@@ -139,7 +144,7 @@ index de2542f..de28b28 100644
  static void update_palette(const scheme_t *target, float dt)
  {
      rgb_t tgt[5];
-@@ -199,10 +271,29 @@ static void update_palette(const scheme_t *target, float dt)
+@@ -199,10 +276,29 @@ static void update_palette(const scheme_t *target, float dt)
      }
      s_scheme_init = true;
  
@@ -169,7 +174,7 @@ index de2542f..de28b28 100644
      rgb_t acc = s_scheme[4];
      pal[C_G0] = s_scheme[0];
      pal[C_G1] = s_scheme[1];
-@@ -423,8 +514,9 @@ static inline int32_t hash16(int x, int y)
+@@ -423,8 +519,9 @@ static inline int32_t hash16(int x, int y)
  }
  
  /*
@@ -181,7 +186,7 @@ index de2542f..de28b28 100644
   */
  typedef struct {
      float cx, cy;   /* body centre */
-@@ -433,6 +525,47 @@ typedef struct {
+@@ -433,6 +530,47 @@ typedef struct {
      float fa, fb;   /* face panel half extents */
  } avatar_t;
  
@@ -229,13 +234,14 @@ index de2542f..de28b28 100644
  /* Per-row parts of the body and face fields, in Q12. */
  typedef struct {
      int32_t v;          /* body: normalised y */
-@@ -518,15 +651,45 @@ static inline bool in_limb(const limb_q_t *l, int32_t x, int32_t y, int32_t *lx,
+@@ -518,15 +656,45 @@ static inline bool in_limb(const limb_q_t *l, int32_t x, int32_t y, int32_t *lx,
      return u * u + v * v <= ONE * ONE;
  }
  
 -enum { M_NONE, M_BODY, M_ARM, M_FOOT, M_FACE };
 +enum { M_NONE, M_BODY, M_ARM, M_FOOT, M_FACE, M_EAR };
-+
+ 
+-static void draw_avatar(const avatar_t *j, const limb_t arms[2], const limb_t feet[2])
 +/* 垂耳（v5 打磨）：柳叶形——根部窄、中段宽、耳尖收圆，下半随 curve_u 外摆。
 + * u/v 同 in_limb 约定（Q12 归一化）；收窄用 (u/f)²+v²≤1 ⇔ u²≤f²(1−v²)。 */
 +static inline bool in_ear(const limb_q_t *l, int32_t x, int32_t y, int32_t curve_u,
@@ -261,8 +267,7 @@ index de2542f..de28b28 100644
 +    *ly = v;
 +    return u * u <= (rhs << Q);   /* u²(Q24) ≤ f²(1−v²)·ONE */
 +}
- 
--static void draw_avatar(const avatar_t *j, const limb_t arms[2], const limb_t feet[2])
++
 +static void draw_avatar(const avatar_t *j, const limb_t arms[2], const limb_t feet[2],
 +                        const limb_t ears[2])
  {
@@ -279,7 +284,7 @@ index de2542f..de28b28 100644
      }
      /* Only rows/columns that can hold the avatar are shaded. */
      int x0 = (int)(j->cx - j->a * 1.1f - 8), x1 = (int)(j->cx + j->a * 1.1f + 8);
-@@ -594,10 +757,34 @@ static void draw_avatar(const avatar_t *j, const limb_t arms[2], const limb_t fe
+@@ -594,10 +762,34 @@ static void draw_avatar(const avatar_t *j, const limb_t arms[2], const limb_t fe
                  continue;
              }
  
@@ -316,7 +321,7 @@ index de2542f..de28b28 100644
                      break;
                  }
              }
-@@ -615,6 +802,18 @@ static void draw_avatar(const avatar_t *j, const limb_t arms[2], const limb_t fe
+@@ -615,6 +807,18 @@ static void draw_avatar(const avatar_t *j, const limb_t arms[2], const limb_t fe
              for (int k = 0; k < 4; k++) {
                  int xx = x + N4[k][0], yy = y + N4[k][1];
                  uint8_t n = ((unsigned)xx < W && (unsigned)yy < H) ? s_mask[yy * W + xx] : M_NONE;
@@ -335,7 +340,7 @@ index de2542f..de28b28 100644
                  if (n == M_NONE || (m == M_ARM && (n == M_BODY || n == M_FACE)) || (m == M_BODY && n == M_FOOT)) {
                      px(x, y, C_OUT);
                      break;
-@@ -624,6 +823,23 @@ static void draw_avatar(const avatar_t *j, const limb_t arms[2], const limb_t fe
+@@ -624,6 +828,23 @@ static void draw_avatar(const avatar_t *j, const limb_t arms[2], const limb_t fe
      }
  }
  
@@ -359,7 +364,7 @@ index de2542f..de28b28 100644
  typedef enum {
      EYES_NORMAL,
      EYES_WIDE,
-@@ -631,7 +847,7 @@ typedef enum {
+@@ -631,7 +852,7 @@ typedef enum {
      EYES_X,
  } eye_style_t;
  
@@ -368,7 +373,7 @@ index de2542f..de28b28 100644
  static void draw_eye(float ex, float ey, float openness, eye_style_t style, float gx, float gy)
  {
      int cx = iround(ex + gx * 0.8f), cy = iround(ey + gy * 0.7f);
-@@ -684,6 +900,7 @@ typedef enum {
+@@ -684,6 +905,7 @@ typedef enum {
      MOUTH_TALK,
      MOUTH_GRIN,
      MOUTH_FLAT,
@@ -376,7 +381,7 @@ index de2542f..de28b28 100644
  } mouth_t;
  
  static void draw_mouth(int x, int y, mouth_t m, float open)
-@@ -726,6 +943,11 @@ static void draw_mouth(int x, int y, mouth_t m, float open)
+@@ -726,6 +948,11 @@ static void draw_mouth(int x, int y, mouth_t m, float open)
          stamp(S, 1, x - 1, y + 1, C_MOUTH, C_MOUTH);
          break;
      }
@@ -388,7 +393,7 @@ index de2542f..de28b28 100644
      }
  }
  
-@@ -827,6 +1049,215 @@ static void draw_alert(int x, int y)
+@@ -827,6 +1054,215 @@ static void draw_alert(int x, int y)
      stamp(BANG, 6, x - 2, y, C_ACC, C_ACC);
  }
  
@@ -604,7 +609,7 @@ index de2542f..de28b28 100644
  /* ---------------------------------------------------------------------------
   * Frame
   * ------------------------------------------------------------------------- */
-@@ -933,14 +1364,15 @@ void muse_pixel_render(const muse_pose_t *p)
+@@ -933,14 +1369,15 @@ void muse_pixel_render(const muse_pose_t *p)
  
      float breathe = sinf(t * breathe_rate + 1.0f) * 0.03f;
      avatar_t j;
@@ -627,7 +632,7 @@ index de2542f..de28b28 100644
  
      /* ---- background layers ---- */
      float aura_r = 29.0f + level * 4.0f + sinf(t * 1.5f) * 1.0f;
-@@ -962,8 +1394,8 @@ void muse_pixel_render(const muse_pose_t *p)
+@@ -962,8 +1399,8 @@ void muse_pixel_render(const muse_pose_t *p)
      float base = j.cy + j.b;
      limb_t feet[2];
      float step = mode == MUSE_MODE_SPEAKING ? sinf(t * 5.0f) * 0.6f : 0.0f;
@@ -638,7 +643,7 @@ index de2542f..de28b28 100644
  
      limb_t arms[2];
      float adx = j.a + 0.3f;
-@@ -999,17 +1431,36 @@ void muse_pixel_render(const muse_pose_t *p)
+@@ -999,17 +1436,36 @@ void muse_pixel_render(const muse_pose_t *p)
              arms[0] = (limb_t){ j.cx - adx - 1.0f, j.cy - 4.0f, 2.4f + wig };
              arms[1] = (limb_t){ j.cx + adx + 1.0f, j.cy - 4.0f, -2.4f - wig };
          } else {
@@ -680,7 +685,7 @@ index de2542f..de28b28 100644
      eye_style_t style = EYES_NORMAL;
      float open = 1.0f - blink;
      mouth_t mouth = MOUTH_SMILE;
-@@ -1032,8 +1483,6 @@ void muse_pixel_render(const muse_pose_t *p)
+@@ -1032,8 +1488,6 @@ void muse_pixel_render(const muse_pose_t *p)
          mouth_open = level * 1.3f + 0.1f * (0.5f + 0.5f * sinf(t * 22.0f));
          break;
      case MUSE_MODE_ERROR:
@@ -689,7 +694,7 @@ index de2542f..de28b28 100644
          break;
      case MUSE_MODE_OFF:
          open = clampf((1.0f - p->mode_t / 1.0f) * 1.5f, 0, 1);
-@@ -1047,24 +1496,72 @@ void muse_pixel_render(const muse_pose_t *p)
+@@ -1047,24 +1501,72 @@ void muse_pixel_render(const muse_pose_t *p)
          mouth = MOUTH_GRIN;
      }
  
@@ -12430,10 +12435,10 @@ index 0000000..a5026ef
 +void carpet_nav_dump(void);
 diff --git a/esp32/components/muse/carpet/carpet_page.c b/esp32/components/muse/carpet/carpet_page.c
 new file mode 100644
-index 0000000..1036441
+index 0000000..dcb8973
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_page.c
-@@ -0,0 +1,2370 @@
+@@ -0,0 +1,2584 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -12654,35 +12659,39 @@ index 0000000..1036441
 +
 +#define PG_NONE (-1)
 +
-+/* B §3 场景环：只有三域（车/家/对话），横向三张卡，当前场景高亮。那颗字取场景名
-+ * 第一个字 —— 子集里一定有它（车/亲/对 都在现有词表里），不另跑字库子集。
-+ * 时钟/相册不在这里：它们归右滑氛围层（B §5），不再混进场景环。 */
++/* B §3 场景环：三域（车/家/对话）+「默认」卡（拍板 2026-12-07：回默认羊形象=场景环
++ * 加第四张卡；muse_pixel 本来就认 scene 0 —— 缺的只是 UI 入口），2×2 摆。那颗字取
++ * 场景名第一个字 —— 子集里一定有它（车/亲/对 都在现有词表里），不另跑字库子集。
++ * 时钟/相册不在这里：它们归氛围层（B §5），不再混进场景环。 */
 +typedef struct {
 +    const char *name;
 +    const char *glyph;
 +    uint32_t hue;
 +    int8_t target;
 +    bool dim;       /* 这一版还没接上的那一格：整格压暗，不装作能用 */
-+    int8_t scene;   /* 换装号（muse_pixel_set_scene）：1 车·守护 / 2 家·亲子 / 3 对话·助手 */
++    int8_t scene;   /* 换装号（muse_pixel_set_scene）：0 默认/自动 / 1 车·守护 / 2 家·亲子 / 3 对话·助手 */
 +} cell_def_t;
 +
 +static const cell_def_t PICKER_CELLS[] = {
 +    { "车",   "车", COLOR_HUE_BLUE,  PG_VEHICLE, false, 1 },
 +    { "亲子", "亲", COLOR_HUE_MINT,  PG_KIDS,    false, 2 },
 +    { "对话", "对", COLOR_ACCENT,    PG_AVATAR,  false, 3 },
++    { "默认", "默", COLOR_CARD,      PG_FACE,    false, 0 },
 +};
++/* 拍板 2026-12-07 分组定稿：车载=出行导航/卫星通信/养车顾问/呼救（原「安全守护」
++ * 行名改「呼救」，按字面执行）；亲子=聊聊天/英语陪练（原「卫星/安全」两行撤出亲子，
++ * 卫星归车载）。养车顾问/英语陪练走 F_DIALOG：点它进对话，App 按 scene 给 prompt ——
++ * 屏侧零协议新增（不加 type/字段，不碰 PAGE_NAMES/CMD_NAMES）。App 镜像注意：
++ * ScreenMirror.kt 的 kids 行表原来有「卫星/安全」，同轮要跟着这版改。 */
 +static const row_def_t VEHICLE_ROWS[] = {
-+    { "卫星", F_SAT,    PG_NONE },
-+    { "导航", F_NONE,   PG_NAV  },
-+    { "对话", F_DIALOG, PG_NONE },
-+    { "呼救", F_SOS,    PG_NONE },
++    { "出行导航", F_NONE,   PG_NAV  },
++    { "卫星通信", F_SAT,    PG_NONE },
++    { "养车顾问", F_DIALOG, PG_NONE },
++    { "呼救",     F_SOS,    PG_NONE },
 +};
 +static const row_def_t KIDS_ROWS[] = {
-+    { "对话", F_DIALOG, PG_NONE },
-+    /* App 镜像这一行也叫「卫星」（ScreenMirror.kt kids 行表）；「过境」是星地链路
-+     * 行话，同一个字段（F_SAT）在车载页叫卫星、这里叫过境，用户会当成两件事。 */
-+    { "卫星", F_SAT,    PG_NONE },
-+    { "安全", F_SOS,    PG_NONE },
++    { "聊聊天",   F_DIALOG, PG_NONE },
++    { "英语陪练", F_DIALOG, PG_NONE },
 +};
 +static const row_def_t AVATAR_ROWS[] = {
 +    { "答句", F_DIALOG,  PG_NONE },
@@ -12757,6 +12766,14 @@ index 0000000..1036441
 +/* B §1 守护灯点：挂在脸那格顶上的一枚琥珀点（make_dot 同款）。有未读守护事件才亮；
 + * 它在脸那格上，露别的格时 tileview 自然把它带出画面，不用额外管页。 */
 +static lv_obj_t *s_guard_dot;
++/* 拍板 2026-12-07：脸格场景色环 + 徽标（12-06 方案 §5 的实装）。自动（scene 0）=
++ * 灰细环、徽标藏；手动 = 场景色环 + 顶部小徽标（场景首字）。SOS 进行中徽标隐藏。
++ * 常亮件有 AMOLED 烧屏风险 —— 环整体走慢呼吸（亮度压着不满）。 */
++static lv_obj_t *s_scene_ring;
++static lv_obj_t *s_scene_badge;
++/* 手势的方向记号：手势分支先记方向再 nav_to，nav_to 里读走并清零 —— 系统路径
++ * （dialog.action 跳页 / bench）不设记号，保持原瞬切。 */
++static int8_t s_nav_dir_x, s_nav_dir_y;
 +
 +/* 紧急提示挂 top layer，才能连设置格也盖住；链路任务只给快照，这里才碰 LVGL。 */
 +static lv_obj_t *s_urgent_overlay;
@@ -12771,7 +12788,7 @@ index 0000000..1036441
 +static lv_obj_t *s_link_hint[4];
 +static int64_t s_link_down_us;
 +static int s_link_hint_shown;   /* 0=藏 1=手机不在身边 2=连不上手机 App */
-+static lv_obj_t *s_scene_card[3];   /* 场景环那三张卡：apply() 按当前场景给谁描边 */
++static lv_obj_t *s_scene_card[4];   /* 场景环那四张卡（车/亲子/对话/默认）：apply() 按 scene 描边 */
 +static lv_obj_t *s_shown_col;       /* 上一次露出的列：只在它变了时播入场动效，不每帧重播 */
 +
 +/* 这一页住哪一格。face→0；设置不是契约页，由手势直接跳 1，不在这里。 */
@@ -13128,13 +13145,41 @@ index 0000000..1036441
 +    if (s_detail_col) {
 +        lv_obj_set_flag(s_detail_col, LV_OBJ_FLAG_HIDDEN, !(s_tile == 2 && s_detail));
 +    }
-+    /* 场景环：当前场景那张卡描一圈自己的色相，别的不描 —— 「当前居中」的高亮态。 */
++    /* 场景环：当前场景那张卡描一圈自己的色相，别的不描。当前场景以 muse_pixel 的
++     * 生效值为准（拍板 2026-12-07）：「默认」卡也参与高亮 —— 选默认羊时描「默认」，
++     * 功能页记忆（s_scene_pg）不再决定高亮。 */
++    const int cur_scene = muse_pixel_get_scene();
 +    for (int i = 0; i < ARRAY_LEN(PICKER_CELLS); i++) {
 +        if (!s_scene_card[i]) continue;
-+        bool cur = PICKER_CELLS[i].target == s_scene_pg;
++        bool cur = PICKER_CELLS[i].scene == cur_scene;
 +        lv_obj_set_style_border_width(s_scene_card[i], cur ? SC(3) : 0, 0);
 +        lv_obj_set_style_border_opa(s_scene_card[i], LV_OPA_COVER, 0);
 +        lv_obj_set_style_border_color(s_scene_card[i], lv_color_hex(PICKER_CELLS[i].hue), 0);
++    }
++    /* 脸格色环 + 徽标：跟着生效场景走。自动（0）=灰细环徽标藏；手动=场景色+徽标。
++     * SOS 进行中徽标藏（色环保留）—— 紧急时环上不再杵着一个场景字。 */
++    if (s_scene_ring) {
++        const uint32_t hue = (cur_scene > 0 && cur_scene <= (int)ARRAY_LEN(PICKER_CELLS))
++                             ? PICKER_CELLS[cur_scene - 1].hue : 0x55505f;
++        lv_obj_set_style_arc_color(s_scene_ring, lv_color_hex(hue), LV_PART_INDICATOR);
++        lv_obj_set_style_arc_width(s_scene_ring, cur_scene ? SC(6) : SC(4), LV_PART_INDICATOR);
++    }
++    if (s_scene_badge) {
++        carpet_state_view_t st;
++        carpet_link_state(&st);
++        const bool sos_now = st.sos[0] && strcmp(st.sos, "正常") != 0 && strcmp(st.sos, "—") != 0;
++        const bool show = cur_scene > 0 && !sos_now;
++        lv_obj_set_flag(s_scene_badge, LV_OBJ_FLAG_HIDDEN, !show);
++        if (show) {
++            /* badge 自身是那枚 20% 透明圆盘，首字 label 是它的 child0 —— 一起跟场景色。 */
++            const uint32_t hue = PICKER_CELLS[cur_scene - 1].hue;
++            lv_obj_set_style_bg_color(s_scene_badge, lv_color_hex(hue), 0);
++            lv_obj_t *lbl = lv_obj_get_child(s_scene_badge, 0);
++            if (lbl) {
++                lv_label_set_text(lbl, PICKER_CELLS[cur_scene - 1].glyph);
++                lv_obj_set_style_text_color(lbl, lv_color_hex(hue), 0);
++            }
++        }
 +    }
 +}
 +
@@ -13145,6 +13190,12 @@ index 0000000..1036441
 +static void col_slide_cb(void *obj, int32_t v)
 +{
 +    lv_obj_set_style_translate_y((lv_obj_t *)obj, v, 0);
++}
++
++/* 脸格色环+徽标的烧屏呼吸（拍板 2026-12-07）：只在亮度上小幅度往返，不挪位置。 */
++static void ring_breath_cb(void *obj, int32_t v)
++{
++    lv_obj_set_style_opa((lv_obj_t *)obj, (lv_opa_t)v, 0);
 +}
 +
 +static void animate_column_in(lv_obj_t *col)
@@ -13216,8 +13267,13 @@ index 0000000..1036441
 +
 +static void nav_to(int pg)
 +{
++    /* 方向记号（手势设、这里读走清零）：带方向的一跳给目标格一次覆盖层入场
++     * （muse_ui_goto_tile_dir，拍板 2026-12-07 方案 B）；系统路径不设记号保持瞬切。 */
++    const int dx = s_nav_dir_x, dy = s_nav_dir_y;
++    s_nav_dir_x = s_nav_dir_y = 0;
 +    if (pg == PG_FACE) {
-+        muse_ui_show_face();
++        if (dx || dy) muse_ui_goto_tile_dir(0, dx, dy);
++        else          muse_ui_show_face();
 +        sync_tile(0);
 +        return;
 +    }
@@ -13226,15 +13282,29 @@ index 0000000..1036441
 +        s_scene_pg = (int8_t)pg;   /* 记住"当前场景"，上滑回这一页 */
 +        muse_pixel_set_scene(scene_of_page(pg));   /* 头像同步换装（B §3） */
 +    } else if (t == 4) s_amb_pg = (int8_t)pg;     /* 记住"当前氛围"，右滑回这一页 */
-+    muse_ui_goto_tile(t);   /* 把那一格滑进来（脸在中心，四格围它） */
++    if (dx || dy) muse_ui_goto_tile_dir(t, dx, dy);   /* 把那一格滑进来（脸在中心，四格围它） */
++    else          muse_ui_goto_tile(t);
 +    sync_tile_page(t, pg);
 +}
 +
 +static void nav_back(void)
 +{
-+    /* owner 2026-11-13：所有「返回」一律回 Avatar，不再层级回退（详情/场景环
-+     * 也直接回脸）。nav_to(PG_FACE) 里的 sync_tile(0) 会顺手清掉 s_detail。 */
-+    nav_to(PG_FACE);
++    /* 页面栈退回（拍板 2026-12-07：①页面栈 ②③废止外页下滑/长按，返回只认手势
++     * 右滑 + 返回条，两个入口都落这里）：photo/gallery → clock（栈链
++     * face←clock←photo，gallery 是相册门厅）；nav → vehicle（导航从车载页进）；
++     * 其余外页回脸。L3 详情的返回归 detail 自己（见 detail 返回条）。 */
++    /* L3 详情的返回也走这里（detail 返回条 2180 同挂 on_back_clicked）：关详情
++     * 落回 L2 行表，不跳页 —— detail_open 的逆操作，没有独立 close 函数可调。 */
++    if (s_tile == 2 && s_detail) {
++        s_detail = false;
++        apply();
++        entrance_anim();
++        return;
++    }
++    int back = PG_FACE;
++    if (s_pg == PG_PHOTO || s_pg == PG_GALLERY) back = PG_CLOCK;
++    else if (s_pg == PG_NAV)                    back = PG_VEHICLE;
++    nav_to(back);
 +}
 +
 +/* ---------- 按钮动作的一次性反馈 ----------
@@ -13422,6 +13492,9 @@ index 0000000..1036441
 +    return NULL;
 +}
 +
++/* 照片页上下滑换一张（拍板 2026-12-07 评 8，新实装）。定义在 photo 区，手势先认。 */
++static void photo_step(int dir);
++
 +static void gesture_settle(void)
 +{
 +    enum { G_SWIPE_X, G_SWIPE_Y, G_HOLD, G_TAP };
@@ -13460,66 +13533,61 @@ index 0000000..1036441
 +    switch (g) {
 +    case G_SWIPE_X:
 +        if (talking) { ESP_LOGI(TAG, "对话中，左右滑忽略"); return; }
-+        if (s_tile != 0) {
-+            /* 拍板 2026-12-05（P0-1）：外页横滑不再回中心脸 —— 用户报「任一划动都回
-+             * avatar」，回主页只认长按（见 G_HOLD），划动各留各层。唯一保留：氛围页
-+             * 右滑仍是时钟/相册轮换（owner 2026-11-14/12-01 的例外，留在氛围、不穿中心）。 */
-+            if (dx > 0 && s_tile == 4) {
-+                /* 12-01 owner 实测「相册找不到入口」：轮换里夹着 gallery 这张占位页
-+                 *（写着"还没接上"），把真相册挡在它后面。轮换收敛成 时钟↔相册 两页；
-+                 * gallery 退成只有 App 下发跳页（dialog.action "gallery"）才落的门厅，
-+                 * 条目直跳相册。 */
-+                const int8_t next = s_amb_pg == PG_CLOCK ? PG_PHOTO : PG_CLOCK;
-+                nav_to(next);
-+                ESP_LOGI(TAG, "氛围页右滑 → 轮换到 %s", PAGE_NAMES[next]);
-+            } else {
-+                ESP_LOGI(TAG, "外页横滑：不动作（回主页=长按）");
-+            }
++        if (s_tile == 0) {
++            /* 主页横滑（拍板 2026-12-07 页面栈）：左滑 → 时钟，开 face←clock←photo
++             * 栈链；右滑 → 设置格（原「左滑进设置」迁到右滑 —— 左滑让给栈链首段，
++             * 旧交互拆除后的设置入口不能真空，回报里要说明这一处）。 */
++            if (dx < 0) { s_nav_dir_x = -1; nav_to(PG_CLOCK); ESP_LOGI(TAG, "左滑 → 时钟"); }
++            else        { muse_ui_goto_tile_dir(1, 1, 0); sync_tile(1); ESP_LOGI(TAG, "右滑 → 设置"); }
 +            break;
 +        }
-+        if (dx < 0) {                       /* 中心脸：左滑 → 设置 */
-+            muse_ui_goto_tile(1);
-+            sync_tile(1);
-+            ESP_LOGI(TAG, "左滑 → 设置");
-+        } else {                            /* 中心脸：右滑 → 氛围（默认页由设置选，B §5） */
-+            const int8_t def = muse_settings_album_default() ? PG_PHOTO : PG_CLOCK;
-+            nav_to(def);
-+            ESP_LOGI(TAG, "右滑 → 氛围（%s）", PAGE_NAMES[def]);
++        if (dx > 0) {
++            /* 外页右滑 = 退回主页（栈顶出栈）：功能层/场景环/氛围（含 gallery）统一。
++             * 原「氛围右滑时钟↔相册轮换」废止 —— 栈模型下氛围层的进出就是右滑回主页。 */
++            s_nav_dir_x = 1;
++            nav_to(PG_FACE);
++            ESP_LOGI(TAG, "右滑 → 回主页");
++        } else if (s_tile == 4) {
++            /* 氛围层左滑沿栈前进：时钟/相册门厅 → 照片页；照片页左滑 = 回时钟
++             * （拍板 2026-12-07 ①：按字面取「左滑回时钟」，右滑不设变体）。 */
++            if (s_pg == PG_CLOCK || s_pg == PG_GALLERY) {
++                s_nav_dir_x = -1;
++                nav_to(PG_PHOTO);
++                ESP_LOGI(TAG, "左滑 → 相册");
++            } else if (s_pg == PG_PHOTO) {
++                s_nav_dir_x = -1;
++                nav_to(PG_CLOCK);
++                ESP_LOGI(TAG, "左滑 → 回时钟（照片页返回）");
++            } else {
++                ESP_LOGI(TAG, "外页左滑：不动作");
++            }
++        } else {
++            ESP_LOGI(TAG, "外页左滑：不动作（返回=右滑）");
 +        }
 +        break;
 +    case G_SWIPE_Y:
 +        if (s_tile != 0) {
-+            /* 拍板 2026-12-06（用户实测「想回 avatar 滑不回去」）：下滑=回主页。
-+             * 12-05 把外页滑动全关、只留长按，长按不可发现 —— 用户在跟随前车/绿灯
-+             * 这类页直觉就是往下滑一下。功能层（vehicle/kids/avatar/nav、含 L3 明细）、
-+             * 场景环、氛围都认下滑；设置格除外 —— 它的列表要竖向滚动（muse_settings_ui
-+             * 页列 LV_DIR_VER），下滑留给滚动，回主页仍走长按。氛围右滑轮换
-+             * （G_SWIPE_X 那支）不受影响。瞬切无动画（LV_ANIM_OFF），不存在
-+             * 「下滑却往回滑」的视觉反向问题。 */
-+            if (dy > 0 && s_tile != 1) {
-+                nav_to(PG_FACE);
-+                ESP_LOGI(TAG, "下滑 → 回中心 Avatar");
++            /* 拍板 2026-12-07 ②：「下滑回主页」废止，外页下滑一律不动作 —— 拆掉
++             * 12-06 上线的二滑全闭环，回主页只认右滑（照片页认左滑）+ 返回条。
++             * 唯一保留：照片页上下滑换图（评 8：上下滑翻照片，新实装；上滑=下一张，
++             * feed 直觉）。设置格下滑仍留给页内竖滚（muse_settings_ui 页列 LV_DIR_VER）。 */
++            if (s_tile == 4 && s_pg == PG_PHOTO) {
++                photo_step(dy < 0 ? 1 : -1);
++            } else if (s_tile == 1) {
++                ESP_LOGI(TAG, "设置格：下滑留给页内滚动");
 +            } else {
-+                ESP_LOGI(TAG, "外页竖滑：不动作（%s）",
-+                         s_tile == 1 ? "设置格：下滑留给页内滚动" : "回主页=下滑/长按");
++                ESP_LOGI(TAG, "外页下滑：不动作（回主页=右滑）");
 +            }
 +            break;
 +        }
-+        if (dy > 0) { nav_to(PG_PICKER);   ESP_LOGI(TAG, "下拉 → 场景环"); }
-+        else        { nav_to(s_scene_pg);  ESP_LOGI(TAG, "上滑 → 功能层（%s）", PAGE_NAMES[s_scene_pg]); }
++        if (dy > 0) { s_nav_dir_y = 1;  nav_to(PG_PICKER);  ESP_LOGI(TAG, "下拉 → 场景环"); }
++        else        { s_nav_dir_y = -1; nav_to(s_scene_pg); ESP_LOGI(TAG, "上滑 → 功能层（%s）", PAGE_NAMES[s_scene_pg]); }
 +        break;
 +    case G_HOLD:
-+        /* 拍板 2026-12-05（P0-1）+ 2026-12-06 用户实测后补：长按回主页保留为冗余
-+         * 路径 —— 主路径改下滑（见 G_SWIPE_Y），长按给不看提示、闭着眼也能用的那一路；
-+         * 设置格的下滑留给页内滚动，长按是它唯一的手势回主页通道。外页按住 ≥800ms、
-+         * 位移 < HOLD_MAX_MOVE_PX 回中心脸；位移大了算慢拖，不当主页手势。 */
-+        if (s_tile != 0 && abs(dx) < HOLD_MAX_MOVE_PX && abs(dy) < HOLD_MAX_MOVE_PX) {
-+            nav_to(PG_FACE);
-+            ESP_LOGI(TAG, "长按 → 回中心 Avatar（主页手势，与下滑并行）");
-+        } else {
-+            ESP_LOGI(TAG, "长按：不动（%s）",
-+                     s_tile == 0 ? "已在主页" : "带位移，按慢拖防误触处理");
-+        }
++        /* 拍板 2026-12-07 ③：外页长按回主页废止 —— 长按不再绑定任何导航，返回只认
++         * 右滑（照片页左滑）+ 各页返回条。主页脸格长按维持原状（无动作；P2 对话
++         * 场景菜单已随本轮方案废止）。位移大的慢拖不算任何手势。 */
++        ESP_LOGI(TAG, "长按：不动作（外页长按回主页已废止，返回=右滑/返回条）");
 +        break;
 +    default:   /* G_TAP：外页点空处不动作 —— 原「回脸」兜底随中心枢纽一起撤（拍板 2026-12-05）。
 +                * 设置那一格的点击归 Muse 自己。 */
@@ -13612,12 +13680,19 @@ index 0000000..1036441
 +    }
 +}
 +
-+static void bench_gesture(int dx, int dy, int hold_ms, bool reset_face)
++/* 指定起点的注入：x/y 任一 <0 落回固定起点。固定横划起点 (200,30) 会撞 nav 页
++ * 顶上的「返回」pill（TOP_MID，bbox x187-279 y16-52；按下点在控件上手势让路），
++ * sos 冻结回归这类要在外页顶带起划的用例改传 (120,70) —— pill 下方、画布上方、圆内。 */
++static void bench_gesture_at(int dx, int dy, int hold_ms, bool reset_face, int x0, int y0)
 +{
 +    /* 起点挑在空玻璃上：竖划走 x=40（列从 x=83 起），横划走 y=30（标题带之上），
 +     * 两个点都在 233 半径的圆里，也都躲开了条目卡和「返回」。 */
-+    s_bench_x0 = (dy != 0 && dx == 0) ? 40 : 200;
-+    s_bench_y0 = (dy != 0 && dx == 0) ? 200 : 30;
++    if (x0 < 0 || y0 < 0) {
++        x0 = (dy != 0 && dx == 0) ? 40 : 200;
++        y0 = (dy != 0 && dx == 0) ? 200 : 30;
++    }
++    s_bench_x0 = x0;
++    s_bench_y0 = y0;
 +    s_bench_x1 = s_bench_x0 + dx;
 +    s_bench_y1 = s_bench_y0 + dy;
 +    s_bench_hold = (uint32_t)(hold_ms > 0 ? hold_ms : 120);
@@ -13627,8 +13702,13 @@ index 0000000..1036441
 +     * （外页划动回中心，owner 2026-11-14 那条修复要在外页起判才称得到）。 */
 +    s_bench_nav = reset_face;
 +    s_bench = true;   /* 最后立这个记号：drag_timer 只认它 */
-+    printf("@gest 造 dx=%d dy=%d hold=%dms reset=%d（>carpet 看页，日志看判为哪一条）\n",
-+           dx, dy, hold_ms > 0 ? hold_ms : 120, (int)reset_face);
++    printf("@gest 造 dx=%d dy=%d hold=%dms at=(%d,%d) reset=%d（>carpet 看页，日志看判为哪一条）\n",
++           dx, dy, hold_ms > 0 ? hold_ms : 120, s_bench_x0, s_bench_y0, (int)reset_face);
++}
++
++static void bench_gesture(int dx, int dy, int hold_ms, bool reset_face)
++{
++    bench_gesture_at(dx, dy, hold_ms, reset_face, -1, -1);
 +}
 +
 +void carpet_page_gesture_bench(int dx, int dy, int hold_ms)
@@ -13639,6 +13719,11 @@ index 0000000..1036441
 +void carpet_page_gesture_bench_from(int dx, int dy, int hold_ms)
 +{
 +    bench_gesture(dx, dy, hold_ms, false);
++}
++
++void carpet_page_gesture_bench_at(int dx, int dy, int hold_ms, int x0, int y0)
++{
++    bench_gesture_at(dx, dy, hold_ms, false, x0, y0);
 +}
 +
 +/* `>scene=<n>` 台架口：和点一张场景卡同一条路（设当前场景 + 换装 + 回脸），
@@ -13760,20 +13845,51 @@ index 0000000..1036441
 +}
 +
 +/* B §3：点一张场景卡 = 选定这个场景。设当前场景 + 头像换装，然后回脸看换装
-+ * （不是跳功能页 —— 上滑才是看功能）。换装走 muse_pixel 调色，约 0.5 s 过渡。 */
++ * （不是跳功能页 —— 上滑才是看功能）。换装走 muse_pixel 调色，约 0.5 s 过渡。
++ * 「默认」卡（拍板 2026-12-07 ⑤）只换回默认羊、色环转灰：s_scene_pg 不动 ——
++ * 上滑功能页的记忆保持，选完默认上滑还是去最近的功能页。 */
 +static void on_scene_clicked(lv_event_t *e)
 +{
 +    const cell_def_t *c = lv_event_get_user_data(e);
 +    if (!c) return;
++    if (c->scene == 0) {
++        muse_pixel_set_scene(0);
++        ESP_LOGI(TAG, "选场景 默认 → 换装 scene=0（色环转灰）");
++        nav_to(PG_FACE);
++        return;
++    }
 +    s_scene_pg = c->target;
 +    muse_pixel_set_scene(c->scene);
 +    ESP_LOGI(TAG, "选场景 %s → 换装 scene=%d", c->name, (int)c->scene);
 +    nav_to(PG_FACE);
 +}
 +
-+/* B §3 场景环：三域（车/家/对话）横向三张卡，当前场景描边高亮（apply 里刷）。
-+ * 点一张卡 = 选定场景 + 头像换装 + 回脸。值一个都不显示 —— 入口不许跟着帧变，
-+ * 那条红线从上一版就有，这版照留。时钟/相册归右滑氛围层，不再混进这里。 */
++/* 「其他」组（拍板 2026-12-07 ④，场景环底部两枚 pill）：自动 = scene 归 0（和
++ * 「默认」卡同效，色环转灰）；周边生活 = 进对话（F_DIALOG 同路，App 按 prompt
++ * 识别话题）。屏侧零协议：不发新 type、不加字段；prompt 细分列 App 配合点，
++ * chat.scene.* 报批后再把「自动」做成真协议。 */
++static void on_auto_clicked(lv_event_t *e)
++{
++    (void)e;
++    muse_pixel_set_scene(0);
++    set_line(&s_lines[PG_PICKER].sub, "已回自动模式 · 色环转灰", COLOR_DIM);
++    ESP_LOGI(TAG, "其他组：自动 → scene=0");
++    nav_to(PG_FACE);
++}
++
++static void on_around_clicked(lv_event_t *e)
++{
++    (void)e;
++    set_line(&s_lines[PG_PICKER].sub, "周边生活 · 聊聊附近有什么", COLOR_DIM);
++    carpet_mic_talk_request();
++    ESP_LOGI(TAG, "其他组：周边生活 → 进对话");
++    nav_to(PG_FACE);
++}
++
++/* B §3 场景环（拍板 2026-12-07 ⑤）：三域卡 + 「默认」卡 2×2，当前场景描边高亮
++ * （apply 按 muse_pixel_get_scene 刷）。点一张卡 = 选定场景 + 头像换装 + 回脸。
++ * 底部另有一行「其他」组两枚 pill（自动/周边生活）+ 返回条。值一个都不显示 ——
++ * 入口不许跟着帧变，那条红线从上一版就有，这版照留。 */
 +static lv_obj_t *build_picker(lv_obj_t *tile, page_lines_t *pl)
 +{
 +    lv_obj_t *box = make_box(tile, GRID_W, GRID_H);
@@ -13783,14 +13899,20 @@ index 0000000..1036441
 +    snprintf(pl->sub.shown, sizeof pl->sub.shown, "未接入");
 +    lv_obj_center(pl->sub.label);   /* 顶部那一带圆屏只剩 269 的宽，靠左边摆会被裁 */
 +
-+    /* 三张卡一排，竖直居中在副行和回脸条之间（外角逐张称过，都在圆内）。 */
-+    const int row_y = SC(120);
++    /* 2×2 四卡：卡 104 见方、间隙 8，两列 216 居中（xoff=74）；行 y=44/156。
++     * 逐角称过圆内：右列外角 (341,87)→r=181、其他组 pill 外角 (383,355)→r=193、
++     * 返回条 (383,403)→r=227，全在 233 半径里。 */
++    const int pick_cell = SC(104);
++    const int pick_gap = GRID_GAP;
++    const int xoff = (GRID_W - 2 * pick_cell - pick_gap) / 2;
++    const int row_y[2] = { SC(44), SC(156) };
 +    for (int i = 0; i < ARRAY_LEN(PICKER_CELLS); i++) {
 +        const cell_def_t *c = &PICKER_CELLS[i];
++        const int col = i % 2, row = i / 2;
 +        lv_obj_t *card = lv_button_create(box);
 +        lv_obj_remove_style_all(card);
-+        lv_obj_set_size(card, GRID_CELL, GRID_CELL);
-+        lv_obj_set_pos(card, i * (GRID_CELL + GRID_GAP), row_y);
++        lv_obj_set_size(card, pick_cell, pick_cell);
++        lv_obj_set_pos(card, xoff + col * (pick_cell + pick_gap), row_y[row]);
 +        lv_obj_set_style_radius(card, SC(26), 0);
 +        lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
 +        lv_obj_set_style_bg_color(card, lv_color_hex(COLOR_CARD), 0);
@@ -13803,7 +13925,7 @@ index 0000000..1036441
 +        lv_obj_t *disc = lv_obj_create(card);
 +        lv_obj_remove_style_all(disc);
 +        lv_obj_set_size(disc, GRID_ROUND, GRID_ROUND);
-+        lv_obj_align(disc, LV_ALIGN_TOP_MID, 0, SC(12));
++        lv_obj_align(disc, LV_ALIGN_TOP_MID, 0, SC(8));
 +        lv_obj_set_style_radius(disc, LV_RADIUS_CIRCLE, 0);
 +        lv_obj_set_style_bg_opa(disc, LV_OPA_20, 0);
 +        lv_obj_set_style_bg_color(disc, lv_color_hex(c->hue), 0);
@@ -13812,15 +13934,25 @@ index 0000000..1036441
 +        lv_obj_center(make_label(disc, s_glyph, c->hue, c->glyph));
 +
 +        lv_obj_t *nm = make_label(card, s_small, COLOR_TEXT, c->name);
-+        lv_obj_set_width(nm, GRID_CELL);
++        lv_obj_set_width(nm, pick_cell);
 +        lv_obj_set_style_text_align(nm, LV_TEXT_ALIGN_CENTER, 0);
-+        lv_obj_align(nm, LV_ALIGN_TOP_MID, 0, SC(78));
++        lv_obj_align(nm, LV_ALIGN_TOP_MID, 0, SC(72));
 +
 +        lv_obj_add_event_cb(card, on_scene_clicked, LV_EVENT_CLICKED, (void *)c);
 +    }
 +
++    /* 「其他」组：自动/周边生活（拍板 2026-12-07 ④）。两枚 pill 一行，夹在卡和
++     * 返回条之间 —— 不另开页，八项功能清单里它们不属于任何场景。 */
++    const int other_w = SC(146);
++    const int other_y = SC(268);
++    const int other_x = (GRID_W - 2 * other_w - SC(8)) / 2;
++    lv_obj_t *auto_pill = make_pill(box, other_w, BTN_H, "自动", on_auto_clicked, NULL);
++    lv_obj_set_pos(auto_pill, other_x, other_y);
++    lv_obj_t *around_pill = make_pill(box, other_w, BTN_H, "周边生活", on_around_clicked, NULL);
++    lv_obj_set_pos(around_pill, other_x + other_w + SC(8), other_y);
++
 +    lv_obj_t *back = make_pill(box, COL_W, BTN_H, "返回", on_back_clicked, NULL);
-+    lv_obj_set_pos(back, (GRID_W - COL_W) / 2, GRID_BACK_Y);
++    lv_obj_set_pos(back, (GRID_W - COL_W) / 2, SC(316));   /* 原 GRID_BACK_Y 给其他组让位下移 6px，外角 r=227 仍在圆内 */
 +
 +    lv_obj_set_flag(box, LV_OBJ_FLAG_HIDDEN, true);
 +    return box;
@@ -14200,6 +14332,24 @@ index 0000000..1036441
 +    if ((s_photo_count > 0) != had) apply();
 +}
 +
++/* 手动翻照片（照片页上下滑，拍板 2026-12-07 评 8）：环槽取模换一张并立刻上屏。
++ * 手动翻完把轮播计时重置 —— 不然翻完半秒又被 8s 轮播抢走一张，手感像失灵。
++ * 相册空就不动（photo_show 拿不到字节它自己也不上屏，这里连日志一起省了）。 */
++static void photo_step(int dir)
++{
++    carpet_photo_view_t pv;
++    carpet_photo_view(&pv);
++    if (pv.count <= 0) {
++        ESP_LOGI(TAG, "相册空，上下滑不换图");
++        return;
++    }
++    s_photo_idx = (s_photo_idx + dir + pv.count) % pv.count;
++    s_photo_gen = pv.gen;
++    s_photo_last_ms = esp_timer_get_time() / 1000;
++    photo_show(s_photo_idx);
++    ESP_LOGI(TAG, "上下滑翻照片 → 第 %d/%d 张", s_photo_idx + 1, pv.count);
++}
++
 +/* 导航页：内容归手机，页面归屏。几何缺失时箭头和数字仍然可用。 */
 +static void nav_draw_line(lv_layer_t *layer, float x1, float y1, float x2, float y2,
 +                          uint32_t color, int width)
@@ -14542,6 +14692,65 @@ index 0000000..1036441
 +        lv_obj_align(s_guard_dot, LV_ALIGN_TOP_MID, 0, SC(84));
 +    }
 +
++    /* 拍板 2026-12-07：脸格场景色环 + 顶部徽标（12-06 方案 §5 实装）。环 = lv_arc
++     * 360° 全环（去 knob、背景弧宽 0，颜色/粗细在 LV_PART_INDICATOR 上刷），直径
++     * 400：外缘 r=200 < 屏半径 233，罩在头像外；自动（scene 0）=灰细环，手动 =
++     * 场景色环。徽标 = 环顶 12 点位一枚小圆盘 + 场景首字（child0 disc / child1
++     * label，apply 刷色、tick 刷显隐；scene 0 与 SOS 进行中藏）。两件都是示警/
++     * 指示件不是按钮 —— 摘 CLICKABLE/SCROLLABLE，脸格的点击/手势不被抢
++     * （hits_control 对 tile0 也会数它们）。环常亮有烧屏风险：整体慢呼吸
++     * （opa 210↔255，1.5s 正程+1.5s 回程），亮度压着不满。 */
++    if (face_tile) {
++        lv_obj_t *ring = lv_arc_create(face_tile);
++        lv_obj_set_size(ring, SC(400), SC(400));
++        lv_obj_align(ring, LV_ALIGN_CENTER, 0, 0);
++        lv_arc_set_rotation(ring, 0);
++        lv_arc_set_bg_angles(ring, 0, 360);
++        lv_arc_set_angles(ring, 0, 360);
++        lv_obj_remove_style(ring, NULL, LV_PART_KNOB);
++        lv_obj_set_style_arc_width(ring, 0, LV_PART_MAIN);        /* 只留前景弧当环 */
++        lv_obj_set_style_arc_width(ring, SC(6), LV_PART_INDICATOR);
++        lv_obj_set_style_arc_color(ring, lv_color_hex(0x55505f), LV_PART_INDICATOR);
++        lv_obj_set_style_arc_rounded(ring, true, LV_PART_INDICATOR);
++        lv_obj_remove_flag(ring, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_remove_flag(ring, LV_OBJ_FLAG_SCROLLABLE);
++        s_scene_ring = ring;
++
++        lv_obj_t *badge = lv_obj_create(face_tile);
++        lv_obj_remove_style_all(badge);
++        lv_obj_set_size(badge, SC(40), SC(40));
++        lv_obj_align(badge, LV_ALIGN_TOP_MID, 0, SC(24));
++        lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
++        lv_obj_set_style_bg_opa(badge, LV_OPA_20, 0);
++        lv_obj_set_style_bg_color(badge, lv_color_hex(COLOR_HUE_BLUE), 0);
++        lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE);
++        lv_obj_remove_flag(badge, LV_OBJ_FLAG_CLICKABLE);
++        lv_obj_t *bglyph = make_label(badge, s_glyph, COLOR_HUE_BLUE, "车");
++        lv_obj_center(bglyph);
++        lv_obj_set_flag(badge, LV_OBJ_FLAG_HIDDEN, true);   /* 初始自动态：藏，apply/tick 刷 */
++        s_scene_badge = badge;
++
++        /* 呼吸（环与徽标各挂一条，同相位）：LVGL 任务里启动一次，常开。 */
++        lv_anim_t a;
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, ring);
++        lv_anim_set_exec_cb(&a, ring_breath_cb);
++        lv_anim_set_values(&a, 210, LV_OPA_COVER);   /* 210..255：opa 直给数值，LV_OPA_* 枚举只有 10% 档 */
++        lv_anim_set_duration(&a, 1500);
++        lv_anim_set_playback_time(&a, 1500);
++        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
++        lv_anim_start(&a);
++        lv_anim_t b;
++        lv_anim_init(&b);
++        lv_anim_set_var(&b, badge);
++        lv_anim_set_exec_cb(&b, ring_breath_cb);
++        lv_anim_set_values(&b, 210, LV_OPA_COVER);
++        lv_anim_set_duration(&b, 1500);
++        lv_anim_set_playback_time(&b, 1500);
++        lv_anim_set_repeat_count(&b, LV_ANIM_REPEAT_INFINITE);
++        lv_anim_start(&b);
++    }
++
 +    for (int i = PG_PICKER; i < PG_COUNT; i++) {
 +        const int t = tile_for_page(i);
 +        lv_obj_t *tile = (t == 3) ? ring_tile : (t == 4) ? amb_tile : func_tile;
@@ -14620,6 +14829,16 @@ index 0000000..1036441
 +     * 点被念掉（broadcast 清未读）下一拍自然灭。 */
 +    if (s_guard_dot)
 +        lv_obj_set_flag(s_guard_dot, LV_OBJ_FLAG_HIDDEN, !carpet_link_event_pending());
++
++    /* 场景徽标 SOS 时藏（拍板 2026-12-07：色环+徽标）：SOS 状态变化不一定带 apply，
++     * 每拍在这里刷显隐；scene 色/字样归 apply（换场景必经 nav_to→apply）。 */
++    if (s_scene_badge) {
++        carpet_state_view_t st;
++        carpet_link_state(&st);
++        const bool sos_now = st.sos[0] && strcmp(st.sos, "正常") != 0 && strcmp(st.sos, "—") != 0;
++        const bool show = muse_pixel_get_scene() > 0 && !sos_now;
++        lv_obj_set_flag(s_scene_badge, LV_OBJ_FLAG_HIDDEN, !show);
++    }
 +
 +    /* 断链提示跟链路快照走：wifi 没起来=热点不在=手机不在身边；wifi 在而没连上
 +     * =App 没在前台那类，文案分开不假造。文案只在状态变了才写（每拍 set_text 白费）。 */
@@ -14806,10 +15025,10 @@ index 0000000..1036441
 +#endif /* CONFIG_MUSE_CARPET_CARDS */
 diff --git a/esp32/components/muse/carpet/carpet_page.h b/esp32/components/muse/carpet/carpet_page.h
 new file mode 100644
-index 0000000..6ab5f76
+index 0000000..d82c871
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_page.h
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,86 @@
 +/*
 + * 场景页（L1 选场景 / L2 场景 / L3 功能详情）住在 muse_ui.c 建的那格 tile 里。
 + *
@@ -14872,6 +15091,12 @@ index 0000000..6ab5f76
 + * 为的是称 owner 2026-11-14 那条「外页划动回中心」：先 >gestfrom 到外页，再 >gestfrom
 + * 划一下，看是不是回中心脸（而不是跳到对侧外页）。 */
 +void carpet_page_gesture_bench_from(int dx, int dy, int hold_ms);
++
++/* `>gestfrom <dir> [x y]` 的带起点版（`>gestfrom` 给了 "x y" 就走这里）：
++ * 同一条判定路、同不回脸，起点由台架指定（x/y 任一 <0 落回固定起点）。
++ * 为的是在特定页绕开该页自己的控件 —— 例如 nav 页顶上的「返回」pill
++ * 盖住固定横划起点 (200,30)，sos 冻结回归得从 (120,70) 起划。 */
++void carpet_page_gesture_bench_at(int dx, int dy, int hold_ms, int x0, int y0);
 +
 +/* `>scene=<n>` 台架口：选定第 n 个场景（1 车 / 2 亲子 / 3 对话）+ 头像换装 + 回脸，
 + * 和点一张场景卡同一条路。串口任务只写一个整数，落地在 LVGL 任务里。 */
@@ -16027,7 +16252,7 @@ index 677df36..0978684 100644
          strlcpy(out->detail, "Connects when you talk", sizeof(out->detail));
      }
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..0abfc63 100644
+index 7c579bb..49e0b09 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -48,6 +48,29 @@
@@ -16267,7 +16492,7 @@ index 7c579bb..0abfc63 100644
  /*
   * Console-only commands; false for setup commands. Their buffers are taken
   * per command: without PSRAM, static ones would hold internal RAM for good.
-@@ -892,6 +1014,493 @@ static bool console_command(char *line, bool whole)
+@@ -892,6 +1014,512 @@ static bool console_command(char *line, bool whole)
          }
          return true;
      }
@@ -16537,17 +16762,35 @@ index 7c579bb..0abfc63 100644
 +    if (!strncmp(line, "gestfrom", 8) && (line[8] == '\0' || line[8] == ' ')) {
 +        const char *rest = line + 8;
 +        while (*rest == ' ') rest++;
-+        if (!strcmp(rest, "left"))       carpet_page_gesture_bench_from(-80, 0, 120);
-+        else if (!strcmp(rest, "right")) carpet_page_gesture_bench_from(80, 0, 120);
-+        else if (!strcmp(rest, "up"))    carpet_page_gesture_bench_from(0, -80, 120);
-+        else if (!strcmp(rest, "down"))  carpet_page_gesture_bench_from(0, 80, 120);
-+        else if (!strcmp(rest, "tap"))   carpet_page_gesture_bench_from(0, 0, 120);
-+        else if (!strcmp(rest, "hold"))  carpet_page_gesture_bench_from(0, 0, 900);
-+        else {
-+            printf("@gestfrom 只认 left / right / up / down / tap / hold（从当前格判，不回脸）\n");
++        int dx = 0, dy = 0, hold = 120;
++        bool dir_ok = false;
++        if      (!strncmp(rest, "left", 4)  && (rest[4] == '\0' || rest[4] == ' ')) { dx = -80; rest += 4; dir_ok = true; }
++        else if (!strncmp(rest, "right", 5) && (rest[5] == '\0' || rest[5] == ' ')) { dx = 80;  rest += 5; dir_ok = true; }
++        else if (!strncmp(rest, "up", 2)    && (rest[2] == '\0' || rest[2] == ' ')) { dy = -80; rest += 2; dir_ok = true; }
++        else if (!strncmp(rest, "down", 4)  && (rest[4] == '\0' || rest[4] == ' ')) { dy = 80;  rest += 4; dir_ok = true; }
++        else if (!strncmp(rest, "tap", 3)   && (rest[3] == '\0' || rest[3] == ' ')) { rest += 3; dir_ok = true; }
++        else if (!strncmp(rest, "hold", 4)  && (rest[4] == '\0' || rest[4] == ' ')) { hold = 900; rest += 4; dir_ok = true; }
++        if (!dir_ok) {
++            printf("@gestfrom 只认 left / right / up / down / tap / hold，可再带起点 \"x y\"（从当前格判，不回脸）\n");
 +            fflush(stdout);
 +            return true;
 +        }
++        /* 可选起点 "x y"：固定横划起点 (200,30) 会撞某些页自己的控件（如 nav 顶上的
++         * 「返回」pill），回归脚本在这些页用 >gestfrom right 120 70 这类绕开。 */
++        int x0 = -1, y0 = -1;
++        char *end;
++        while (*rest == ' ') rest++;
++        long v = strtol(rest, &end, 10);
++        if (end != rest) {
++            x0 = (int)v;
++            rest = end;
++            while (*rest == ' ') rest++;
++            v = strtol(rest, &end, 10);
++            if (end != rest) y0 = (int)v;
++            else x0 = -1;   /* 只给 x 不给 y 不认，落回固定起点 */
++        }
++        if (x0 >= 0 && y0 >= 0) carpet_page_gesture_bench_at(dx, dy, hold, x0, y0);
++        else                     carpet_page_gesture_bench_from(dx, dy, hold);
 +        fflush(stdout);
 +        return true;
 +    }
@@ -16558,14 +16801,15 @@ index 7c579bb..0abfc63 100644
 +        carpet_page_touch_dump();
 +        return true;
 +    }
-+    /* `>scene=<n>`：选定第 n 个场景（1 车 / 2 亲子 / 3 对话）+ 头像换装 + 回脸，
-+     * 和点一张场景卡同一条路。为的是把 B §3 的换装调色单独截图证。 */
++    /* `>scene=<n>`：选定第 n 张场景卡（1 车 / 2 亲子 / 3 对话 / 4 默认）+ 头像换装 + 回脸，
++     * 和点一张场景卡同一条路。为的是把 B §3 的换装调色和拍板 2026-12-07 ⑤「默认卡回
++     * 羊」单独截图证；4 号卡 scene=0，色环转灰。 */
 +    if (!strncmp(line, "scene=", 6)) {
-+        int n = (line[6] >= '1' && line[6] <= '3' && !line[7]) ? line[6] - '0' : 0;
++        int n = (line[6] >= '1' && line[6] <= '4' && !line[7]) ? line[6] - '0' : 0;
 +        if (n) {
 +            carpet_page_scene_bench(n);
 +        } else {
-+            printf("@scene 只认 1 / 2 / 3（车 / 亲子 / 对话）\n");
++            printf("@scene 只认 1 / 2 / 3 / 4（车 / 亲子 / 对话 / 默认）\n");
 +            fflush(stdout);
 +        }
 +        return true;
@@ -16761,7 +17005,7 @@ index 7c579bb..0abfc63 100644
      bool reset = !strcmp(line, "power.reset");
      if (reset || !strcmp(line, "power")) {
          if (reset) {
-@@ -926,6 +1535,12 @@ static bool console_command(char *line, bool whole)
+@@ -926,6 +1554,12 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_page(!strcmp(line, "ui=settings"));
          return true;
      }
@@ -16774,7 +17018,7 @@ index 7c579bb..0abfc63 100644
      if (!strncmp(line, "ui.settings=", 12)) {
          if (muse_settings_ui_bench_open(line + 12)) {
              muse_ui_bench_page(true);
-@@ -935,6 +1550,10 @@ static bool console_command(char *line, bool whole)
+@@ -935,6 +1569,10 @@ static bool console_command(char *line, bool whole)
          }
          return true;
      }
@@ -16785,7 +17029,7 @@ index 7c579bb..0abfc63 100644
  #endif
      if (!strncmp(line, "face=", 5)) {
          set_face(line + 5);
-@@ -1020,7 +1639,7 @@ esp_err_t muse_input_start(QueueHandle_t queue)
+@@ -1020,7 +1658,7 @@ esp_err_t muse_input_start(QueueHandle_t queue)
          return ESP_FAIL;
      }
      /* Bench-test and setup console; the input still works if it can't start. */
@@ -16794,7 +17038,7 @@ index 7c579bb..0abfc63 100644
      return ESP_OK;
  }
  
-@@ -1028,3 +1647,8 @@ void muse_input_request_power_off(void)
+@@ -1028,3 +1666,8 @@ void muse_input_request_power_off(void)
  {
      s_power_off_requested = true;
  }
@@ -16889,7 +17133,7 @@ index 46419e6..da1e3bf 100644
  const char *muse_lang_status(const char *en)
  {
 diff --git a/esp32/components/muse/muse_pixel.h b/esp32/components/muse/muse_pixel.h
-index fe603d8..2c4ffa8 100644
+index fe603d8..2c98389 100644
 --- a/esp32/components/muse/muse_pixel.h
 +++ b/esp32/components/muse/muse_pixel.h
 @@ -22,11 +22,11 @@
@@ -16908,13 +17152,16 @@ index fe603d8..2c4ffa8 100644
   */
  
  #define MUSE_PX_W 64
-@@ -43,6 +43,26 @@ typedef struct {
+@@ -43,6 +43,29 @@ typedef struct {
  /* Accent colour of a mode (for the surrounding UI), as 0xRRGGBB. */
  uint32_t muse_pixel_accent(muse_mode_t mode);
  
 +/* 场景换装（B §3/§7：按场景调色，不新画）：0=本色，1=车·守护，2=家·亲子，3=对话·助手。
 + * 只给身体绒毛调色，脸不动；内部按帧混合，过渡约 0.5 s，就是那段「还是它」的换装。 */
 +void muse_pixel_set_scene(int scene);
++
++/* 当前生效的场景号（0=默认/自动，1..3=场景卡）。色环徽标按它配色。 */
++int muse_pixel_get_scene(void);
 +
 +/* 情绪通道（P2：借 m5stack-avatar 的参数化思路，但仍是这套像素脸 —— 不换引擎、不动换装）。
 + * App 的 state 帧 ui.emotion 经 carpet_link 映射成这个枚举。只在 IDLE（没人说话/听/想）
@@ -17910,7 +18157,7 @@ index 394a4fc..b82f10b 100644
 +bool muse_settings_ui_bench_hatch_test(void);
  #endif
 diff --git a/esp32/components/muse/muse_ui.c b/esp32/components/muse/muse_ui.c
-index 4a98f64..e4dd629 100644
+index 4a98f64..da1543c 100644
 --- a/esp32/components/muse/muse_ui.c
 +++ b/esp32/components/muse/muse_ui.c
 @@ -43,6 +43,9 @@
@@ -18349,7 +18596,7 @@ index 4a98f64..e4dd629 100644
      build_overlays();
      lv_timer_create(frame_tick, muse_board->frame_ms, NULL);
      s_ready = true;
-@@ -2018,10 +2272,39 @@ void muse_ui_show_face(void)
+@@ -2018,11 +2272,116 @@ void muse_ui_show_face(void)
      if (!s_tv) {
          return;
      }
@@ -18367,12 +18614,48 @@ index 4a98f64..e4dd629 100644
 +#else
      lv_tileview_set_tile(s_tv, s_face, muse_board->epaper ? LV_ANIM_OFF : LV_ANIM_ON);
 +#endif
-+}
-+
+ }
+ 
 +#if CONFIG_MUSE_CARPET_CARDS
 +/* 按格跳：0 脸 / 1 设置 / 2 功能层 / 3 场景环 / 4 氛围。手势引擎和圆点都走这里，
 + * 保证"露哪格"和 page_index()/carpet_page_notify_tile() 讲的是同一件事。 */
 +void muse_ui_goto_tile(int page)
++{
++    muse_ui_goto_tile_dir(page, 0, 0);
++}
++
++/* 覆盖层过渡（拍板 2026-12-07，方案 B）：tileview 仍瞬切 —— "露哪格"的语义、
++ * notify 链、不滚穿中心脸（owner 2026-11-13）全不动；动效落在目标 tile 对象上：
++ * translate 偏移 + 整格淡入 260ms ease-out。只写渲染偏移，不碰 tileview 滚动，
++ * 所以不存在滚穿脸的问题；系统路径（show_face / goto_tile 0,0）保持原瞬切。 */
++static void tile_slide_x_cb(void *var, int32_t v)
++{
++    lv_obj_set_style_translate_x((lv_obj_t *)var, v, 0);
++}
++
++static void tile_slide_y_cb(void *var, int32_t v)
++{
++    lv_obj_set_style_translate_y((lv_obj_t *)var, v, 0);
++}
++
++static void tile_fade_cb(void *var, int32_t v)
++{
++    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)v, 0);
++}
++
++/* 清掉一格上的过渡动画和残留的 local style：动画中途改向时不能留下半透明/半偏移。 */
++static void tile_reset_in_anim(lv_obj_t *tile)
++{
++    if (!tile) return;
++    lv_anim_delete(tile, tile_slide_x_cb);
++    lv_anim_delete(tile, tile_slide_y_cb);
++    lv_anim_delete(tile, tile_fade_cb);
++    lv_obj_remove_local_style_prop(tile, LV_STYLE_TRANSLATE_X, 0);
++    lv_obj_remove_local_style_prop(tile, LV_STYLE_TRANSLATE_Y, 0);
++    lv_obj_remove_local_style_prop(tile, LV_STYLE_OPA, 0);
++}
++
++void muse_ui_goto_tile_dir(int page, int dx, int dy)
 +{
 +    if (!s_tv) return;
 +    lv_obj_t *tile = s_face;
@@ -18384,16 +18667,57 @@ index 4a98f64..e4dd629 100644
 +    s_swipe_enabled = false;
 +    update_tileview_swipe();
 +    lv_tileview_set_tile(s_tv, tile, LV_ANIM_OFF);   /* 瞬切不穿格：一次划动只露一屏 */
- }
++    if (dx == 0 && dy == 0) return;
++
++    /* 先清上一场过渡的残留（五格都清：半途改向时别的格不留半透明态）。 */
++    tile_reset_in_anim(s_face);
++    tile_reset_in_anim(s_settings);
++    tile_reset_in_anim(s_carpet);
++    tile_reset_in_anim(s_scene);
++    tile_reset_in_anim(s_amb);
++
++    /* 入场偏移取屏宽的 30%：位移感够，又不像真的滚屏；淡入同长同相位，一起落定。 */
++    const int off = (lv_obj_get_width(s_tv) ? lv_obj_get_width(s_tv) : 466) * 3 / 10;
++    lv_anim_t a;
++    if (dx) {
++        lv_obj_set_style_translate_x(tile, dx < 0 ? off : -off, 0);
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, tile);
++        lv_anim_set_exec_cb(&a, tile_slide_x_cb);
++        lv_anim_set_values(&a, dx < 0 ? off : -off, 0);
++        lv_anim_set_duration(&a, 260);
++        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
++        lv_anim_start(&a);
++    }
++    if (dy) {
++        lv_obj_set_style_translate_y(tile, dy < 0 ? off : -off, 0);
++        lv_anim_init(&a);
++        lv_anim_set_var(&a, tile);
++        lv_anim_set_exec_cb(&a, tile_slide_y_cb);
++        lv_anim_set_values(&a, dy < 0 ? off : -off, 0);
++        lv_anim_set_duration(&a, 260);
++        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
++        lv_anim_start(&a);
++    }
++    lv_obj_set_style_opa(tile, LV_OPA_0, 0);
++    lv_anim_init(&a);
++    lv_anim_set_var(&a, tile);
++    lv_anim_set_exec_cb(&a, tile_fade_cb);
++    lv_anim_set_values(&a, LV_OPA_0, LV_OPA_COVER);
++    lv_anim_set_duration(&a, 260);
++    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
++    lv_anim_start(&a);
++}
 +#endif
- 
++
  void muse_ui_set_swipe_enabled(bool enabled)
  {
+     if (!s_tv) {
 diff --git a/esp32/components/muse/muse_ui.h b/esp32/components/muse/muse_ui.h
-index a671bbc..9b95b5e 100644
+index a671bbc..9ab9a1e 100644
 --- a/esp32/components/muse/muse_ui.h
 +++ b/esp32/components/muse/muse_ui.h
-@@ -38,6 +38,20 @@ bool muse_ui_face_active(void);
+@@ -38,6 +38,29 @@ bool muse_ui_face_active(void);
  
  /* Slide back to the face (e.g. when a talk starts). */
  void muse_ui_show_face(void);
@@ -18402,6 +18726,15 @@ index a671bbc..9b95b5e 100644
 + * ring, 4 ambience. The four-direction gesture engine calls this; the tileview
 + * never scrolls on its own in carpet mode. */
 +void muse_ui_goto_tile(int page);
++/* Same as goto_tile, plus a directed overlay entrance for the landing tile
++ * (decision 2026-12-07, proposal B): the tileview still switches instantly so
++ * "which tile is up" and the notify chain stay exact, and the motion lives on
++ * the tile object itself (translate + fade, no tileview scroll, never rolls
++ * across the face). dx/dy are the swipe direction that caused the jump:
++ * dx<0 left-swipe (content enters from the right), dx>0 right-swipe (from the
++ * left), dy<0 up-swipe (from below), dy>0 down-swipe (from above). 0,0 keeps
++ * the plain instant switch. */
++void muse_ui_goto_tile_dir(int page, int dx, int dy);
 +/* 这一点是否落在页面圆点上（圆点挂在 scr 上，carpet 手势引擎的命中树够不着，
 + * 不认这一条的话点完圆点抬起的那一下会被当成"单击空处"）。LVGL 任务里调。 */
 +bool muse_ui_dot_hit(int x, int y);
@@ -18414,7 +18747,7 @@ index a671bbc..9b95b5e 100644
  /* Settings sub-pages turn off the tile swipe so they can use horizontal gestures. */
  void muse_ui_set_swipe_enabled(bool enabled);
  /* Temporarily applies a brightness while a slider is dragged. */
-@@ -64,6 +78,11 @@ void muse_ui_request_snapshot(void);
+@@ -64,6 +87,11 @@ void muse_ui_request_snapshot(void);
  /* Bench-only, from any task: select the touch tile without pretending a/s
   * are touch-menu navigation. No effect on non-touch boards. */
  void muse_ui_bench_page(bool settings);
