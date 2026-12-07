@@ -1,6 +1,6 @@
 package com.carpet.satdemo.app.ui
 
-import com.carpet.satdemo.core.vehicle.XinyeInstruction
+import com.carpet.satdemo.app.AppRuntime
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -159,33 +159,41 @@ fun DigitalKeyCard(s: CardScope) {
             }
         }
         if (configured) {
+            // 修订版 P1#8（owner 评论 12）：未自检过时整组车况行收成一行引导，别用三行「没数」占卡；
+            // 自检过（或正在自检）才展开完整对照区。
             val everOk = dk.lastOkMs != null
-            val hasVehicle = dk.accOn != null || dk.extVoltageDv != null
-            val hasCoord = dk.parkLng != null && dk.parkLat != null
-            ValueRow(
-                "车辆状态",
-                dkVehicleLine(dk.probing, dk.accOn, dk.extVoltageDv, dk.issue, everOk),
-                tone = dkRowTone(hasVehicle, dk.probing),
-            )
-            ValueRow(
-                "定位",
-                dkParkLine(dk.probing, dk.parkAddress, hasCoord, dk.issue, everOk),
-                tone = dkRowTone(!dk.parkAddress.isNullOrBlank() || hasCoord, dk.probing),
-            )
-            ValueRow(
-                "电量/油量",
-                dkEnergyLine(dk.probing, dk.chargePercent, dk.oilVolumeMl, dk.issue, everOk),
-                tone = dkRowTone(dk.chargePercent != null || dk.oilVolumeMl != null, dk.probing),
-            )
-            dkProbeAgeLine(dk.lastOkMs, System.currentTimeMillis())?.let {
-                Text(it, style = Type.Mono, color = Ink.TextMid)
+            val probing = dk.probing
+            if (!everOk && !probing && dk.accOn == null && dk.extVoltageDv == null && dk.parkAddress.isNullOrBlank()) {
+                BlockError(dk.issue?.let { "自检未完成：$it" } ?: "没数：先点「重新自检」，鉴权→车况→定位逐项回")
+                Text("自检通过后这里展开：车辆状态 / 定位 / 电量油量。", style = Type.Caption, color = Ink.TextLow)
+            } else {
+                val hasVehicle = dk.accOn != null || dk.extVoltageDv != null
+                val hasCoord = dk.parkLng != null && dk.parkLat != null
+                ValueRow(
+                    "车辆状态",
+                    dkVehicleLine(dk.probing, dk.accOn, dk.extVoltageDv, dk.issue, everOk),
+                    tone = dkRowTone(hasVehicle, dk.probing),
+                )
+                ValueRow(
+                    "定位",
+                    dkParkLine(dk.probing, dk.parkAddress, hasCoord, dk.issue, everOk),
+                    tone = dkRowTone(!dk.parkAddress.isNullOrBlank() || hasCoord, dk.probing),
+                )
+                ValueRow(
+                    "电量/油量",
+                    dkEnergyLine(dk.probing, dk.chargePercent, dk.oilVolumeMl, dk.issue, everOk),
+                    tone = dkRowTone(dk.chargePercent != null || dk.oilVolumeMl != null, dk.probing),
+                )
+                dkProbeAgeLine(dk.lastOkMs, System.currentTimeMillis())?.let {
+                    Text(it, style = Type.Mono, color = Ink.TextMid)
+                }
+                dk.issue?.let {
+                    // 自检没过要把原因留在卡上，不能只闪在提示条里：现场要照着这句话去对合作方。
+                    // 整句红字在这套深色底上和别的红一起变成噪声，改回"一点红 + 正常字色"（同 BlockError 那条纪律）
+                    BlockError("自检未完成：$it")
+                }
+                CollapsableNote("为什么不换算进整车状态", "云端里程是区间值、油量没有油箱容量标定，所以不换算进「整车状态」那一张卡。")
             }
-            dk.issue?.let {
-                // 自检没过要把原因留在卡上，不能只闪在提示条里：现场要照着这句话去对合作方。
-                // 整句红字在这套深色底上和别的红一起变成噪声，改回"一点红 + 正常字色"（同 BlockError 那条纪律）
-                BlockError("自检未完成：$it")
-            }
-            CollapsableNote("为什么不换算进整车状态", "云端里程是区间值、油量没有油箱容量标定，所以不换算进「整车状态」那一张卡。")
         }
         KeyAction("远程熄火（不可逆）", alert = true, fill = true) {
             if (configured) {
@@ -196,18 +204,28 @@ fun DigitalKeyCard(s: CardScope) {
             }
         }
         if (configured) {
-            // owner 12-03 评论追问「开锁、解锁…我看还没实现」。接口文档确实有这两项，
-            // 但没给正式枚举写法，所以按钮上把**要发出去的那串原文**写出来，现场一发就能定拼写。
+            // owner 12-03 评论追问「开锁、解锁…我看还没实现」。接口文档确实有这两项，但没给正式枚举写法；
+            // 12-07 实测锁门换写法后通了、解锁还不行 —— 解锁此前只有一套猜测写法没有备选，
+            // 现在解锁也有第二套（UNLOCK DOOR）+ 切换钮，两颗按钮都把**要发出去的那串原文**写出来。
             val lockDoor by app.lockDoorWire.collectAsState()
+            val unlockDoor by app.unlockDoorWire.collectAsState()
             Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
-                KeyAction("解锁", alert = true) { app.doorCommand(XinyeInstruction.UNLOCK) }
-                KeyAction("锁门 · ${lockDoor.wire}", alert = true) { app.doorCommand(lockDoor) }
+                KeyAction("解锁 · ${unlockDoor.wire}", alert = true) { app.doorCommand(AppRuntime.DoorAction.Unlock) }
+                KeyAction("锁门 · ${lockDoor.wire}", alert = true) { app.doorCommand(AppRuntime.DoorAction.Lock) }
             }
-            GhostAction("换锁门写法") { app.toggleLockDoorWire() }
+            Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
+                GhostAction("换解锁写法") { app.toggleUnlockDoorWire() }
+                GhostAction("换锁门写法") { app.toggleLockDoorWire() }
+            }
             // 该动手的下一步留在明面上（这句承担的就是"下一步该干什么"），
             // 写法为什么有两个这种工程口径收进说明里，不占第一屏
             Text("要先在「我的」放开「不可逆动作」，再点第二次才发送。", style = Type.Caption, color = Ink.TextLow)
-            CollapsableNote("熄火和开门怎样才算执行了", "都是车辆真动作：先发指令、只有车辆回执才算执行，结果不明时这张卡不会替你重发。锁门的写法合作方没统一（文档表格写 LOCK DOOR、示例写 LOCK），点「换锁门写法」现场各试一次，卡上会留下发出的写法和回包原文。")
+            CollapsableNote(
+                "熄火和开门怎样才算执行了",
+                "都是车辆真动作：先发指令、只有车辆回执才算执行，结果不明时这张卡不会替你重发。" +
+                    "解锁/锁门的写法合作方都没统一（锁门现场换写法已试通，解锁如果还发不动就点「换解锁写法」各试一次），" +
+                    "卡上会留下发出的写法、合作方 code 和回包原文。",
+            )
         }
     }
 }

@@ -3,7 +3,7 @@ package com.carpet.satdemo.app
 import com.carpet.satdemo.core.ai.TurnScene
 
 /**
- * 对话场景（12-06 任务书 A）：**7 个手动场景 + 自动**。这是对话页场景条与路由的唯一事实源。
+ * 对话场景（12-06 任务书 A；12-07 修订版加「故事」）：**8 个手动场景 + 自动**。这是对话页场景条与路由的唯一事实源。
  *
  * 与手机上原有的四个 Tab 场景（[com.carpet.satdemo.app.ui.Scene]）是两回事：
  * Tab 场景管的是"看哪些卡"，这一层管的是"这句话按谁的人格、带哪条提示词、命中哪个技能"。
@@ -50,6 +50,16 @@ enum class ChatSceneId(
         quickPrompts = listOf("今天有点累", "讲个冷笑话", "还记得上次吗"),
         greeting = "今天想聊点什么？",
         placeholder = "随便聊点什么",
+    ),
+    STORY(
+        "故事", "讲故事",
+        turn = TurnScene.story,
+        hint = "现在按讲故事人的口吻回答：一次只讲一个 3 分钟以内的小故事，情节简单、句子短、结尾温暖，" +
+            "讲完留一个小问题跟孩子互动。不讲恐怖内容、不说教、不夹广告。",
+        color = 0xFF7B9D4F,
+        quickPrompts = listOf("讲个恐龙故事", "睡前故事", "继续昨天那个"),
+        greeting = "想听什么故事？恐龙、魔法还是车车？",
+        placeholder = "想听个什么故事",
     ),
     ENGLISH(
         "英语", "英语陪练",

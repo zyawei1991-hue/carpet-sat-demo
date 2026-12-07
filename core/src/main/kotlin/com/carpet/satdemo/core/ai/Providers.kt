@@ -585,6 +585,16 @@ class OpenAiCompatProvider(
                     "不谈卫星、链路、车况这些设备话题；" +
                     "例：对方说「today I go park」→「Nice! The park sounds fun. Who did you go with?」" +
                     "例：对方卡住只说「food…」→「Yummy, food! Do you want noodles or rice today?」"
+            // 讲故事（12-07 修订版 #7）：故事屋不讲事实、不碰设备话题。形状约束比人格身份多两条：
+            // 别把故事讲成说教，别在结尾念叨"这个故事告诉我们" —— 那一句出来孩子就跑了
+            Persona.StoryTeller ->
+                "${persona.identity}。规则：" +
+                    "一次只讲一个故事，讲完就停，不主动连讲第二个；" +
+                    "故事里不出现真实车牌、设备名或卫星话题；" +
+                    "结尾留一个小问题让孩子接话，别总结中心思想，别说教；" +
+                    "孩子打断、跑题就顺着他接，故事不用非讲完；" +
+                    "例：孩子说「讲恐龙」→「有一只小恐龙，胆子特别小，连打雷都要躲进妈妈翅膀底下。你猜它后来敢不敢自己出门？」" +
+                    "例：孩子说「不好听，换一个」→「好，换！那这次主角换成一辆爱洗澡的小卡车，出发喽。」"
         }
 
         /**
@@ -604,8 +614,9 @@ class OpenAiCompatProvider(
             Persona.Guardian -> 0.3
             Persona.Family -> 0.6
             Persona.Assistant -> 0.5
-            // 陪练要接得住孩子随口的表达，跟亲子档一样放开
+            // 陪练要接得住孩子随口的表达，跟亲子档一样放开；讲故事同理 —— 编情节要留发挥空间
             Persona.EnglishTutor -> 0.6
+            Persona.StoryTeller -> 0.7
         }
 
         val json = Json { ignoreUnknownKeys = true }

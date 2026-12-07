@@ -54,8 +54,13 @@ data class XinyeCredentials(
 enum class XinyeInstruction(val wire: String) {
     ENGINE_STOP("ENGINE STOP"),
 
-    /** 解锁：文档正文列了这项，但没给正式枚举写法，先按 `ENGINE STOP` 的空格口径发 */
+    /**
+     * 解锁的两套写法。锁门（LOCK DOOR/LOCK）现场已用切换钮试通，解锁此前只按 `UNLOCK` 一套发、
+     * 没有备选 —— owner 12-07 实测「锁车可以了，解锁还是不行」，两条路径唯一差异就是写法只有一个猜测值。
+     * 照锁门口径给第二套 `UNLOCK DOOR`，界面上同样留切换钮，现场一发就知道哪个被接受。
+     */
     UNLOCK("UNLOCK"),
+    UNLOCK_DOOR("UNLOCK DOOR"),
 
     /**
      * 锁门的两套写法。合作方文档表格里写 `LOCK DOOR`、示例里写 `LOCK`（评估 §2.3 那条口径不一），

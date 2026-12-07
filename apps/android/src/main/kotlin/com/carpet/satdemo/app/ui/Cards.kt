@@ -52,14 +52,14 @@ object Cards {
             CardDescriptor("sentinel", "哨兵模式", CardGroup.Guard, setOf(Capability.Sentinel)) { SentinelCard(it) },
             CardDescriptor("dock", "它", CardGroup.Inline, setOf(Capability.Dock)) { DockCard(it) },
 
-            // 用车养车
+            // 用车养车。12-07 修订版 #14：有实际动作的卡放前面，纯示意的（能耗）垫底
             CardDescriptor("vehicle.status", "整车状态", CardGroup.Vehicle, setOf(Capability.VehicleBus), hero = true) { VehicleStatusCard(it) },
-            CardDescriptor("vehicle.find", "寻车", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleFindCard(it) },
-            CardDescriptor("vehicle.service", "该做的事", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleServiceCard(it) },
-            CardDescriptor("vehicle.energy", "能耗", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleEnergyCard(it) },
             // 未接入时**更要**渲染：这张卡是"配置去哪拿"这个答案唯一的出口，
             // 按能力把它藏掉，用户就只剩一记会弹系统文件选择器的按钮（owner 11-30 的原话是"不知道怎么用"）
             CardDescriptor("vehicle.key", "数字钥匙", CardGroup.Vehicle, emptySet()) { DigitalKeyCard(it) },
+            CardDescriptor("vehicle.find", "寻车", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleFindCard(it) },
+            CardDescriptor("vehicle.service", "该做的事", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleServiceCard(it) },
+            CardDescriptor("vehicle.energy", "能耗", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleEnergyCard(it) },
             CardDescriptor("nav.demo", "导航副屏", CardGroup.Nav, emptySet()) { NavDemoCard(it) },
             // 地图：位置与路线共用这一张（owner 12-02「地图查看位置」「没有在地图中显示路线」两句同一个缺）
             CardDescriptor("nav.map", "地图", CardGroup.Nav, emptySet()) { MapCard(it) },

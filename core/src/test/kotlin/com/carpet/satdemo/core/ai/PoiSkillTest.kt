@@ -168,6 +168,7 @@ class PoiSkillTest {
         assertEquals(Persona.EnglishTutor, Persona.of(TurnScene.english))
         assertTrue(!Persona.EnglishTutor.satelliteFacts)
         // 其他场景一个都不变
+        assertEquals(Persona.StoryTeller, Persona.of(TurnScene.story))
         assertEquals(Persona.Guardian, Persona.of(TurnScene.vehicle))
         assertEquals(Persona.Family, Persona.of(TurnScene.family))
         assertEquals(Persona.Assistant, Persona.of(TurnScene.assistant))

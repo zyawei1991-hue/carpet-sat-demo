@@ -231,6 +231,17 @@ fun VehicleServiceCard(s: CardScope) {
             SuggestionRow(sg, selected.contains(sg.code)) { maint.toggle(sg.code) }
         }
 
+        // 免责声明整卡一条置底（12-07 修订版 #13）：原来每个条目各挂两行灰标，5 项就是 10 行重复；
+        // 去重后每种出处一行放在卡尾（保持原文整句，不做拼接），「示意」标照旧打在卡头（InkCard.mock）
+        mine.map { listOfNotNull(it.badge, it.judgement.source.badge) }.flatten().distinct().forEachIndexed { i, mark ->
+            Text(
+                mark,
+                style = Type.Overline,
+                color = Ink.Wait,
+                modifier = Modifier.padding(top = if (i == 0) Grid.x4 else Grid.x4),
+            )
+        }
+
         MaintFold(
             "生成保养单",
             if (picked.isEmpty()) "勾中的才进保养单" else "已勾 ${picked.size} 项",
@@ -360,10 +371,6 @@ private fun SuggestionRow(sg: Suggestion, checked: Boolean, onToggle: () -> Unit
                 Badge(sg.severity.label, tone)
             }
             Text("${sg.detail} · 依据 ${sg.judgement.text}", style = Type.Caption, color = Ink.TextMid)
-            // 两个标一行一个：并成一句在 1.3 字号下必然断在「未接 / 手册」中间，把出处拆成半句
-            listOfNotNull(sg.badge, sg.judgement.source.badge).distinct().forEach { mark ->
-                Text(mark, style = Type.Overline, color = Ink.Wait)
-            }
         }
     }
 }
@@ -742,57 +749,10 @@ fun DeviceManagerCard(s: CardScope) {
         list.forEach { d -> LedgerRow(s.app, d, now) }
 
         HairLine()
-        // ── 圆屏接入 ── 下面这几样是配对动作，不是状态：搬进设备中心后首屏只留"连没连上"
-        SectionHead("圆屏接入", "配对、白名单都在这里")
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = Grid.x4).defaultMinSize(minHeight = 48.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("允许圆屏接入", style = Type.Body, modifier = Modifier.weight(1f))
-            Switch(checked = acceptScreens.acceptScreens, onCheckedChange = { s.app.setFlag(acceptScreens.copy(acceptScreens = it)) })
-        }
-        // **接入点必须直给**（V1.18 那条理由仍然成立）：同一个路由器下接不上，
-        // 唯一要动手的就是把这一行抄到屏上。ws:// 前缀车主抄的时候用不上，留纯地址
-        ValueRow("接入点", st.localIp?.let { "$it:${ScreenLinkServer.PORT}" }, mono = true)
-        // 关着的时候屏**连得上 Wi-Fi、只是进不来**，体感和"热点连不上"一模一样（owner 12-03 那句）。
-        // 这一句排在这儿是为了让第一嫌疑先被自己看见，不用去翻屏的串口。
-        if (!acceptScreens.acceptScreens) {
-            // 整句红字在这套深色底上会变成"一片红"而不是"一处红"，和 BlockError 同一族：
-            // 红只占那一点，正文用正常字色，读的人才知道红指的是这件事坏了、而不是这段是广告
-            BlockError("「允许圆屏接入」现在是关的：屏能连上热点，但手机不放它进来。要连屏先开这一枚。")
-        }
-        if (allowed.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(Grid.x8)) {
-                SectionHead("白名单", "点一下移出，并立刻断开")
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(Grid.x8),
-                ) {
-                    allowed.forEach { id ->
-                        // 台账里那台的链接状态才是"现在通不通"；只认白名单会把"填过号但从没来过"画成绿的
-                        val link = list.firstOrNull { it.title == id }?.link
-                        Box(
-                            modifier = Modifier
-                                .clickable { s.app.revokeScreen(id) }
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Badge(
-                                id,
-                                when (link) {
-                                    is DeviceLink.Online -> Tone.Ok
-                                    is DeviceLink.Degraded -> Tone.Wait
-                                    is DeviceLink.Connecting -> Tone.Wait
-                                    is DeviceLink.Offline -> Tone.Alert
-                                    else -> Tone.Neutral
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        // ── 配对入口（12-07 修订版 #20）：一级只留三件事 —— 连接状态（上面那摞台账）、
+        // 配对新设备入口（这一格）、已连接设备列表。开关/接入点/白名单是"装好之后基本不再碰"
+        // 的配置，收进下面的高级折叠；默认就是允许接入，别让用户先过一道开关才连得上屏
+        SectionHead("配对新圆屏", "输入屏身上的编号；同一 Wi-Fi 下屏自己也能找上门")
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(Grid.x8),
@@ -831,9 +791,64 @@ fun DeviceManagerCard(s: CardScope) {
             "配对怎么做",
             "两种接法，选一种：\n" +
                 "① 常用：手机开 2.4GHz 热点，圆屏出厂就找手机（屏上什么都不用填）。\n" +
-                "② 同一个路由器：手机和圆屏连同一个 Wi-Fi 也行，第一次要在屏上「设置→WI-FI→接入点」把上面那行的地址原样打进去（之后屏自己记住，不用再填）。\n" +
+                "② 同一个路由器：手机和圆屏连同一个 Wi-Fi 也行，第一次要在屏上「设置→WI-FI→接入点」把高级折叠里的接入点地址原样打进去（之后屏自己记住，不用再填）。\n" +
                 "拨不通先看两点：路由器有没有开「AP 隔离」（开了两台设备互相看不见，换 ① 或关掉它）；手机上是不是同时开着热点。",
         )
+        // ── 高级折叠：接入开关 / 接入点 / 白名单。普通用户连接只走上面那三件 ──
+        MaintFold(
+            "高级 · 接入开关与白名单",
+            if (acceptScreens.acceptScreens) "允许接入已开" else "允许接入已关",
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = Grid.x4).defaultMinSize(minHeight = 48.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("允许圆屏接入", style = Type.Body, modifier = Modifier.weight(1f))
+                Switch(checked = acceptScreens.acceptScreens, onCheckedChange = { s.app.setFlag(acceptScreens.copy(acceptScreens = it)) })
+            }
+            // **接入点必须直给**（V1.18 那条理由仍然成立）：同一个路由器下接不上，
+            // 唯一要动手的就是把这一行抄到屏上。ws:// 前缀车主抄的时候用不上，留纯地址
+            ValueRow("接入点", st.localIp?.let { "$it:${ScreenLinkServer.PORT}" }, mono = true)
+            // 关着的时候屏**连得上 Wi-Fi、只是进不来**，体感和"热点连不上"一模一样（owner 12-03 那句）。
+            // 这一句排在这儿是为了让第一嫌疑先被自己看见，不用去翻屏的串口。
+            if (!acceptScreens.acceptScreens) {
+                // 整句红字在这套深色底上会变成"一片红"而不是"一处红"，和 BlockError 同一族：
+                // 红只占那一点，正文用正常字色，读的人才知道红指的是这件事坏了、而不是这段是广告
+                BlockError("「允许圆屏接入」现在是关的：屏能连上热点，但手机不放它进来。要连屏先开这一枚。")
+            }
+            if (allowed.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(Grid.x8)) {
+                    SectionHead("白名单", "点一下移出，并立刻断开")
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+                    ) {
+                        allowed.forEach { id ->
+                            // 台账里那台的链接状态才是"现在通不通"；只认白名单会把"填过号但从没来过"画成绿的
+                            val link = list.firstOrNull { it.title == id }?.link
+                            Box(
+                                modifier = Modifier
+                                    .clickable { s.app.revokeScreen(id) }
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Badge(
+                                    id,
+                                    when (link) {
+                                        is DeviceLink.Online -> Tone.Ok
+                                        is DeviceLink.Degraded -> Tone.Wait
+                                        is DeviceLink.Connecting -> Tone.Wait
+                                        is DeviceLink.Offline -> Tone.Alert
+                                        else -> Tone.Neutral
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

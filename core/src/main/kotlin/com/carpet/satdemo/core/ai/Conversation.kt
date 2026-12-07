@@ -35,7 +35,7 @@ enum class TurnFrom { Me, Ai }
  * 记录**永远只有一份**（[ConversationLog]），页面上按 scene 各取各的视图，
  * 不是每页存一份再想办法对齐 —— 存两份就一定会有对不上的那一天。
  */
-enum class TurnScene { vehicle, family, assistant, english }
+enum class TurnScene { vehicle, family, assistant, english, story }
 
 /**
  * 屏报上来的那一页换算成手机的一页。avatar/对话页映射到助手态（owner 2026-11-15：

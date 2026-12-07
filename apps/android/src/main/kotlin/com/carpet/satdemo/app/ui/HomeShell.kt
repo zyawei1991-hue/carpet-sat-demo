@@ -747,10 +747,11 @@ private fun sourceLabel(line: Turn, modelConfigured: Boolean): String = when {
     line.proactive -> "我主动提醒的"
     line.source == ReplySource.Model -> "AI 回答"
     line.source == ReplySource.Denied -> "这一步没被允许"
-    // 规则答的话一定要和模型答的分开说，否则观众会把模板当成大模型
+    // 规则答的话一定要和模型答的分开说，否则观众会把模板当成大模型。
+    // 「手机自己查的」用户读不懂（12-07 修订版 #4）：这条是本机技能/规则答的，标签照实说
     line.source == ReplySource.LocalFallback ->
         if (modelConfigured) "手机按规则答的（模型没连上）" else "手机按规则答的"
-    else -> "手机自己查的"
+    else -> "本机技能答的"
 }
 
 /**

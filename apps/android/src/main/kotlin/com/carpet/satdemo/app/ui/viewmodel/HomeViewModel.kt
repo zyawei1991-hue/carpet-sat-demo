@@ -80,7 +80,7 @@ data class AssistantUiState(
 
 /** 圆屏接入卡。allowed 从"组合时裸读"变成随 devices/flags/status 一起重算 */
 data class DockUiState(
-    val acceptScreens: Boolean = false,
+    val acceptScreens: Boolean = true,
     val screens: List<Device> = emptyList(),
     val allowed: Set<String> = emptySet(),
     val screenLine: ScreenDialogLine? = null,

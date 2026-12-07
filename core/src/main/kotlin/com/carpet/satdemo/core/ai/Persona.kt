@@ -45,6 +45,18 @@ enum class Persona(
             "对方说不下去就主动换一个更简单的话题继续聊，让对方保持开口。",
         satelliteFacts = false,
     ),
+
+    /**
+     * 讲故事（12-07 修订版 #7/#19）：孩子的睡前/途中陪伴。三条纪律写进身份里：
+     * 短（一次一个、3 分钟内）、暖（结尾温暖+一个小问题互动）、干净（不恐怖、不说教、不夹广告）。
+     * 与英语陪练同款纪律：不喂卫星事实，历史按人格分道 —— 孩子的故事不接在车主问答后面。
+     */
+    StoryTeller(
+        identity = "你是给孩子讲故事的故事屋。一次只讲一个 3 分钟以内的小故事，情节简单、句子短、结尾温暖；" +
+            "讲完用一个小问题邀请孩子互动（比如『你猜小羊接下来怎么办？』）。" +
+            "不讲恐怖内容、不说教、不夹广告；孩子想换故事就痛快换。",
+        satelliteFacts = false,
+    ),
     ;
 
     companion object {
@@ -52,6 +64,7 @@ enum class Persona(
             TurnScene.family -> Family
             TurnScene.assistant -> Assistant
             TurnScene.english -> EnglishTutor
+            TurnScene.story -> StoryTeller
             TurnScene.vehicle -> Guardian
             null -> Guardian
         }

@@ -736,7 +736,7 @@ fun DockCard(s: CardScope) {
         CardTitle("它", trailing = if (st.clients > 0) "在场" else "不在场")
         Text(
             if (st.clients > 0) "圆屏在线 ${st.clients} 台"
-            else "它还没连上：在首页「它」卡里配对",
+            else "它还没连上：去「我的 → 设备与底座」配对",
             style = Type.Body,
         )
         // ws:// 是排障口径，车主不需要认这个地址；出问题时开发者模式里有

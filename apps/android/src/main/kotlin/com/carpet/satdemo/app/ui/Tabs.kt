@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import com.carpet.satdemo.app.AppRuntime
 import com.carpet.satdemo.app.BuildConfig
+import com.carpet.satdemo.app.ChatSceneId
 import com.carpet.satdemo.core.ai.PermissionTier
 import com.carpet.satdemo.core.protocol.ScreenPage
 import com.carpet.satdemo.core.runtime.DemoRuntime
@@ -90,17 +92,19 @@ private fun Page(
 fun VehicleTab(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = Modifier) {
     val scope = CardScope(app, status)
     val vm = vehicleVm(app)
-    val ask by vm.ask.collectAsState()
     val cards by vm.cards.collectAsState()
     Page("车辆", "用车养车 · 卫星兜底", modifier = modifier) {
-        SceneAsk(
-            app,
-            ask,
-            screenOnThisPage = vm.isScreenOnPage(status.screenPage),
-            placeholder = "问一句这辆车",
-            prompts = listOf("车在哪", "卫星什么时候来", "围栏开着吗"),
-            onAsk = vm::ask,
-        )
+        // 问句入口统一走对话页场景体系（12-07 修订版 #14）：这里不再各养一根不走场景提示词的
+        // 发问条（同一句话两个入口答案口径会分叉），一键带场景跳过去 —— 养车场景的人格与提示词
+        // 在对话页生效，记录还是同一份
+        InkCard(icon = MIcons.voice, tone = Tone.Sat) {
+            CardTitle("问车的事")
+            Text("到对话页的「养车」场景问：保养灯、胎压、油耗这些，它按顾问的口吻答。", style = Type.Caption, color = Ink.TextLow)
+            GhostAction("去对话 · 养车场景") {
+                app.setChatScene(ChatSceneId.CAR_CARE)
+                app.setTab(AppRuntime.Tab.Home)
+            }
+        }
         CardStream(cards, scope, grouped = true)
         SceneActions(app.scene.value.profile.actions, app)
     }
@@ -138,6 +142,22 @@ fun FamilyTab(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = 
             prompts = listOf("娃在屏上说了啥", "额度还剩几条", "圆屏怎么连"),
             onAsk = vm::ask,
         )
+        // 亲子互动区（12-07 修订版 #19）：练英语和讲故事做进家人页。点击切到对话页对应场景
+        // （ChatSceneId 同源，提示词/历史分道跟着走），不在这里另搭一套对话
+        InkCard(icon = MIcons.voice, tone = Tone.Sat) {
+            CardTitle("亲子互动")
+            Text("两张入口给孩子的：点开就到对话页的对应场景，孩子开口说就行。", style = Type.Caption, color = Ink.TextLow)
+            Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
+                GhostAction("练英语") {
+                    app.setChatScene(ChatSceneId.ENGLISH)
+                    app.setTab(AppRuntime.Tab.Home)
+                }
+                GhostAction("讲故事") {
+                    app.setChatScene(ChatSceneId.STORY)
+                    app.setTab(AppRuntime.Tab.Home)
+                }
+            }
+        }
         CardStream(keys, scope, grouped = true)
     }
 }
@@ -177,30 +197,41 @@ fun MeTab(
         }
         InkCard(icon = MIcons.guard) {
             CardTitle("守护开关")
-            // 这三枚开关都会让卫星开始/停止发消息（哨兵平安报、围栏出区报），是有后果的动作：
-            // 落下的那一下给触觉确认（UX #27），和 SOS 布防的分段震动同一族
-            val confirmHaptic = rememberConfirmHaptic()
-            ToggleRow(
-                "哨兵模式",
-                ready.sentinel,
-                "车停稳一段时间就报个平安，动过就留一个轨迹点") {
-                confirmHaptic(); vm.setSentinel(it)
-            }
-            ToggleRow(
-                "电子围栏：西湖景区",
-                ready.fence,
-                "车开出这个范围就用卫星发一条，不用等手机信号") {
-                confirmHaptic(); vm.setFence(it, "西湖景区")
-            }
-            // 遗留车内这一版只做断联：高温要车内温度探头、体征要手环硬件，都没有数据源。
-            // 说明里就把这条边界写出来，别让用户以为它在看着温度
-            ToggleRow(
-                "断联提醒（遗留车内）",
-                ready.leaveBehind,
-                ready.leaveBehindLine.ifBlank {
-                    "人带手机走远、车上设备没跟上：断链满 60 秒且已离开停车圈就报警（不看温度、不测体征）"
-                }) {
-                confirmHaptic(); vm.setLeaveBehind(it)
+            // 12-07 修订版 #21：这三枚是"卫星什么时候替你发消息"的权限管理，普通用户一般不碰 ——
+            // 默认收起，收起时卡上仍留着当前哪几档开着的摘要，想动的人点开一格就够
+            AdvancedFold(
+                "权限管理 · 一般不用动",
+                listOf(
+                    if (ready.sentinel) "哨兵开" else "哨兵关",
+                    if (ready.fence) "围栏开" else "围栏关",
+                    if (ready.leaveBehind) "断联提醒开" else "断联提醒关",
+                ).joinToString(" · "),
+            ) {
+                // 这三枚开关都会让卫星开始/停止发消息（哨兵平安报、围栏出区报），是有后果的动作：
+                // 落下的那一下给触觉确认（UX #27），和 SOS 布防的分段震动同一族
+                val confirmHaptic = rememberConfirmHaptic()
+                ToggleRow(
+                    "哨兵模式",
+                    ready.sentinel,
+                    "车停稳一段时间就报个平安，动过就留一个轨迹点") {
+                    confirmHaptic(); vm.setSentinel(it)
+                }
+                ToggleRow(
+                    "电子围栏：西湖景区",
+                    ready.fence,
+                    "车开出这个范围就用卫星发一条，不用等手机信号") {
+                    confirmHaptic(); vm.setFence(it, "西湖景区")
+                }
+                // 遗留车内这一版只做断联：高温要车内温度探头、体征要手环硬件，都没有数据源。
+                // 说明里就把这条边界写出来，别让用户以为它在看着温度
+                ToggleRow(
+                    "断联提醒（遗留车内）",
+                    ready.leaveBehind,
+                    ready.leaveBehindLine.ifBlank {
+                        "人带手机走远、车上设备没跟上：断链满 60 秒且已离开停车圈就报警（不看温度、不测体征）"
+                    }) {
+                    confirmHaptic(); vm.setLeaveBehind(it)
+                }
             }
         }
         AssistantSettings(vm, ready.assistant)
@@ -430,30 +461,59 @@ private fun AlbumPushCard(app: AppRuntime, acceptScreens: Boolean, petName: Stri
 private fun AssistantSettings(vm: MeViewModel, s: MeAssistantUi) {
     InkCard(icon = MIcons.agent, tone = if (s.endpoint.configured) Tone.Sat else Tone.Neutral) {
         CardTitle("它会做什么", trailing = if (s.endpoint.configured) s.endpoint.model else "只用手上的信息回答")
-        // 档位标题必须大过它管的那排芯片。之前这里用 11sp 的 SectionLabel，
-        // 而下面的芯片是 12.5sp —— 屏幕上是小字在领读，标题在当注脚
-        SectionHead("放手交给它多少", "现在停在「${s.granted.label}」")
-        // 五档一行装不下，横向滚的话最后一枚「不可逆动作」只剩半个词 —— 这是权限档，
-        // 切掉的那半恰恰是最该看清的一档。折成 3+2，一枚都不缺字
-        ChipBand(PermissionTier.entries.map { t ->
-            ChipSpec(t.label, selected = t === s.granted) { vm.setGranted(t) }
-        })
-        s.skills.forEach { r ->
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(Grid.x8),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(r.title, style = Type.Body, modifier = Modifier.weight(1f))
-                // 放行的那几条不重复标档位：它们要的都≤上面那个当前档，只有拦下的那条需要说清差在哪
-                if (!r.allowed) Text("要「${r.needs.label}」", style = Type.Caption, color = Ink.TextLow)
-                Badge(if (r.allowed) "可以做" else "被拦下", if (r.allowed) Tone.Ok else Tone.Wait)
+        // 12-07 修订版 #21：档位与逐条准入是权限管理，普通用户一般不碰 —— 默认收起，
+        // 收起时 hint 留着当前档位，出问题排查时点开一格就能核对
+        AdvancedFold("放手交给它多少 · 逐条准入", "现在停在「${s.granted.label}」") {
+            // 五档一行装不下，横向滚的话最后一枚「不可逆动作」只剩半个词 —— 这是权限档，
+            // 切掉的那半恰恰是最该看清的一档。折成 3+2，一枚都不缺字
+            ChipBand(PermissionTier.entries.map { t ->
+                ChipSpec(t.label, selected = t === s.granted) { vm.setGranted(t) }
+            })
+            s.skills.forEach { r ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(r.title, style = Type.Body, modifier = Modifier.weight(1f))
+                    // 放行的那几条不重复标档位：它们要的都≤上面那个当前档，只有拦下的那条需要说清差在哪
+                    if (!r.allowed) Text("要「${r.needs.label}」", style = Type.Caption, color = Ink.TextLow)
+                    Badge(if (r.allowed) "可以做" else "被拦下", if (r.allowed) Tone.Ok else Tone.Wait)
+                }
             }
+            Text(
+                "「发求救」它不会自己发，只会提醒你长按那颗按钮。",
+                style = Type.Caption,
+                color = Ink.TextLow,
+            )
         }
-        Text(
-            "「发求救」它不会自己发，只会提醒你长按那颗按钮。",
-            style = Type.Caption,
-            color = Ink.TextLow,
-        )
+    }
+}
+
+/** 卡内折叠区（12-07 修订版 #21）。和 SceneCards.MaintFold 同一形状：点标题展开，里面装控件 */
+@Composable
+private fun AdvancedFold(label: String, hint: String, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    var open by rememberSaveable(label) { mutableStateOf(false) }
+    androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { open = !open }
+                .defaultMinSize(minHeight = 48.dp),
+            horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (open) MIcons.collapse else MIcons.expand,
+                contentDescription = null,
+                tint = Ink.TextLow,
+                modifier = Modifier.size(14.dp),
+            )
+            Text(label, style = Type.Caption.copy(color = Ink.Sat), modifier = Modifier.weight(1f))
+            Text(hint, style = Type.Caption, color = Ink.TextLow, maxLines = 1)
+        }
+        androidx.compose.animation.AnimatedVisibility(visible = open) {
+            androidx.compose.foundation.layout.Column(content = content)
+        }
     }
 }

@@ -937,7 +937,8 @@ class AppRuntime(
         val simulatedOffline: Boolean = false,
         val noPassWindow: Boolean = false,
         val gt1005Offline: Boolean = false,
-        val acceptScreens: Boolean = false,
+        /** 全局开关位。设备中心那张卡的「允许圆屏接入」读它 */
+        val acceptScreens: Boolean = true,
         val demoMode: Boolean = false,
         /** 工程模式页开着（产品界面被整体换掉） */
         val engineering: Boolean = false,
@@ -951,7 +952,9 @@ class AppRuntime(
 
     private val _flags = MutableStateFlow(
         Flags(
-            acceptScreens = prefs.getBoolean(KEY_ACCEPT_SCREENS, false),
+            // 12-07 修订版 #20：默认就允许圆屏接入 —— 连屏不该先过一道用户根本不懂的开关。
+            // 显式关过的人仍有自己的 false 落盘，不会被这次默认值翻回来
+            acceptScreens = prefs.getBoolean(KEY_ACCEPT_SCREENS, true),
             sosActivated = prefs.getBoolean(KEY_SOS_ACTIVATED, false),
         ),
     )
@@ -1688,7 +1691,10 @@ class AppRuntime(
     // 做出来，并把**发出的写法**与**回包原文**都留在界面上：现场称一次就知道拼写对不对、回执走哪条。
     // 闸门与熄火同一套 —— 不可逆权限没放开不出网；第二次点击才算用户确认过这是真动作。
 
-    private var pendingDoorTap: Pair<XinyeInstruction, Long>? = null
+    /** 解锁/锁门按「动作」下发，写法（wire 拼写）由各自的落盘状态解析 —— 解锁现在也有第二套可试 */
+    enum class DoorAction { Unlock, Lock }
+
+    private var pendingDoorTap: Pair<DoorAction, Long>? = null
     @Volatile private var pendingDoor: PendingEngineStop? = null
 
     /** 锁门用文档里哪套写法（表格 `LOCK DOOR` / 示例 `LOCK`）。落盘：现场试到一半重启不该抹掉进度 */
@@ -1697,6 +1703,16 @@ class AppRuntime(
     )
     val lockDoorWire: StateFlow<XinyeInstruction> = _lockDoorWire
 
+    /**
+     * 解锁用哪套写法（`UNLOCK` / `UNLOCK DOOR`）。此前只有一个猜测值、没有备选，
+     * 而 owner 12-07 实测「锁车可以了，解锁还是不行」—— 两条路径唯一的差异就是解锁没有第二套可试。
+     * 与锁门同口径：落盘 + 界面切换钮，现场一发就能定拼写。
+     */
+    private val _unlockDoorWire = MutableStateFlow(
+        if (prefs.getInt(KEY_UNLOCK_DOOR_WIRE, 0) == 1) XinyeInstruction.UNLOCK_DOOR else XinyeInstruction.UNLOCK,
+    )
+    val unlockDoorWire: StateFlow<XinyeInstruction> = _unlockDoorWire
+
     fun toggleLockDoorWire() {
         val next = if (_lockDoorWire.value == XinyeInstruction.LOCK_DOOR) XinyeInstruction.LOCK else XinyeInstruction.LOCK_DOOR
         _lockDoorWire.value = next
@@ -1704,8 +1720,16 @@ class AppRuntime(
         say("锁门改按「${next.wire}」发：合作方文档有两种写法，现场各试一次哪个能通")
     }
 
-    fun doorCommand(instr: XinyeInstruction) {
-        val label = if (instr == XinyeInstruction.UNLOCK) "解锁" else "锁门"
+    fun toggleUnlockDoorWire() {
+        val next = if (_unlockDoorWire.value == XinyeInstruction.UNLOCK) XinyeInstruction.UNLOCK_DOOR else XinyeInstruction.UNLOCK
+        _unlockDoorWire.value = next
+        prefs.edit().putInt(KEY_UNLOCK_DOOR_WIRE, if (next == XinyeInstruction.UNLOCK_DOOR) 1 else 0).apply()
+        say("解锁改按「${next.wire}」发：锁门是换写法才通的，解锁大概率也是拼写没对上，现场各试一次")
+    }
+
+    fun doorCommand(action: DoorAction) {
+        val instr = if (action == DoorAction.Unlock) _unlockDoorWire.value else _lockDoorWire.value
+        val label = if (action == DoorAction.Unlock) "解锁" else "锁门"
         if (!PermissionTier.allows(_aiGranted.value, PermissionTier.Irreversible)) {
             say("$label 是车辆真动作（不可逆档）：先在「我的」→「放手交给它多少」放开到「不可逆动作」")
             return
@@ -1725,8 +1749,8 @@ class AppRuntime(
         }
         val now = System.currentTimeMillis()
         val tapped = pendingDoorTap
-        if (tapped == null || tapped.first != instr || now - tapped.second > DOOR_CONFIRM_MS) {
-            pendingDoorTap = instr to now
+        if (tapped == null || tapped.first != action || now - tapped.second > DOOR_CONFIRM_MS) {
+            pendingDoorTap = action to now
             say("$label 会动车（发出的是「${instr.wire}」）：再点一次「$label」才发送")
             return
         }
@@ -1736,8 +1760,11 @@ class AppRuntime(
             val line = when (val sent = client.send(instr)) {
                 is XinyeSendResult.Rejected -> when (sent.failure.kind) {
                     XinyeFailureKind.Cancelled -> "$label 已取消（发出前权限被降档或限速）：${sent.failure.message}"
-                    XinyeFailureKind.Rejected, XinyeFailureKind.Auth ->
-                        "$label 未获发送确认：${sent.failure.message}（写法 ${instr.wire}；这句拿去问合作方）"
+                    XinyeFailureKind.Rejected, XinyeFailureKind.Auth -> {
+                        // 合作方的 code 现场排查全靠它：拼写错、权限没配、设备没授权都从这里露出来
+                        val code = sent.failure.partnerCode?.let { "（合作方 code=$it）" } ?: ""
+                        "$label 未获发送确认：${sent.failure.message}$code（写法 ${instr.wire}；这句拿去问合作方）"
+                    }
                     else -> "$label 结果未确认：指令可能已发出，这里不自动重发。${sent.failure.message}"
                 }
                 is XinyeSendResult.Accepted -> {
@@ -3000,6 +3027,7 @@ class AppRuntime(
         private const val KEY_ENGINE_STOP_LOOKUP_ID = "engine_stop_lookup_id"
         private const val KEY_ENGINE_STOP_LOOKUP_SOURCE = "engine_stop_lookup_source"
         private const val KEY_LOCK_DOOR_WIRE = "lock_door_wire"
+        private const val KEY_UNLOCK_DOOR_WIRE = "unlock_door_wire"
 
         /** 解锁/锁门第一次点击只提确认、不发送；超过这个窗口再点，重新当成第一次 */
         private const val DOOR_CONFIRM_MS = 60_000L

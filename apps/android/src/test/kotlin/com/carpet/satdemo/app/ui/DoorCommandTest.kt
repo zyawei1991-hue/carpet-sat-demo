@@ -101,7 +101,7 @@ class DoorCommandTest {
         try {
             compose.setContent { CarpetTheme { Text("ready") } }
             compose.runOnIdle { app.setAiGranted(PermissionTier.ReadLocal) }
-            compose.runOnIdle { app.doorCommand(com.carpet.satdemo.core.vehicle.XinyeInstruction.UNLOCK) }
+            compose.runOnIdle { app.doorCommand(AppRuntime.DoorAction.Unlock) }
             compose.runOnIdle {
                 assertTrue(app.snack.value.orEmpty(), app.snack.value.orEmpty().contains("不可逆"))
             }
@@ -120,14 +120,14 @@ class DoorCommandTest {
             compose.setContent { CarpetTheme { Text("ready") } }
             compose.runOnIdle {
                 app.setAiGranted(PermissionTier.Irreversible)
-                app.doorCommand(com.carpet.satdemo.core.vehicle.XinyeInstruction.UNLOCK)
+                app.doorCommand(AppRuntime.DoorAction.Unlock)
             }
             compose.runOnIdle {
                 assertTrue(app.snack.value.orEmpty(), app.snack.value.orEmpty().contains("再点一次「解锁」才发送"))
             }
             assertEquals("第一次点击只是确认，不该发指令", 0, partner.sent.size)
 
-            compose.runOnIdle { app.doorCommand(com.carpet.satdemo.core.vehicle.XinyeInstruction.UNLOCK) }
+            compose.runOnIdle { app.doorCommand(AppRuntime.DoorAction.Unlock) }
             awaitSnack(app, "车辆已回复解锁指令", "结果=成功")
             assertEquals(1, partner.sent.size)
             assertTrue(partner.sent[0], partner.sent[0].contains("\"instruction\":\"UNLOCK\""))        } finally {
@@ -158,8 +158,8 @@ class DoorCommandTest {
             compose.runOnIdle { assertEquals("LOCK", runtime.lockDoorWire.value.wire) }
 
             compose.runOnIdle {
-                runtime.doorCommand(runtime.lockDoorWire.value)
-                runtime.doorCommand(runtime.lockDoorWire.value)
+                runtime.doorCommand(AppRuntime.DoorAction.Lock)
+                runtime.doorCommand(AppRuntime.DoorAction.Lock)
             }
             awaitSnack(runtime, "车辆已回复锁门指令")
             assertEquals(1, partner.sent.size)
@@ -178,8 +178,8 @@ class DoorCommandTest {
             compose.setContent { CarpetTheme { Text("ready") } }
             compose.runOnIdle {
                 app.setAiGranted(PermissionTier.Irreversible)
-                app.doorCommand(com.carpet.satdemo.core.vehicle.XinyeInstruction.UNLOCK)
-                app.doorCommand(com.carpet.satdemo.core.vehicle.XinyeInstruction.UNLOCK)
+                app.doorCommand(AppRuntime.DoorAction.Unlock)
+                app.doorCommand(AppRuntime.DoorAction.Unlock)
             }
             awaitSnack(app, "结果=结果未识别")
             compose.runOnIdle {
@@ -187,7 +187,7 @@ class DoorCommandTest {
             }
             assertEquals(1, partner.sent.size)
 
-            compose.runOnIdle { app.doorCommand(com.carpet.satdemo.core.vehicle.XinyeInstruction.UNLOCK) }
+            compose.runOnIdle { app.doorCommand(AppRuntime.DoorAction.Unlock) }
             // 这一记要么去查回执、要么被"还在等回包"挡住，两种都不许再发一次指令
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
             while (System.nanoTime() < deadline && app.snack.value.orEmpty().let {
@@ -214,6 +214,7 @@ class DoorCommandTest {
             compose.setContent { CarpetTheme { DigitalKeyCard(CardScope(bare, bare.status.value)) } }
             compose.waitForIdle()
             compose.onNodeWithText("锁门 · LOCK DOOR").assertDoesNotExist()
+            compose.onNodeWithText("解锁 · UNLOCK").assertDoesNotExist()
             compose.onNodeWithText("换锁门写法").assertDoesNotExist()
         } finally {
             bare.release()
@@ -229,12 +230,52 @@ class DoorCommandTest {
             compose.setContent { CarpetTheme { DigitalKeyCard(CardScope(app, app.status.value)) } }
             compose.waitForIdle()
             compose.onNodeWithText("换一份配置").assertExists()
-            compose.onNodeWithText("解锁").assertExists()
+            compose.onNodeWithText("解锁 · UNLOCK").assertExists()
             compose.onNodeWithText("锁门 · LOCK DOOR").assertExists()
             compose.onNodeWithText("换锁门写法").assertExists()
+            compose.onNodeWithText("换解锁写法").assertExists()
             shoot("door-buttons-384")
         } finally {
             app.release()
+        }
+    }
+
+    /**
+     * owner 12-07 实测：「锁车可以了，解锁还是不行」—— 锁门是换写法才通的，解锁此前只有一个猜测写法
+     * 没有备选。这里把第二套（UNLOCK DOOR）的通路与落盘钉住，现场两种拼写都能试。
+     */
+    @Test
+    fun unlockDoorWireSwitchesBetweenTheTwoSpellingsAndSurvivesRestart() {
+        configFile.writeText(validConfig)
+        val partner = Partner(
+            relayReply = """{"code":0,"details":[{"code":0,"uuid":"u-9","status":1,"response":"UNLOCK DOOR Success"}]}""",
+        )
+        var runtime = app(partner)
+        try {
+            compose.setContent { CarpetTheme { Text("ready") } }
+            compose.runOnIdle {
+                assertEquals("UNLOCK", runtime.unlockDoorWire.value.wire)
+                runtime.setAiGranted(PermissionTier.Irreversible)
+                runtime.toggleUnlockDoorWire()
+                assertEquals("UNLOCK DOOR", runtime.unlockDoorWire.value.wire)
+                assertTrue(runtime.snack.value.orEmpty(), runtime.snack.value.orEmpty().contains("解锁改按「UNLOCK DOOR」发"))
+            }
+            runtime.release()
+
+            // 现场试到一半手机重启，解锁写法不能被抹回第一套
+            runtime = app(partner)
+            compose.runOnIdle { assertEquals("UNLOCK DOOR", runtime.unlockDoorWire.value.wire) }
+
+            compose.runOnIdle {
+                runtime.doorCommand(AppRuntime.DoorAction.Unlock)
+                runtime.doorCommand(AppRuntime.DoorAction.Unlock)
+            }
+            awaitSnack(runtime, "车辆已回复解锁指令")
+            assertEquals(1, partner.sent.size)
+            // 桩记录时把正文所有空白削掉了（含写法里那个空格），所以这里比的是削过空格的串
+            assertTrue(partner.sent[0], partner.sent[0].contains("\"instruction\":\"UNLOCKDOOR\""))
+        } finally {
+            runtime.release()
         }
     }
 

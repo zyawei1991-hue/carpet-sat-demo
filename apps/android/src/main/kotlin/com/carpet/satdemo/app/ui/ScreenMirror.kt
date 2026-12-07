@@ -94,6 +94,18 @@ fun ScreenMirror(
     page: ScreenPage? = null,
     /** 屏收到的最后一帧下行对话；用来画条目行和"在画"旁边那句 */
     line: ScreenDialogLine? = null,
+    /**
+     * 顶栏 40dp 档（12-07 修订版 #2）：**只画形象与状态环，不塞字**。
+     * 这个尺寸里 MirrorText 那摞状态字连一个词都读不全（"GW-01/已锁定"裁成乱码），
+     * 文字状态交给圆旁边的「在场/不在场」小字 —— 小圆里塞字 = 一格坏掉的仪表。
+     */
+    compact: Boolean = false,
+    /**
+     * 等待回答（12-07 修订版 #24）：收到输入之后、答句落地之前，形象切思考表情。
+     * 等待状态（DialogBridge.thinking）桥里早就有，只是镜像没接 —— 这条把它接上。
+     * 比屏报的情绪优先：屏上那张脸此刻是旧的，"正在想"是此刻真发生的事。
+     */
+    thinking: Boolean = false,
 ) {
     val reduce = LocalReduceMotion.current
     val sat = snap?.sat
@@ -176,8 +188,9 @@ fun ScreenMirror(
                     style = Stroke(width = 2.6.dp.toPx()),
                 )
             }
-            // 两圈弧只在画示意图的时候有：屏真的报了页，它画的是那一页，不是这两个环
-            if (mirroringPage == null) {
+            // 两圈弧只在画示意图的时候有：屏真的报了页，它画的是那一页，不是这两个环。
+            // compact 档没有这两圈 —— 40dp 上它们挤成一团色块，状态交给外圈辉光
+            if (mirroringPage == null && !compact) {
                 val linkW = 3.dp.toPx()
                 val linkR = r0 - 8.dp.toPx()
                 val linkBox = Size(linkR * 2f, linkR * 2f)
@@ -240,10 +253,15 @@ fun ScreenMirror(
 
         val ui = snap?.ui
         when {
+            compact -> PixelAvatar(
+                emotion = if (thinking) UiEmotion.thinking else (ui?.emotion ?: UiEmotion.happy),
+                diameter = diameter * 0.66f,
+                live = online,
+            )
             snap == null -> SkeletonColumn(diameter)
-            mirroringPage != null -> ScreenPageView(mirroringPage, snap, freshLine, scale, diameter, online)
+            mirroringPage != null -> ScreenPageView(mirroringPage, snap, freshLine, scale, diameter, online, thinking)
             ui?.card == UiCard.emotion -> PixelAvatar(
-                emotion = ui.emotion,
+                emotion = if (thinking) UiEmotion.thinking else ui.emotion,
                 diameter = diameter * 0.62f,
                 live = online,
             )
@@ -261,10 +279,11 @@ private fun ScreenPageView(
     scale: Float,
     diameter: Dp,
     live: Boolean,
+    thinking: Boolean = false,
 ) {
     when (page) {
         ScreenPage.face -> PixelAvatar(
-            emotion = snap.ui?.emotion,
+            emotion = if (thinking) UiEmotion.thinking else snap.ui?.emotion,
             diameter = diameter * 0.62f,
             live = live,
         )
@@ -272,7 +291,7 @@ private fun ScreenPageView(
         // 数字分身这一页屏上画的是那张像素脸（脸那一格归 Muse，页里只有答句/情绪两行）。
         // 镜像里两行字读不出"分身"，直接拿同一张像素脸顶上，情绪跟着 ui.emotion 走。
         ScreenPage.avatar -> PixelAvatar(
-            emotion = snap.ui?.emotion,
+            emotion = if (thinking) UiEmotion.thinking else snap.ui?.emotion,
             diameter = diameter * 0.62f,
             live = live,
         )

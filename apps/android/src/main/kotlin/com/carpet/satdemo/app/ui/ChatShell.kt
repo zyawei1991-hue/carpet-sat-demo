@@ -5,7 +5,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +20,9 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -46,6 +48,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -56,6 +59,7 @@ import com.carpet.satdemo.app.ChatSceneId
 import com.carpet.satdemo.app.ChatSceneState
 import com.carpet.satdemo.app.ui.viewmodel.HomeUiState
 import com.carpet.satdemo.app.ui.viewmodel.homeVm
+import com.carpet.satdemo.core.ai.TurnFrom
 import com.carpet.satdemo.core.runtime.DemoRuntime
 import kotlinx.coroutines.launch
 
@@ -104,6 +108,16 @@ fun ChatShell(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = 
         if (listScroll.maxValue > 0) listScroll.animateScrollTo(listScroll.maxValue)
     }
 
+    // 补答合并（12-07 修订版 #4）：技能早答（turnId 带 -e 后缀）在模型整段落地后不再单独占一条气泡，
+    // 用户读到的是一条回答而不是"答了两遍"。早答只从展示里收起，记录与日志口径不变。
+    val displayTurns = remember(chat) {
+        val fullIds = chat.filter { !it.divider && it.from == TurnFrom.Ai }.mapTo(HashSet()) { it.turnId }
+        chat.filter { line ->
+            !(line.from == TurnFrom.Ai && !line.divider &&
+                line.turnId.endsWith("-e") && fullIds.contains(line.turnId.removeSuffix("-e")))
+        }
+    }
+
     fun switchTo(id: ChatSceneId) {
         val now = System.currentTimeMillis()
         if (id == current || now - lastSwitchMs < 300) return
@@ -120,7 +134,7 @@ fun ChatShell(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = 
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize().padding(horizontal = Grid.Page)) {
             // ── 顶栏：它的脸（镜像圆，形象不变）+ 称呼 + 在场状态 + 设置 ──
-            ChatTopBar(app, status, called, online, settingsOpen, onToggleSettings = { settingsOpen = !settingsOpen })
+            ChatTopBar(app, status, called, online, a.thinking, settingsOpen, onToggleSettings = { settingsOpen = !settingsOpen })
             AnimatedVisibility(visible = settingsOpen, enter = Motion.expandIn(LocalReduceMotion.current), exit = Motion.expandOut(LocalReduceMotion.current)) {
                 VoiceSettingsBlock(vm, a)
             }
@@ -174,6 +188,7 @@ fun ChatShell(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = 
                             diameter = 148.dp,
                             page = status.screenPage,
                             line = ready.dock.screenLine,
+                            thinking = a.thinking,
                         )
                         Text(
                             current.greeting,
@@ -187,7 +202,7 @@ fun ChatShell(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = 
                         }
                     }
                 } else {
-                    chat.forEach { line ->
+                    displayTurns.forEach { line ->
                         if (line.divider) DividerLine(line.text) else Bubble(app, line, a.endpoint.configured)
                     }
                     AnimatedVisibility(visible = a.thinking, enter = Motion.expandIn(LocalReduceMotion.current), exit = Motion.expandOut(LocalReduceMotion.current)) {
@@ -204,8 +219,9 @@ fun ChatShell(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = 
                 }
             }
 
-            // ── 快捷问句：随场景替换，输入框有内容时整排隐藏（任务书 §7） ──
-            AnimatedVisibility(visible = draft.isBlank(), enter = Motion.expandIn(LocalReduceMotion.current), exit = Motion.expandOut(LocalReduceMotion.current)) {
+            // ── 快捷问句：随场景替换；空态只留正中一组（12-07 修订版 #1），有消息后只剩底部行；
+            // 输入框有内容时整排隐藏（任务书 §7） ──
+            AnimatedVisibility(visible = draft.isBlank() && hasDialog, enter = Motion.expandIn(LocalReduceMotion.current), exit = Motion.expandOut(LocalReduceMotion.current)) {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(Grid.x8),
@@ -215,17 +231,32 @@ fun ChatShell(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = 
                 }
             }
 
-            // ── 场景条：常驻 44dp，chip 32dp；「全部」固定尾部（任务书 §4） ──
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(Grid.x8),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ChatSceneId.entries.forEach { id -> SceneChip(id, id == current, manualTone = id == current && manual) { switchTo(id) } }
-                AllChip { showAllScenes = true }
+            // ── 场景条：常驻 44dp，chip 32dp；「全部」固定尾部（任务书 §4）。
+            // 切场景（含紧急硬切）后把选中 chip 滚进可视区（12-07 修订版 #6/#8），右缘渐隐提示还有更多 ──
+            Box(modifier = Modifier.fillMaxWidth()) {
+                val sceneList = rememberLazyListState()
+                LaunchedEffect(current) {
+                    runCatching { sceneList.animateScrollToItem(current.ordinal) }
+                }
+                LazyRow(
+                    state = sceneList,
+                    modifier = Modifier.fillMaxWidth().height(44.dp),
+                    horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(ChatSceneId.entries) { id ->
+                        SceneChip(id, id == current, manualTone = id == current && manual) { switchTo(id) }
+                    }
+                    item { AllChip { showAllScenes = true } }
+                }
+                // 右缘渐隐：第一次用不知道右边还有更多场景，给一条"被裁掉"的视觉暗示
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(28.dp)
+                        .height(44.dp)
+                        .background(Brush.horizontalGradient(listOf(Color.Transparent, Ink.Deep))),
+                )
             }
             HairLine(Modifier.padding(vertical = Grid.x4))
 
@@ -316,6 +347,7 @@ private fun ChatTopBar(
     status: DemoRuntime.Status,
     called: String,
     online: Boolean,
+    thinking: Boolean,
     settingsOpen: Boolean,
     onToggleSettings: () -> Unit,
 ) {
@@ -324,11 +356,15 @@ private fun ChatTopBar(
         horizontalArrangement = Arrangement.spacedBy(Grid.x12),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        // 40dp 档只画形象与状态环、不塞字（12-07 修订版 #2）：这个尺寸塞 GW-01/已锁定 就是不可读的坏仪表，
+        // 文字状态交给右边「在场/不在场」小字；等待回答时形象切思考表情（#24）
         ScreenMirror(
             snap = status.snapshot,
             online = online,
             diameter = 40.dp,
             page = status.screenPage,
+            compact = true,
+            thinking = thinking,
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(called, style = Type.Title, fontWeight = FontWeight.SemiBold)

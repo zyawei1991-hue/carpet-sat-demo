@@ -37,7 +37,7 @@ sealed interface MeUiState {
 
 /** [com.carpet.satdemo.app.AppRuntime.Flags] 里这一页管得着的三枚 */
 data class FlagsUi(
-    val acceptScreens: Boolean = false,
+    val acceptScreens: Boolean = true,
     val demoMode: Boolean = false,
 )
 

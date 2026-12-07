@@ -220,9 +220,10 @@ class CozeProvider(
         // 活动/资讯时 bot 把「事实表里没有」当成了「这条我没有真数据源」的由头（owner 实测复现）。
         // 收窄成只约束**数字与状态**：车宠自身状态以外的问题（闲聊、资讯、活动）正常回答，
         // 联网能查就查 —— 诚实红线留在数字上，不再外溢成对整个话题的推辞。
-        // 英语陪练整条不喂：事实表对练英语只有干扰，答句「中英混杂」一半是它带出来的。
+        // 英语陪练/讲故事整条不喂：事实表对这两路只有干扰（陪练的「中英混杂」一半是它带出来的，
+        // 讲故事根本用不上车况），历史各自按人格分道（AiGateway tracks）
         val composed = when (persona) {
-            Persona.EnglishTutor -> buildString {
+            Persona.EnglishTutor, Persona.StoryTeller -> buildString {
                 append(persona.identity).append('\n')
                 append("本轮消息：").append(question)
             }
