@@ -1715,8 +1715,15 @@ class AppRuntime(
             return
         }
         pendingDoor?.let {
-            pollDoor(it.client, it.sent, it.label)
-            return
+            // 单槽 pendingDoor 是锁门/解锁共用的：锁门回执判"结果未识别"时它不会清空，
+            // 此时用户接着点解锁，旧逻辑会命中这里去 pollDoor(锁门的 sent/label) 并 return，
+            // 解锁指令永远发不出去 —— 现象就是"锁车 OK、解锁仍失败"。
+            // 只有同一种指令才走"查回执、不重发"；不同指令先清掉旧悬挂，让本次走正常二次确认→发送。
+            if (it.label == label) {
+                pollDoor(it.client, it.sent, it.label)
+                return
+            }
+            pendingDoor = null
         }
         val client = loadDigitalKeyClient()
         if (client == null) {
