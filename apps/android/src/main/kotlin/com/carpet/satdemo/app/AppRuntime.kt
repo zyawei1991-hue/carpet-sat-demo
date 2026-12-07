@@ -2878,7 +2878,11 @@ class AppRuntime(
     private fun asrFailLine(r: SiliconFlowAsr.AsrResult): String = when (r) {
         is SiliconFlowAsr.AsrResult.NoKey -> "语音输入没配 key：local.properties 里加 siliconflow.asrKey 再打包"
         is SiliconFlowAsr.AsrResult.Network -> "转写连不上网：检查手机蜂窝或 Wi-Fi"
-        is SiliconFlowAsr.AsrResult.Rejected -> "转写服务拒绝（HTTP ${r.status}）"
+        is SiliconFlowAsr.AsrResult.Rejected ->
+            // 402 = 硅基流动账户余额不足（12-07 实测：code 30001 "account balance is insufficient"）。
+            // 这句要和"服务拒绝"分开：现场看到 402 该去做的是充值，不是重试也不是查网络。
+            if (r.status == 402) "转写服务余额不足（HTTP 402）：给硅基流动账户充值后自动恢复"
+            else "转写服务拒绝（HTTP ${r.status}）"
         is SiliconFlowAsr.AsrResult.Empty -> "没听清：这句话是空的"
         is SiliconFlowAsr.AsrResult.Text -> ""
     }
