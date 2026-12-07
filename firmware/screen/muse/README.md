@@ -31,7 +31,7 @@ CST9217 触摸、ES8311+NS4150B、16MB flash + 8MB octal PSRAM）。
 - **没有 remote，也永远不要加。** 这棵树混着第三方 BSP 预编译 blob 和客户材料；
   要往任何地方同步只走 `muse-carpet.patch` 这一条口（见下一节）。
 - 我们的全部改动 = 49 个文件、12429 行新增 / 163 行删（文本部分；另有三份二进制素材：291,120 字节的字库、
-  445,568 字节的星轨钟面底图和 16,125 字节的相册台架测试 JPEG）（`muse-carpet.patch`，19,883 行 / 1,080,208 字节，
+  445,568 字节的星轨钟面底图和 16,125 字节的相册台架测试 JPEG）（`muse-carpet.patch`，20,050 行 / 1,090,918 字节，
   `git diff --binary` 打的，三份二进制在里面都是 base85 段。）
   这两个数字每次重打 patch 都要跟着改，别信上一版留下的 —— 这一组是 2026-12-05（11-28 三项 P0 根修 + 11-30 导航页/
   滑窗重设计 + 11-30 复测夜 muse_serial 栈溢出修复 + 12-01 相册入口修复：氛围轮换收敛成 时钟↔相册、
@@ -55,7 +55,11 @@ CST9217 触摸、ES8311+NS4150B、16MB flash + 8MB octal PSRAM）。
   照片页左滑回时钟=读法 B）、外页右滑出栈回主页、外页下滑/长按全废止、分组定稿（车载=出行导航/卫星通信/
   养车顾问/呼救、亲子=聊聊天/英语陪练）、场景环第四张「默认」卡+其他组（自动/周边生活）、脸格色环+徽标
   （呼吸防烧屏）、覆盖层过渡方案 B（tileview 瞬切不变、动效落目标 tile）、`>gestfrom <dir> [x y]` 带起点台架口，
-  详见 carpet-sat-demo/docs/SCREEN-GESTURE-STACK-2026-12-07.md）
+  详见 carpet-sat-demo/docs/SCREEN-GESTURE-STACK-2026-12-07.md）；
+  12-07（晚）UX 四问题整改：主页横滑改回 B 原语义（左滑→设置格/右滑→时钟固定落时钟，1b1158d 的
+  对调按 owner 实测反馈撤回）、设置页中文上 carpet 档（`carpet_page_zh_font` 惰性 22/28 tiny_ttf，
+  子集多路径扫描纳入设置页字表、值位 130→110 让位行名）、三按钮说明行改「下面的按钮换手机上的卡片」，
+  详见 carpet-sat-demo/docs/SCREEN-UX-FIX-2026-12-07.md）
   在本机实读的；SHA-256
   `c3b54c0d02232479a629ef9fb2e7fc61049f18ec3c0399a0952938979d55df18`。
   **这一版 snapshot 打的时候 owner 正在本机并行改同一棵树**（muse_input.c / muse_settings_ui.c/.h /
@@ -862,12 +866,26 @@ CST9217 触摸、ES8311+NS4150B、16MB flash + 8MB octal PSRAM）。
     `>gestfrom <dir> [x y]` 带起点台架口（nav 页「返回」pill 盖住台架固定起点 (200,30) 的 FAIL① 根因）
     + `>scene=4` 造默认卡。编译 FEXIT=0（bin 4,132,864B）/ 刷机 AEXIT=0 + Hash verified；
     回归 sos_freeze_regress **6/6**、swipe_home_regress **35/35**（矩阵下滑断言随废止改写为「不动作」）。
-    重打 patch：**49 文件 / 12,429+ / 163- / 19,883 行 / 1,080,208 字节**，
+    重打 patch：**49 文件 / 12,494+ / 164- / 20,050 行 / 1,090,918 字节**，
     `verify_carpet_patch.py` `git apply: OK (49 sections)` / **`byte-compare: 49/49 identical`**，
-    SHA-256 `c3b54c0d02232479a629ef9fb2e7fc61049f18ec3c0399a0952938979d55df18`。
+    SHA-256 `0cb215499bb05c6744593b2bfa6bd810ef4161b290a12c6db5b063f964f689fd`。
     本轮没做：导航路线图视觉/场景配色重设计（R2 ①清单余项）、TF 持久化（拍板⑥立项另线）、
     新功能行内容与协议（拍板⑧第③阶段）；新待拍板：栈上各页上滑语义（R2 §C 表填了、实施未做）。
     详见 carpet-sat-demo/docs/SCREEN-GESTURE-STACK-2026-12-07.md。
+  - 2026-12-07（晚）**UX 四问题整改**（owner 实测圆屏报：主页方向反了/划动逻辑有问题/
+    文字大小不一致/场景页三按钮看不懂）——①主页横滑改回 B 原语义（左滑→设置格、右滑→时钟
+    固定落时钟；反转引入点=1b1158d，12-07 页面栈轮按 R2 §C 把左滑给了栈链首段，方向感实测反了，
+    owner 是拍板人）；氛围左滑栈前进/照片页左滑回时钟/外页右滑回主页/照片页上下滑翻图全保留，
+    三处漂移注释（头注/手势段注/s_amb_pg）与时钟页「右滑看」文案一并清（改「左滑看」）；
+    ②手势判定盘点无新增不符，不符全在指路文字与注释；③设置页中文上 carpet 档：
+    `carpet_page_zh_font(bool)` 惰性开 22/28 tiny_ttf（同一份子集+16px 位图 fallback，
+    NULL 落回原路径），page_font 中文/后填文本两分支接入（标题位按原始 unscii_16 判），
+    muse_font_subset.py 支持多路径扫描并把 muse_settings_ui.c 字面量中文纳进字表
+    （子集 291,120→298,572B，占 app 分区余量 28%），值位 max_width 130→110 让位 22px 行名
+    （行名区 124→144px，最长行名「让手机能搜到」六字装得下），carpet_lang_zh.c 行宽预算注释同步；
+    ④三按钮说明行默认文案「手机显示 —」→「下面的按钮换手机上的卡片」（按钮字面保持四字，
+    R2 §A3.2 说明行方案落地）。muse_menu 弹层 16px 未动（待拍板）。
+    详见 carpet-sat-demo/docs/SCREEN-UX-FIX-2026-12-07.md。
 
 `CONFIG_MUSE_CARPET_CARDS=n` 时行为与上游逐条等价（圆点偏移公式、`settings` 判定都逐式对过），
 所以这一版可以随时退回"就是官方固件"。

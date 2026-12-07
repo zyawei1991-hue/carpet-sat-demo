@@ -12,7 +12,7 @@ Muse 的 CJK 字体只有 16 px 一档（components/muse/fonts/muse_font_cjk_not
 用法（这台机器上裸 python 是坏的别名，用 D:\dev\python311）：
     D:/dev/python311/python.exe firmware/screen/tools/muse_font_subset.py \
         D:/dev/tmp/carpet-noto.ttf \
-        D:/dev/projects/muse-gadget-sdk-main/esp32/components/muse/carpet \
+        "D:/dev/projects/muse-gadget-sdk-main/esp32/components/muse/carpet;D:/dev/projects/muse-gadget-sdk-main/esp32/components/muse/muse_settings_ui.c" \
         D:/dev/tmp/carpet-muse.ttf
 """
 import sys
@@ -36,9 +36,19 @@ EXTRA = (
 )
 
 
-def collect(root: Path) -> set:
+def collect(paths) -> set:
+    """扫每个路径里的非 ASCII 字符。路径是目录就递归收 .c/.h，是文件就单收
+    （12-07 晚起 muse_settings_ui.c 也在列：设置页的字面量中文要进这份子集，
+    否则那些字在 22px 字体里缺字、落回 16px fallback，一行里大小不一 ——
+    恰好是这次字号统一要消灭的现象）。"""
     cps = set()
-    for f in sorted(root.rglob("*.c")) + sorted(root.rglob("*.h")):
+    files = []
+    for p in paths:
+        if p.is_dir():
+            files += sorted(p.rglob("*.c")) + sorted(p.rglob("*.h"))
+        else:
+            files.append(p)
+    for f in files:
         text = f.read_text(encoding="utf-8", errors="replace")
         for ch in text:
             o = ord(ch)
@@ -61,7 +71,8 @@ def main() -> int:
     if len(sys.argv) != 4:
         print(__doc__)
         return 2
-    src, roots, out = (Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))
+    src, roots_arg, out = (Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))
+    roots = [Path(p) for p in roots_arg.split(";") if p.strip()]
     want = collect(roots)
     have = coverage(src)
     missing = sorted(want - have)
