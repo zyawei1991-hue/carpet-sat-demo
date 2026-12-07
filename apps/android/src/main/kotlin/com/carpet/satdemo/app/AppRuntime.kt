@@ -15,7 +15,11 @@ import com.carpet.satdemo.core.ai.MicUplink
 import com.carpet.satdemo.core.ai.OpenAiCompatProvider
 import com.carpet.satdemo.core.ai.PermissionTier
 import com.carpet.satdemo.core.ai.ReplySource
+import com.carpet.satdemo.core.ai.AsrClient
+import com.carpet.satdemo.core.ai.AsrResult
+import com.carpet.satdemo.core.ai.QwenAsr
 import com.carpet.satdemo.core.ai.SiliconFlowAsr
+import com.carpet.satdemo.core.ai.asrIsFragment
 import com.carpet.satdemo.core.ai.SkillContext
 import com.carpet.satdemo.core.ai.screenSceneOf
 import com.carpet.satdemo.core.ai.skillContext
@@ -1796,8 +1800,11 @@ class AppRuntime(
         // 没配就是空串，AzureSpeech.configured 不过，NetVoice 自动跳过这条
         AzureSpeech.region = BuildConfig.AZURE_SPEECH_REGION
         AzureSpeech.speechKey = BuildConfig.AZURE_SPEECH_KEY
-        // 硅基流动 ASR（手机侧语音输入）：同一个纪律，没配 key 麦克风就退回"未接"
+        // ASR 供应商接线（12-07 换 Qwen3-ASR）：两家都喂 key，走哪家由 ASR_PROVIDER 决定。
+        // 没配的那家 configured=false，选它等于整条语音输入退回"未接"——照 AzureSpeech 同款纪律
         SiliconFlowAsr.apiKey = BuildConfig.SILICONFLOW_ASR_KEY
+        QwenAsr.apiKey = BuildConfig.DASHSCOPE_API_KEY
+        QwenAsr.workspaceId = BuildConfig.DASHSCOPE_WORKSPACE_ID
     }
 
     private val aiProvider = OpenAiCompatProvider(_endpoint.value)
@@ -2373,7 +2380,7 @@ class AppRuntime(
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
-    // 手机侧语音输入（硅基流动 ASR）。圆屏的麦克风链路在板子上还没修通（README §2：
+    // 手机侧语音输入（ASR 默认 Qwen3-ASR，备选硅基流动）。圆屏的麦克风链路在板子上还没修通（README §2：
     // muse_audio_read() 开机 5.7s 后就失败），所以"说话"这一半先落在手机上：
     // 按住麦克风 → 录 16k WAV → SenseVoiceSmall 转写 → 文本直接进对话，和打字同一入口。
     // 转写结果走 askAi 本身，不另开通道 —— 屏上镜像、技能路由全部白得。
@@ -2389,8 +2396,17 @@ class AppRuntime(
     /** 转写进行中（松手后到出文本之间），UI 用它挡住重复按 */
     val transcribing: StateFlow<Boolean> = _transcribing
 
+    /**
+     * 转写供应商路由（12-07 owner 拍板：默认换阿里云百炼 Qwen3-ASR-Flash，
+     * 硅基流动账户 402 余额不足）。`local.properties` 里 `asr.provider=siliconflow`
+     * 切回旧的做对比，缺省（含烧成空串）一律走 Qwen3。切换是出包时的口径——
+     * key 和供应商都烧 BuildConfig，没有运行时通道。
+     */
+    private val asr: AsrClient =
+        if (BuildConfig.ASR_PROVIDER == "siliconflow") SiliconFlowAsr else QwenAsr
+
     /** ASR 有没有配好 key：没配的时候按钮还是"未接"那套 */
-    val voiceInputConfigured: Boolean get() = SiliconFlowAsr.configured
+    val voiceInputConfigured: Boolean get() = asr.configured
 
     /** UI 层的权限询问：有没有录音权限（没有就由按钮去弹系统对话框） */
     fun micPermissionGranted(ctx: Context): Boolean = mic.hasPermission(ctx)
@@ -2422,13 +2438,13 @@ class AppRuntime(
         if (wav.size < 32 * 1024 * 2 / 5) return
         _transcribing.value = true
         scope.launch(Dispatchers.IO) {
-            val r = SiliconFlowAsr.transcribe(wav)
+            val r = asr.transcribe(wav)
             _transcribing.value = false
             when (r) {
-                is SiliconFlowAsr.AsrResult.Text -> {
-                    // 12-06 问题 ⑤：手机麦同一条残缺闸（判据在 [SiliconFlowAsr.isFragment]）
+                is AsrResult.Text -> {
+                    // 12-06 问题 ⑤：手机麦同一条残缺闸（判据在 [asrIsFragment]）
                     val audioMs = wav.size / 32L // 16k/16bit/mono WAV ≈ 32 B/ms（头部 44B 忽略不计）
-                    if (SiliconFlowAsr.isFragment(r.text, audioMs)) {
+                    if (asrIsFragment(r.text, audioMs)) {
                         runtime.log("语音输入转写像半句：「${r.text}」（${audioMs} ms）—— 当没听清，不生成回答")
                         withContext(Dispatchers.Main) { say("没听清，这句没说完整 —— 再说一遍？") }
                         return@launch
@@ -2436,12 +2452,12 @@ class AppRuntime(
                     runtime.log("语音输入：「${r.text}」")
                     withContext(Dispatchers.Main) { askAi(r.text, scene = scene) }
                 }
-                is SiliconFlowAsr.AsrResult.Rejected ->
+                is AsrResult.Rejected ->
                     runtime.log("转写服务拒绝（HTTP ${r.status}）：${r.bodyHead}")
                 else -> {}
             }
             // 失败才开口：Text 那一格 asrFailLine 是空串，旧代码每句成功转写都白 snack 一回
-            if (r !is SiliconFlowAsr.AsrResult.Text) {
+            if (r !is AsrResult.Text) {
                 withContext(Dispatchers.Main) { say(asrFailLine(r)) }
             }
         }
@@ -2766,8 +2782,8 @@ class AppRuntime(
         runtime.onMicSegment = { seg ->
             scope.launch(Dispatchers.IO) {
                 // 和手机按键那条同一条闸（屏侧交接 §0.9）：key 没配就直接说，别让它冒充"没听清"
-                if (!SiliconFlowAsr.configured) {
-                    val line = "语音输入没配 key：local.properties 里加 siliconflow.asrKey 再打包"
+                if (!asr.configured) {
+                    val line = asrNoKeyLine()
                     withContext(Dispatchers.Main) {
                         say(line)
                         // 只进手机日志的话，站在屏前的人看到的是"我说了话，屏没反应"。
@@ -2777,7 +2793,7 @@ class AppRuntime(
                     return@launch
                 }
                 val t0 = System.currentTimeMillis()
-                val r = SiliconFlowAsr.transcribe(MicUplink.pcmToWav(seg.pcm))
+                val r = asr.transcribe(MicUplink.pcmToWav(seg.pcm))
                 // 掐表给 #1「到手机的时间好长」：这一段（攒齐+转写）是唯一能量化的屏→字延迟，
                 // 屏侧判尾 ~0.9 秒和爆发上传 ~0.7 秒另有屏日志，三段加起来才说得出慢在哪
                 runtime.log(
@@ -2785,13 +2801,13 @@ class AppRuntime(
                         "${"%.1f".format(seg.seconds)} 秒语音 → 转写耗时 ${System.currentTimeMillis() - t0} ms",
                 )
                 when (r) {
-                    is SiliconFlowAsr.AsrResult.Text -> {
+                    is AsrResult.Text -> {
                         // §5.1 打点第 ① 段：这句的字已经出来了，后面两段（模型、合成）拿同一个 turn_id 接
                         turnTrace.asrDone(seg.turnId)
                         // 12-06 问题 ⑤：中英混说被截断时 SenseVoice 会吐「How would you」这种半句，
                         // 拿半句生成一个错误回答比「没听清」更误事 —— 残缺的转写走没听清，不进模型
                         val audioMs = seg.pcm.size / 32L // 16k/16bit/mono = 32 B/ms
-                        if (SiliconFlowAsr.isFragment(r.text, audioMs)) {
+                        if (asrIsFragment(r.text, audioMs)) {
                             runtime.log("屏上转写像半句：「${r.text}」（${audioMs} ms 语音）—— 当没听清，不生成回答")
                             val line = "没听清，这句没说完整 —— 再说一遍？"
                             withContext(Dispatchers.Main) {
@@ -2817,15 +2833,15 @@ class AppRuntime(
                         )
                     }
                     // 拆成四种可分辨的话（屏侧交接 §0.7 第 2 条）；Rejected 另打日志但不带 key
-                    is SiliconFlowAsr.AsrResult.Rejected ->
+                    is AsrResult.Rejected ->
                         runtime.log("转写服务拒绝（HTTP ${r.status}）：${r.bodyHead}")
                     else -> {}
                 }
-                if (r !is SiliconFlowAsr.AsrResult.Text) {
+                if (r !is AsrResult.Text) {
                     // 空转写 + 段子本身过短 = 误触/屏端空段，不进对话：一句话都没说就不挂
                     // 「没听清」，否则它和手机那一路的 AI 答各成一套（12-06 owner 实录里
                     // 「没听清 + AI 回答」同屏出现，这条噪声线占一半）。闸口和手机侧同一条 0.4 秒
-                    val silent = r is SiliconFlowAsr.AsrResult.Empty &&
+                    val silent = r is AsrResult.Empty &&
                         seg.pcm.size < MicUplink.SAMPLE_RATE * 2 * 2 / 5
                     if (silent) {
                         runtime.log("屏上那段 ${seg.frames} 帧没转出字、语音不足 0.4 秒：当误触，不打扰")
@@ -2875,16 +2891,27 @@ class AppRuntime(
      * 转写失败的那句人话（屏侧交接 §0.7 第 2 条：四种因各一句，
      * 只有"没听清"才让用户重说；"没配 key"那句和手机按键那条一致）。
      */
-    private fun asrFailLine(r: SiliconFlowAsr.AsrResult): String = when (r) {
-        is SiliconFlowAsr.AsrResult.NoKey -> "语音输入没配 key：local.properties 里加 siliconflow.asrKey 再打包"
-        is SiliconFlowAsr.AsrResult.Network -> "转写连不上网：检查手机蜂窝或 Wi-Fi"
-        is SiliconFlowAsr.AsrResult.Rejected ->
-            // 402 = 硅基流动账户余额不足（12-07 实测：code 30001 "account balance is insufficient"）。
-            // 这句要和"服务拒绝"分开：现场看到 402 该去做的是充值，不是重试也不是查网络。
-            if (r.status == 402) "转写服务余额不足（HTTP 402）：给硅基流动账户充值后自动恢复"
-            else "转写服务拒绝（HTTP ${r.status}）"
-        is SiliconFlowAsr.AsrResult.Empty -> "没听清：这句话是空的"
-        is SiliconFlowAsr.AsrResult.Text -> ""
+    /**
+     * "没配 key"那句按当前供应商说清要加哪个字段（12-07 起 Qwen3 是默认，
+     * 话术再指硅基流动就把现场往错的方向引）。
+     */
+    private fun asrNoKeyLine(): String =
+        if (asr === QwenAsr) "语音输入没配 key：local.properties 里加 dashscope.apiKey 再打包"
+        else "语音输入没配 key：local.properties 里加 siliconflow.asrKey 再打包"
+
+    private fun asrFailLine(r: AsrResult): String = when (r) {
+        is AsrResult.NoKey -> asrNoKeyLine()
+        is AsrResult.Network -> "转写连不上网：检查手机蜂窝或 Wi-Fi"
+        is AsrResult.Rejected ->
+            // 402 = 转写账户余额不足（12-07 硅基流动实测：code 30001 "account balance is insufficient"）。
+            // 这句要和"服务拒绝"分开：现场看到 402 该去做的是充值/开通额度，不是重试也不是查网络。
+            // 文案按当前供应商分流——默认是 Qwen3（百炼），别再把现场往硅基流动引。
+            if (r.status == 402) {
+                if (asr === QwenAsr) "转写服务余额不足（HTTP 402）：给阿里云百炼账户充值或确认额度后自动恢复"
+                else "转写服务余额不足（HTTP 402）：给硅基流动账户充值后自动恢复"
+            } else "转写服务拒绝（HTTP ${r.status}）"
+        is AsrResult.Empty -> "没听清：这句话是空的"
+        is AsrResult.Text -> ""
     }
 
     companion object {

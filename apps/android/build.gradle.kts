@@ -71,9 +71,14 @@ android {
         // key/region 同样只落在 local.properties（gitignore），公开仓库里退成空串，链路自动跳过
         buildConfigField("String", "AZURE_SPEECH_REGION", bakedField("azure.speechRegion"))
         buildConfigField("String", "AZURE_SPEECH_KEY", bakedField("azure.speechKey"))
-        // 硅基流动 ASR（手机侧语音输入）：同上只落 local.properties，没配就退成空串，
-        // 麦克风按钮退回"未接"的提示语，链路自动跳过
+        // 硅基流动 ASR（12-07 起为备选，默认换 Qwen3-ASR）：同上只落 local.properties，没配就退成空串
         buildConfigField("String", "SILICONFLOW_ASR_KEY", bakedField("siliconflow.asrKey"))
+        // 阿里云百炼 Qwen3-ASR（owner 12-07 拍板换掉的转写服务）：dashscope.apiKey 必填，
+        // dashscope.workspaceId 可选（不填走默认空间主域 dashscope.aliyuncs.com）；
+        // asr.provider 选转写供应商：缺省=qwen3，填 siliconflow 切回旧的（对比/降级用）
+        buildConfigField("String", "DASHSCOPE_API_KEY", bakedField("dashscope.apiKey"))
+        buildConfigField("String", "DASHSCOPE_WORKSPACE_ID", bakedField("dashscope.workspaceId"))
+        buildConfigField("String", "ASR_PROVIDER", bakedField("asr.provider"))
         // 扣子 Coze 智能体（owner 12-02 拍板：五项能力走托管智能体先跑通）。
         // token=个人中心 PAT（pat_ 开头）、bot_id=发布并开了 Agent-as-API 的那个 Bot。
         // 同样只落 local.properties（gitignore），公开仓库里退成空串 → CozeProvider.live=false →

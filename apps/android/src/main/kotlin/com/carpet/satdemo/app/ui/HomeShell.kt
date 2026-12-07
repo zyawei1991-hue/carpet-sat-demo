@@ -574,10 +574,10 @@ internal fun InkField(
 /**
  * 输入框那枚麦克风：**按住说话，松手出题**。
  *
- * 链路全部在 [com.carpet.satdemo.app.AppRuntime] 里（录音 → 硅基流动转写 → askAi），
+ * 链路全部在 [com.carpet.satdemo.app.AppRuntime] 里（录音 → ASR 转写 → askAi，供应商 AppRuntime.asr 决定），
  * 这里只管三件事：按下/松开的手势、按住时的红色状态、没权限时替用户去要一次。
  *
- * 没配 key（`siliconflow.asrKey` 空着打的包）或转写中，按钮退回灰档 —— 它得和
+ * 没配 key（当前供应商的 apiKey 空着打的包）或转写中，按钮退回灰档 —— 它得和
  * "语音（未接）"那版长得一样，只是现在按下去有真话说了。
  */
 @Composable
