@@ -88,7 +88,7 @@ internal fun navFlagsLine(flags: Int): String? {
 internal fun navIdleLine(running: Boolean, planning: Boolean): String = when {
     running -> "正在起步，第一帧指引马上到"
     planning -> "在算路线：高德回来那一刻就起导航"
-    else -> "在下面填目的地走真实路线；「算路去车位」去熄火记下的位置；「开始一段演示」用一条预设折线"
+    else -> "在下面填目的地走真实路线；「算路去车位」去记下的车位；「开始一段演示」用一条预设折线"
 }
 
 /**
@@ -221,7 +221,7 @@ fun NavDemoCard(s: CardScope) {
             }
         }
         // 目的地入口（owner 12-02：「怎么输入我的目的地呢？」）。此前这张卡只有两颗键，
-        // 一颗跑写死的折线、一颗只能去熄火时记下的车位 —— 想去哪儿根本没法说
+        // 一颗跑写死的折线、一颗只能去记下的车位 —— 想去哪儿根本没法说
         var dest by remember { mutableStateOf("") }
         InkField(
             value = dest,

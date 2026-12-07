@@ -160,7 +160,7 @@ private fun ReadingBoard.tireLine(): String? {
 private fun ReadingBoard.text(key: ReadingKey, fmt: String): String? =
     of(key)?.let { fmt.format(it.value) }
 
-/** 寻车：车位是真数据（熄火确认/手动记的那一次手机 GNSS），B2-073 那枚桩随 #5 一起拆了 */
+/** 寻车：车位是真数据（「记一次车位」记下的那一次手机 GNSS），B2-073 那枚桩随 #5 一起拆了 */
 @Composable
 fun VehicleFindCard(s: CardScope) {
     val fix = s.snap?.gnss?.takeIf { !(it.lat == 0.0 && it.lon == 0.0 && it.fixAgeS == null) }
@@ -182,7 +182,7 @@ fun VehicleFindCard(s: CardScope) {
             ValueRow("记于", if (ageS >= 3600) "%.1f 小时前".format(ageS / 3600.0)
                 else if (ageS >= 60) "%.0f 分钟前".format(ageS / 60.0) else "刚刚")
         } else {
-            Text("还没记过车位：远程熄火确认后会自己记，也可点「记一次车位」", style = Type.Caption, color = Ink.TextLow)
+            Text("还没记过车位：可点「记一次车位」手动记；接入数字钥匙的话自检会带定位", style = Type.Caption, color = Ink.TextLow)
         }
         if (fix == null) {
             Text("当前没有定位，寻车只能靠记下的车位", style = Type.Caption, color = Ink.TextLow)

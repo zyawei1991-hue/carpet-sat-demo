@@ -26,8 +26,8 @@ import androidx.compose.ui.unit.dp
  * 现在还是太乱了。然后说要上传配置文件是啥意思？哪里去搞配置文件？」）。
  *
  * 一件事本来在一页上分散在三处：**配置文件从哪来**只在那记按钮点了之后弹系统选择器时
- * 随口说一句、**车况/定位**在整车状态卡、**熄火**在常用操作里。用户要的是"钥匙这件事在哪一页的哪一块"。
- * 这一张卡就是那"一块"：接入、配置来源、自检修项、真实定位、熄火，都在同一处，
+ * 随口说一句、**车况/定位**在整车状态卡、**解锁/锁门**在数字钥匙卡上。用户要的是"钥匙这件事在哪一页的哪一块"。
+ * 这一张卡就是那"一块"：接入、配置来源、自检修项、真实定位、解锁/锁门，都在同一处，
  * 且未接入时**必须渲染**——它正是"要去哪拿配置"这个答案的出口。
  *
  * 数据纪律不变：全部来自 `AppRuntime.digitalKey` 那一份自检结果，卡上不许自己出网、
@@ -54,7 +54,7 @@ internal fun dkProbeAgeLine(lastOkMs: Long?, nowMs: Long): String? {
  */
 internal fun dkAccessLine(configured: Boolean, probing: Boolean): String = when {
     probing -> "自检中：鉴权 → 车况 → 定位，逐项回"
-    configured -> "已接入：这台的熄火、车况、定位走合作方开放平台"
+    configured -> "已接入：这台的车况、定位、解锁/锁门走合作方开放平台"
     else -> "未接入：需要合作方给的配置（appid / key / imei 三行文本），不是应用里能生成的东西"
 }
 
@@ -195,35 +195,30 @@ fun DigitalKeyCard(s: CardScope) {
                 CollapsableNote("为什么不换算进整车状态", "云端里程是区间值、油量没有油箱容量标定，所以不换算进「整车状态」那一张卡。")
             }
         }
-        KeyAction("远程熄火（不可逆）", alert = true, fill = true) {
-            if (configured) {
-                app.remoteEngineStop()
-            } else {
-                // 不再在这记按钮上直接弹系统文件选择器（owner 11-29/11-30：点了像没反应、也不知道要的是什么文件）
-                app.say("远程熄火要先接入合作方配置：点这张卡上的「导入配置」")
-            }
-        }
         if (configured) {
             // owner 12-03 评论追问「开锁、解锁…我看还没实现」。接口文档确实有这两项，但没给正式枚举写法；
-            // 12-07 实测锁门换写法后通了、解锁还不行 —— 解锁此前只有一套猜测写法没有备选，
-            // 现在解锁也有第二套（UNLOCK DOOR）+ 切换钮，两颗按钮都把**要发出去的那串原文**写出来。
+            // 12-07 实测锁门换写法后通了、解锁还不行 —— 现在两颗按钮都把**要发出去的那串原文**写出来，
+            // 发送时先按这套，不通自动换另一套再试一次，通了记住并亮「上次成功」。
             val lockDoor by app.lockDoorWire.collectAsState()
             val unlockDoor by app.unlockDoorWire.collectAsState()
-            Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
-                KeyAction("解锁 · ${unlockDoor.wire}", alert = true) { app.doorCommand(AppRuntime.DoorAction.Unlock) }
-                KeyAction("锁门 · ${lockDoor.wire}", alert = true) { app.doorCommand(AppRuntime.DoorAction.Lock) }
-            }
+            val lastSuccess by app.doorLastSuccess.collectAsState()
+            // 纵向铺满不再并排：owner 截图里「锁门 ·」后面的写法名被同行挤没了 —— 写法原文必须完整可见
+            KeyAction("解锁 · ${unlockDoor.wire}", alert = true, fill = true) { app.doorCommand(AppRuntime.DoorAction.Unlock) }
+            KeyAction("锁门 · ${lockDoor.wire}", alert = true, fill = true) { app.doorCommand(AppRuntime.DoorAction.Lock) }
             Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
                 GhostAction("换解锁写法") { app.toggleUnlockDoorWire() }
                 GhostAction("换锁门写法") { app.toggleLockDoorWire() }
+            }
+            lastSuccess?.let {
+                Text(it, style = Type.Caption, color = Ink.TextLow)
             }
             // 该动手的下一步留在明面上（这句承担的就是"下一步该干什么"），
             // 写法为什么有两个这种工程口径收进说明里，不占第一屏
             Text("要先在「我的」放开「不可逆动作」，再点第二次才发送。", style = Type.Caption, color = Ink.TextLow)
             CollapsableNote(
-                "熄火和开门怎样才算执行了",
-                "都是车辆真动作：先发指令、只有车辆回执才算执行，结果不明时这张卡不会替你重发。" +
-                    "解锁/锁门的写法合作方都没统一（锁门现场换写法已试通，解锁如果还发不动就点「换解锁写法」各试一次），" +
+                "开门怎样才算执行了",
+                "是车辆真动作：先发指令、只有车辆回执才算执行，不通会自动换另一套写法再试一次。" +
+                    "解锁/锁门的写法合作方都没统一，哪套通了它自己记住；" +
                     "卡上会留下发出的写法、合作方 code 和回包原文。",
             )
         }
@@ -232,7 +227,7 @@ fun DigitalKeyCard(s: CardScope) {
 
 /**
  * 带框的动作按钮。在数字钥匙这张卡上它只剩**车辆真动作**在用：同一张卡里"改配置"和"开车门"
- * 不能长一样，而该被强调的是后者。[fill] 给单独占一行的（远程熄火），其余并排的不撑满。
+ * 不能长一样，而该被强调的是后者。[fill] 给单独占一行的（解锁/锁门），其余并排的不撑满。
  */
 @Composable
 internal fun KeyAction(label: String, alert: Boolean = false, fill: Boolean = false, onClick: () -> Unit) {
@@ -251,7 +246,7 @@ internal fun KeyAction(label: String, alert: Boolean = false, fill: Boolean = fa
         contentPadding = PaddingValues(horizontal = Grid.x8, vertical = Grid.x4),
     ) {
         // 颜色写在 Text 上，不指望按钮的 contentColor：[Type.Body] 自带 `color = TextHigh`，
-        // 显式字色会盖掉 contentColor —— 实拍截图里"远程熄火（不可逆）"一直是白的，
+        // 显式字色会盖掉 contentColor —— 实拍截图里 alert 按钮的字色一直被盖成白的，
         // 那枚 alert 参数从来没生效过。真动作看着和普通按钮一样，是这一版要修的第 0 条
         Text(label, style = Type.Body.copy(color = if (alert) Ink.Alert else Ink.Sat), maxLines = 1)
     }

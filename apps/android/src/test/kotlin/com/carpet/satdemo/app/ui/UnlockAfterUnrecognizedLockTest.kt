@@ -33,8 +33,9 @@ import org.robolectric.annotation.GraphicsMode
  * `pendingDoor?.let { pollDoor(锁门); return }`，解锁指令根本不发 —— 现象就是 owner 报的
  * 「锁车 OK、解锁仍失败」。修复语义：只有同一种指令才走「查回执、不重发」，不同指令先清掉旧悬挂。
  *
- * 本测试只验证「点解锁必须真的发出 UNLOCK」，不碰合作方真实写法/回执（那是现场才称的事）。
- * 独立文件，不与 DoorCommandTest.kt 互相牵动。
+ * 本测试只验证「点解锁必须真的发出解锁指令」，不碰合作方真实写法/回执（那是现场才称的事）。
+ * 注意 12-07 之后发送路径会自动换写法重试：锁门「ACK 7」未识别会把两套写法各发一次，
+ * 解锁默认 UNLOCK DOOR 一发即中。独立文件，不与 DoorCommandTest.kt 互相牵动。
  */
 @RunWith(AndroidJUnit4::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -100,12 +101,15 @@ class UnlockAfterUnrecognizedLockTest {
             compose.setContent { Text("ready") }
             compose.runOnIdle { app.setAiGranted(PermissionTier.Irreversible) }
 
-            // 锁门两次 → 发出锁门写法，回执「ACK 7」判结果未识别 → pendingDoor 残留（label=锁门）
+            // 锁门两次 → 发出锁门写法，回执「ACK 7」判结果未识别 → pendingDoor 残留（label=锁门）。
+            // 自动换写法会把 LOCK DOOR / LOCK 各发一次（12-07 拍板），但两套都没拿到成功回执，
+            // 悬挂的 pendingDoor 依旧不清空 —— 后面点解锁正是要越过它。
             compose.runOnIdle { app.doorCommand(AppRuntime.DoorAction.Lock) }
             compose.runOnIdle { app.doorCommand(AppRuntime.DoorAction.Lock) }
             awaitSnack(app, "车辆已回复锁门指令", "结果=结果未识别")
-            assertEquals("锁门那一条必须发出", 1, partner.sent.size)
+            assertEquals("两套锁门写法各发一次", 2, partner.sent.size)
             assertTrue(partner.sent[0], partner.sent[0].contains("\"instruction\":\"LOCKDOOR\""))
+            assertTrue(partner.sent[1], partner.sent[1].contains("\"instruction\":\"LOCK\""))
 
             // 接着解锁两次：修复前会被残留的 pendingDoor 吞掉，partner.sent 仍只有 1 条
             compose.runOnIdle { app.doorCommand(AppRuntime.DoorAction.Unlock) }
@@ -115,8 +119,8 @@ class UnlockAfterUnrecognizedLockTest {
             compose.runOnIdle { app.doorCommand(AppRuntime.DoorAction.Unlock) }
             awaitSnack(app, "车辆已回复解锁指令", "结果=成功")
 
-            assertEquals("修复后解锁指令必须真的发出去", 2, partner.sent.size)
-            assertTrue(partner.sent[1], partner.sent[1].contains("\"instruction\":\"UNLOCK\""))
+            assertEquals("修复后解锁指令必须真的发出去（默认 UNLOCK DOOR 一发即中）", 3, partner.sent.size)
+            assertTrue(partner.sent[2], partner.sent[2].contains("\"instruction\":\"UNLOCKDOOR\""))
         } finally {
             app.release()
         }

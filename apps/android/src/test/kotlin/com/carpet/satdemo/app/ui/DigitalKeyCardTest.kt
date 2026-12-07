@@ -74,12 +74,8 @@ class DigitalKeyCardTest {
             assertNotNull("「导入配置」没打开文件选择器", picker)
             assertEquals(Intent.ACTION_GET_CONTENT, picker.action)
             assertEquals("*/*", picker.type)
-            compose.onNodeWithText("远程熄火（不可逆）").performClick()
-            compose.runOnIdle {
-                assertTrue(app.snack.value.orEmpty().contains("导入配置"))
-            }
-            // 未接入时这一记按钮不再自己弹选择器：问清楚"要的是什么"之后再去挑文件
-            assertNull(shadowOf(compose.activity).nextStartedActivity)
+            // 12-07 范围收敛后这张卡不再有「远程熄火（不可逆）」按钮
+            compose.onNodeWithText("远程熄火（不可逆）").assertDoesNotExist()
         } finally {
             app.release()
         }
@@ -108,21 +104,20 @@ class DigitalKeyCardTest {
         }
     }
 
-    /** 常用操作那三颗不再私藏入口：只把人指到卡上 */
+    /** 常用操作卡：远程熄火已按 12-07 范围收敛下线，灯语改说解锁 */
     @Test
-    fun sceneActionsPointsAtTheCardInsteadOfLaunchingAPicker() {
+    fun sceneActionsDropsTheRemovedEngineStopAction() {
         configFile.delete()
         val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
         try {
             compose.setContent {
-                CarpetTheme { SceneActions(listOf("寻车", "远程熄火", "报一下车况"), app) }
+                CarpetTheme { SceneActions(listOf("寻车", "报一下车况"), app) }
             }
             compose.waitForIdle()
-            compose.onNodeWithText("熄火待配置").assertExists()
-            compose.onNodeWithText("远程熄火").performClick()
+            compose.onNodeWithText("解锁待配置").assertExists()
+            compose.onNodeWithText("寻车").performClick()
             compose.runOnIdle {
-                val line = app.snack.value.orEmpty()
-                assertTrue(line, line.contains("数字钥匙") && line.contains("导入配置"))
+                assertTrue(app.snack.value.orEmpty().contains("还没记过车位"))
             }
             assertNull(shadowOf(compose.activity).nextStartedActivity)
         } finally {

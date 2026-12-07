@@ -81,44 +81,20 @@ import java.io.IOException
 import java.io.PrintWriter
 import java.io.StringWriter
 
-internal fun engineStopOutcome(response: String?): String {
-    val text = response.orEmpty().trim()
-    if (instructionLooksFailed(text.lowercase(), text)) return "失败"
-    val succeeded = instructionPhrase(response) in setOf(
-        "engine stop success",
-        "engine stop successful",
-        "engine stop succeeded",
-        "stop engine success",
-        "stop engine succeeded",
-        "engine stopped",
-        "engine has been stopped",
-        "engine has been successfully stopped",
-        "successfully stopped",
-        "shutdown success",
-        "cut off the fuel supply success",
-        "远程熄火成功",
-        "熄火成功",
-        "已熄火",
-        "发动机已停止",
-        "引擎已关闭",
-    )
-    return if (succeeded) "成功" else "结果未识别"
-}
-
-/** 回包说"没成"的说法，熄火和门锁两条共用：认不出的一律留给上层报"未识别"，不猜 */
+/** 回包说"没成"的说法，门锁这一条用：认不出的一律留给上层报"未识别"，不猜 */
 private fun instructionLooksFailed(lower: String, text: String): Boolean =
     lower.contains("fail") || lower.contains("error") || lower.contains("unsuccess") ||
         lower.contains("not success") || lower.contains("no success") ||
         text.contains("失败") || text.contains("拒绝") || text.contains("未成功") ||
         text.contains("没有成功") || text.contains("未能") || text.contains("无法") || text.contains("不成功")
 
-/** 去标点压空格后的短语，[engineStopOutcome] 与 [doorOutcome] 用同一把尺子 */
+/** 去标点压空格后的短语，[doorOutcome] 用同一把尺子 */
 private fun instructionPhrase(response: String?): String =
     response.orEmpty().trim().lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ")
         .replace(Regex("\\s+"), " ").trim()
 
 /**
- * 解锁/锁门的回执判读。**这一条故意收得比熄火紧**：合作方的回包文案我们没见过（现场才第一次称），
+ * 解锁/锁门的回执判读。收得紧：合作方的回包文案我们没见过（现场才第一次称），
  * 凡是短语表里没有的一律"结果未识别"，界面上把原文留在句子里、由人拿去对合作方，
  * 绝不因为看见一个 "success" 就替车说"已开锁"（红线：不假造执行结果）。
  */
@@ -399,7 +375,7 @@ class AppRuntime(
     /** 手机这会儿知不知道自己在哪 */
     private fun hasPhoneFix(): Boolean = currentPosition() != null
 
-    /** 车的位置：数字钥匙自检给的那个点优先，其次熄火时记下的车位。都没有返回 null */
+    /** 车的位置：数字钥匙自检给的那个点优先，其次手动记下的车位。都没有返回 null */
     private fun vehicleKnownPosition(): GeodeticPosition? {
         val dk = _dk.value
         val lng = dk.parkLng
@@ -664,7 +640,7 @@ class AppRuntime(
      * 地址 → 坐标 → [planRoute] 同一条真路线管线。导航卡上那颗「去这里」走的就是它。
      *
      * 补这一条是因为 owner 12-02 那句「导航功能没看明白，怎么输入我的目的地呢？」——
-     * 此前卡上只有「开始一段演示」（写死折线）和「算路去车位」（目的地只能来自熄火记录），
+     * 此前卡上只有「开始一段演示」（写死折线）和「算路去车位」（目的地只能来自记下的车位），
      * 也就是**没有目的地入口**。查不到地址和算不出路线分开报，两种病的下一步不一样。
      */
     fun planRouteToAddress(address: String) {
@@ -1339,7 +1315,7 @@ class AppRuntime(
 
     /**
      * 一次性反馈。以前这类话直接进 `runtime.log`，而那条日志**只在工程模式页显示** ——
-     * 也就是说用户按下"远程熄火""语音输入"之后，正常界面上什么都没发生。
+     * 也就是说用户按下车辆真动作或"语音输入"之后，正常界面上什么都没发生。
      * 按 Material 的分工，瞬时反馈归 Snackbar，日志归控制台，两边各留一份。
      */
     private val _snack = MutableStateFlow<String?>(null)
@@ -1356,33 +1332,27 @@ class AppRuntime(
     }
 
     private data class DigitalKeyFileStamp(val modifiedMs: Long, val length: Long)
-    private data class PendingEngineStop(
+
+    /** 门锁指令的悬挂回执：发送已接受、车辆回执还没认定成功前先挂着，供「只查回执不重发」 */
+    private data class PendingDoorReceipt(
         val client: XinyeDigitalKeyClient,
         val sent: XinyeSendResult.Accepted,
-        val label: String = "远程熄火",
-    )
-    private data class EngineStopAttempt(
-        val startedAtMs: Long,
-        val historyId: String?,
-        val lookupId: String?,
-        val lookupSourceName: String?,
+        val label: String,
     )
 
     private val digitalKeyFile = File(host.noBackupFilesDir, "digital-key-partner.properties")
     private var digitalKeyFileStamp: DigitalKeyFileStamp? = null
     private var digitalKeyClient: XinyeDigitalKeyClient? = null
     private var digitalKeyJob: Job? = null
-    @Volatile private var pendingEngineStop: PendingEngineStop? = null
 
-    /** 熄火记下的车位（#5/#6）。桩位不再硬编 B2-073，真记才显示真点 */
+    /** 记下的车位（手动「记一次车位」；此前的「熄火即记」随 12-07 范围收敛一起移除）。真记才显示真点 */
     private val _parkingSpot = MutableStateFlow(ParkingSpot.decode(prefs.getString(KEY_PARKING_SPOT, null)))
     val parkingSpot: StateFlow<ParkingSpot?> = _parkingSpot
 
     /**
-     * 用手机 GNSS 记一次车位（熄火确认和手动「记一次车位」共用这一条）。
+     * 用手机 GNSS 记一次车位（手动「记一次车位」唯一入口）。
      * 坐标口径见 [ParkingRecorder]：太旧/零值都不算。记上了返回 true；
-     * 没有效定位返回 false，调用方须照实说「没记上」，不许把「发了熄火」当成「车位存好了」
-     * （红线：不假造、失败可分辨）。
+     * 没有效定位返回 false，调用方须照实说「没记上」（红线：不假造、失败可分辨）。
      */
     fun recordParkingSpot(nowMs: Long = System.currentTimeMillis()): Boolean {
         val gnss = runCatching { runtime.engine.snapshot().gnss }.getOrNull()
@@ -1397,7 +1367,7 @@ class AppRuntime(
         return true
     }
 
-    /** 手动「记一次车位」：口径同熄火那条，记没记上都回一句能分辨原因的话 */
+    /** 手动「记一次车位」：记没记上都回一句能分辨原因的话 */
     fun recordParkingSpotManually() {
         val ok = recordParkingSpot()
         val spot = _parkingSpot.value
@@ -1415,7 +1385,7 @@ class AppRuntime(
             // 合作方定位优先：那是"车现在在哪"，手机记的车位只是"最后一次停车时我在哪"
             cloud != null -> "合作方定位：$cloud（数字钥匙自检拿的）。车机闪灯鸣笛还没接，按这个位置过去"
             spot != null -> "车停在 ${spot.describe()}。车机闪灯鸣笛还没接，按这个点过去就能找到"
-            else -> "还没记过车位：远程熄火确认后会自动记一次。接入合作方数字钥匙的话，「数字钥匙」卡自检会带定位"
+            else -> "还没记过车位：点「记一次车位」可以手动记；接入合作方数字钥匙的话，「数字钥匙」卡自检会带定位"
         })
     }
 
@@ -1535,7 +1505,7 @@ class AppRuntime(
             }
             if (credentials != null && client != null) {
                 val line = probeDigitalKey(credentials, client)
-                withContext(Dispatchers.Main) { say("$line；再点一次「远程熄火」才会发送") }
+                withContext(Dispatchers.Main) { say(line) }
             }
         }
     }
@@ -1557,145 +1527,21 @@ class AppRuntime(
         return ok
     }
 
-    private fun readEngineStopAttempt(): EngineStopAttempt? {
-        val startedAtMs = prefs.getLong(KEY_ENGINE_STOP_ATTEMPT_AT, 0L)
-        if (startedAtMs <= 0L) return null
-        return EngineStopAttempt(
-            startedAtMs = startedAtMs,
-            historyId = prefs.getString(KEY_ENGINE_STOP_HISTORY_ID, null),
-            lookupId = prefs.getString(KEY_ENGINE_STOP_LOOKUP_ID, null),
-            lookupSourceName = prefs.getString(KEY_ENGINE_STOP_LOOKUP_SOURCE, null),
-        )
-    }
-
-    private fun rememberEngineStopAttempt(sent: XinyeSendResult.Accepted?): Boolean =
-        prefs.edit()
-            .putLong(KEY_ENGINE_STOP_ATTEMPT_AT, System.currentTimeMillis())
-            .putString(KEY_ENGINE_STOP_HISTORY_ID, sent?.historyId)
-            .putString(KEY_ENGINE_STOP_LOOKUP_ID, sent?.lookupId)
-            .putString(KEY_ENGINE_STOP_LOOKUP_SOURCE, sent?.lookupIdSource?.name)
-            .commit()
-
-    private fun clearEngineStopAttempt() {
-        prefs.edit()
-            .remove(KEY_ENGINE_STOP_ATTEMPT_AT)
-            .remove(KEY_ENGINE_STOP_HISTORY_ID)
-            .remove(KEY_ENGINE_STOP_LOOKUP_ID)
-            .remove(KEY_ENGINE_STOP_LOOKUP_SOURCE)
-            .commit()
-    }
-
-    fun remoteEngineStop() {
-        if (!PermissionTier.allows(_aiGranted.value, PermissionTier.Irreversible)) {
-            say("远程熄火属于不可逆动作：请先在「我的」里放开不可逆权限")
-            return
-        }
-        if (digitalKeyJob?.isActive == true) {
-            say("远程熄火还在等合作方回复，先别重复发")
-            return
-        }
-        pendingEngineStop?.let { pending ->
-            pollEngineStop(pending.client, pending.sent)
-            return
-        }
-        val client = loadDigitalKeyClient()
-        if (client == null) {
-            say("数字钥匙未配置：在车辆页「数字钥匙」卡点「导入配置」，配置找合作方对接人要")
-            return
-        }
-        val attempt = readEngineStopAttempt()
-        if (attempt != null) {
-            val lookupId = attempt.lookupId
-            if (lookupId.isNullOrBlank()) {
-                say("上次熄火指令结果未确认，可能已执行；当前不重发，请先核对车辆")
-                return
-            }
-            val source = XinyeLookupIdSource.entries.firstOrNull { it.name == attempt.lookupSourceName }
-            pollEngineStop(
-                client,
-                XinyeSendResult.Accepted(
-                    historyId = attempt.historyId,
-                    lookupId = lookupId,
-                    lookupIdSource = source,
-                    replied = false,
-                    reply = null,
-                ),
-            )
-            return
-        }
-        say("正在发送远程熄火指令；只有车辆回执才会确认执行")
-        if (!rememberEngineStopAttempt(null)) {
-            say("无法保存熄火尝试记录，本次不发送；请检查手机存储后重试")
-            return
-        }
-        digitalKeyJob = scope.launch(Dispatchers.IO) {
-            val line = when (val sent = client.send(XinyeInstruction.ENGINE_STOP)) {
-                is XinyeSendResult.Rejected -> {
-                    val uncertain = sent.failure.kind in setOf(
-                        XinyeFailureKind.Network,
-                        XinyeFailureKind.Http,
-                        XinyeFailureKind.Protocol,
-                    )
-                    when {
-                        sent.failure.kind == XinyeFailureKind.Cancelled -> {
-                            clearEngineStopAttempt()
-                            "远程熄火已取消：${sent.failure.message}"
-                        }
-                        uncertain -> "远程熄火结果未确认：指令可能已执行；本次不重发，请先核对车辆"
-                        else -> {
-                            clearEngineStopAttempt()
-                            "远程熄火未获发送确认：${sent.failure.message}"
-                        }
-                    }
-                }
-                is XinyeSendResult.Accepted -> {
-                    pendingEngineStop = PendingEngineStop(client, sent)
-                    rememberEngineStopAttempt(sent)
-                    val receipt = awaitReceipt(client, sent)
-                    if (receipt is XinyeReceipt.Responded &&
-                        engineStopOutcome(receipt.response) != "结果未识别"
-                    ) {
-                        pendingEngineStop = null
-                        clearEngineStopAttempt()
-                    }
-                    engineStopReceiptLine(sent, receipt) + engineStopParkingNote(sent, receipt)
-                }
-            }
-            withContext(Dispatchers.Main) { say(line) }
-        }
-    }
-
-    private fun pollEngineStop(client: XinyeDigitalKeyClient, sent: XinyeSendResult.Accepted) {        if (sent.lookupId.isNullOrBlank() || sent.lookupIdSource != XinyeLookupIdSource.Uuid) {
-            say(engineStopReceiptLine(sent, null) + engineStopParkingNote(sent, null))
-            return
-        }
-        say("正在查询上次远程熄火回执，不会重复发送")
-        pendingEngineStop = PendingEngineStop(client, sent)
-        digitalKeyJob = scope.launch(Dispatchers.IO) {
-            val receipt = awaitReceipt(client, sent)
-            if (receipt is XinyeReceipt.Responded &&
-                engineStopOutcome(receipt.response) != "结果未识别"
-            ) {
-                pendingEngineStop = null
-                clearEngineStopAttempt()
-            }
-            val line = engineStopReceiptLine(sent, receipt) + engineStopParkingNote(sent, receipt)
-            withContext(Dispatchers.Main) { say(line) }
-        }
-    }
-
     // ── 解锁 / 锁门 ──────────────────────────────────────────────────────────────
     // owner 12-03 评论：「接口文档里面没写开锁解锁的信息吗？我们自己试能试出来吗？我可以现场实测」。
     // 答：文档正文列了解锁/锁门（`/xinye/instruction/send`），但没给正式枚举写法，且锁门一处写
-    // `LOCK DOOR`、一处写 `LOCK`（评估 §2.3 第 3 条），这套口径只能现场一发定。所以这里把两颗按钮
-    // 做出来，并把**发出的写法**与**回包原文**都留在界面上：现场称一次就知道拼写对不对、回执走哪条。
-    // 闸门与熄火同一套 —— 不可逆权限没放开不出网；第二次点击才算用户确认过这是真动作。
+    // `LOCK DOOR`、一处写 `LOCK`（评估 §2.3 第 3 条），这套口径只能现场一发定。
+    // owner 12-07 复核：现场只确认「按钮显示的是 UNLOCK DOOR」，具体哪套通记不清 —— 所以：
+    // ①解锁默认按 `UNLOCK DOOR` 发（UNLOCK 留作备选）；②发送后没拿到成功回执就自动换另一套重发
+    // （门锁是可逆动作，允许重试；SOS/扣费这类不可逆档不适用）；③哪套通了就记住，按钮/卡上显示
+    // 「上次成功」，并落一行工程日志 —— 下次现场一测就能把写法锁死。闸门不变：不可逆权限没放开
+    // 不出网；第二次点击才算用户确认过这是真动作。
 
-    /** 解锁/锁门按「动作」下发，写法（wire 拼写）由各自的落盘状态解析 —— 解锁现在也有第二套可试 */
+    /** 解锁/锁门按「动作」下发，写法（wire 拼写）由各自的落盘状态解析 */
     enum class DoorAction { Unlock, Lock }
 
     private var pendingDoorTap: Pair<DoorAction, Long>? = null
-    @Volatile private var pendingDoor: PendingEngineStop? = null
+    @Volatile private var pendingDoor: PendingDoorReceipt? = null
 
     /** 锁门用文档里哪套写法（表格 `LOCK DOOR` / 示例 `LOCK`）。落盘：现场试到一半重启不该抹掉进度 */
     private val _lockDoorWire = MutableStateFlow(
@@ -1704,27 +1550,63 @@ class AppRuntime(
     val lockDoorWire: StateFlow<XinyeInstruction> = _lockDoorWire
 
     /**
-     * 解锁用哪套写法（`UNLOCK` / `UNLOCK DOOR`）。此前只有一个猜测值、没有备选，
-     * 而 owner 12-07 实测「锁车可以了，解锁还是不行」—— 两条路径唯一的差异就是解锁没有第二套可试。
-     * 与锁门同口径：落盘 + 界面切换钮，现场一发就能定拼写。
+     * 解锁用哪套写法。owner 12-07 复核后默认改按 `UNLOCK DOOR` 发（键 `unlock_door_wire_v2`：
+     * 0/缺省 = UNLOCK DOOR，1 = UNLOCK；换键是为了不背 1.29.45 旧键相反的语义）。
+     * 发送时先按这套，没拿到成功回执自动换 `UNLOCK` 再发一次，通了自动记住。
      */
     private val _unlockDoorWire = MutableStateFlow(
-        if (prefs.getInt(KEY_UNLOCK_DOOR_WIRE, 0) == 1) XinyeInstruction.UNLOCK_DOOR else XinyeInstruction.UNLOCK,
+        if (prefs.getInt(KEY_UNLOCK_DOOR_WIRE, 0) == 1) XinyeInstruction.UNLOCK else XinyeInstruction.UNLOCK_DOOR,
     )
     val unlockDoorWire: StateFlow<XinyeInstruction> = _unlockDoorWire
+
+    /**
+     * 「上次成功」的显示行（owner 12-07 要求）：哪套写法真拿到过成功回执，就把它亮在卡上，
+     * 现场不用再翻记忆。解锁/锁门各自记各自的；一条都没有时返回 null，卡上不占位。
+     */
+    private val _doorLastSuccess = MutableStateFlow(loadDoorLastSuccess())
+    val doorLastSuccess: StateFlow<String?> = _doorLastSuccess
+
+    private fun loadDoorLastSuccess(): String? {
+        val unlock = prefs.getString(KEY_LAST_SUCCESS_UNLOCK, null)
+        val lock = prefs.getString(KEY_LAST_SUCCESS_LOCK, null)
+        val parts = listOfNotNull(
+            unlock?.let { "解锁 $it" },
+            lock?.let { "锁门 $it" },
+        )
+        return if (parts.isEmpty()) null else "上次成功：" + parts.joinToString(" · ")
+    }
+
+    /** 成功回执 → 把这套写法锁死（落盘 + 换流值 + 记「上次成功」+ 工程日志落一行） */
+    private fun rememberDoorWireSuccess(action: DoorAction, instr: XinyeInstruction) {
+        when (action) {
+            DoorAction.Unlock -> {
+                _unlockDoorWire.value = instr
+                prefs.edit().putInt(KEY_UNLOCK_DOOR_WIRE, if (instr == XinyeInstruction.UNLOCK) 1 else 0)
+                    .putString(KEY_LAST_SUCCESS_UNLOCK, instr.wire).apply()
+            }
+            DoorAction.Lock -> {
+                _lockDoorWire.value = instr
+                prefs.edit().putInt(KEY_LOCK_DOOR_WIRE, if (instr == XinyeInstruction.LOCK) 1 else 0)
+                    .putString(KEY_LAST_SUCCESS_LOCK, instr.wire).apply()
+            }
+        }
+        _doorLastSuccess.value = loadDoorLastSuccess()
+        // 本地日志单独落一行：工程模式页按行看，现场核对写法锁定过程全靠它
+        runtime.log("door-wire 已锁死：${if (action == DoorAction.Unlock) "解锁" else "锁门"}=${instr.wire}（回执=成功）")
+    }
 
     fun toggleLockDoorWire() {
         val next = if (_lockDoorWire.value == XinyeInstruction.LOCK_DOOR) XinyeInstruction.LOCK else XinyeInstruction.LOCK_DOOR
         _lockDoorWire.value = next
         prefs.edit().putInt(KEY_LOCK_DOOR_WIRE, if (next == XinyeInstruction.LOCK) 1 else 0).apply()
-        say("锁门改按「${next.wire}」发：合作方文档有两种写法，现场各试一次哪个能通")
+        say("锁门改按「${next.wire}」先发：不通会自动换另一套再试一次，通了就记住")
     }
 
     fun toggleUnlockDoorWire() {
         val next = if (_unlockDoorWire.value == XinyeInstruction.UNLOCK) XinyeInstruction.UNLOCK_DOOR else XinyeInstruction.UNLOCK
         _unlockDoorWire.value = next
-        prefs.edit().putInt(KEY_UNLOCK_DOOR_WIRE, if (next == XinyeInstruction.UNLOCK_DOOR) 1 else 0).apply()
-        say("解锁改按「${next.wire}」发：锁门是换写法才通的，解锁大概率也是拼写没对上，现场各试一次")
+        prefs.edit().putInt(KEY_UNLOCK_DOOR_WIRE, if (next == XinyeInstruction.UNLOCK) 1 else 0).apply()
+        say("解锁改按「${next.wire}」先发：不通会自动换另一套再试一次，通了就记住")
     }
 
     fun doorCommand(action: DoorAction) {
@@ -1762,29 +1644,66 @@ class AppRuntime(
             return
         }
         pendingDoorTap = null
-        say("正在发送" + label + "指令（写法 ${instr.wire}）；只有车辆回执才算执行")
+        say(
+            "正在发送" + label + "指令：先按「${instr.wire}」，没拿到成功回执就自动换另一套再试一次；只有车辆回执才算执行",
+        )
+        // 发送/回执轮询全程留在 IO（含 delay 节流），只有 say 回主线程 —— 流程放进 withContext(Main)
+        // 的求值里会把网络 IO 压到主线程，测试里则直接挂死（compose 测试的 Main 是受控调度器）
         digitalKeyJob = scope.launch(Dispatchers.IO) {
-            val line = when (val sent = client.send(instr)) {
-                is XinyeSendResult.Rejected -> when (sent.failure.kind) {
-                    XinyeFailureKind.Cancelled -> "$label 已取消（发出前权限被降档或限速）：${sent.failure.message}"
-                    XinyeFailureKind.Rejected, XinyeFailureKind.Auth -> {
-                        // 合作方的 code 现场排查全靠它：拼写错、权限没配、设备没授权都从这里露出来
-                        val code = sent.failure.partnerCode?.let { "（合作方 code=$it）" } ?: ""
-                        "$label 未获发送确认：${sent.failure.message}$code（写法 ${instr.wire}；这句拿去问合作方）"
-                    }
-                    else -> "$label 结果未确认：指令可能已发出，这里不自动重发。${sent.failure.message}"
-                }
-                is XinyeSendResult.Accepted -> {
-                    pendingDoor = PendingEngineStop(client, sent, label)
-                    val receipt = awaitReceipt(client, sent)
-                    if (receipt is XinyeReceipt.Responded && doorOutcome(receipt.response) != "结果未识别") {
-                        pendingDoor = null
-                    }
-                    doorReceiptLine(label, sent, receipt)
-                }
-            }
+            val line = runDoorWithSpellingFallback(action, label, client)
             withContext(Dispatchers.Main) { say(line) }
         }
+    }
+
+    /**
+     * 一轮发送里把两套写法都试完（owner 12-07 拍板）：先按当前落盘的那套，没拿到**成功**回执
+     * （发送被拒、回执未识别/失败、回执查询不通）就自动换另一套重发一次——门锁是可逆动作，
+     * 重试不伤车；「已取消」（权限被降档/限速）是合作方主动拦下，不重试。哪套通了当场记住。
+     */
+    private suspend fun runDoorWithSpellingFallback(
+        action: DoorAction,
+        label: String,
+        client: XinyeDigitalKeyClient,
+    ): String {
+        val first = if (action == DoorAction.Unlock) _unlockDoorWire.value else _lockDoorWire.value
+        val second = alternateWire(first)
+        val notes = mutableListOf<String>()
+        for ((index, instr) in listOf(first, second).withIndex()) {
+            if (index == 1) {
+                // say 只是写 StateFlow + 日志，线程安全，直接在 IO 上发；别为中途回 Main 打断流程
+                say("「${first.wire}」没拿到成功回执，自动换「${second.wire}」再发一次（门锁是可逆动作）")
+            }
+            when (val sent = client.send(instr)) {
+                is XinyeSendResult.Rejected -> {
+                    if (sent.failure.kind == XinyeFailureKind.Cancelled) {
+                        return "$label 已取消（发出前权限被降档或限速）：${sent.failure.message}"
+                    }
+                    // 合作方的 code 现场排查全靠它：拼写错、权限没配、设备没授权都从这里露出来
+                    val code = sent.failure.partnerCode?.let { "（合作方 code=$it）" } ?: ""
+                    notes += "「${instr.wire}」未获发送确认：${sent.failure.message}$code"
+                }
+                is XinyeSendResult.Accepted -> {
+                    pendingDoor = PendingDoorReceipt(client, sent, label)
+                    val receipt = awaitReceipt(client, sent)
+                    if (receipt is XinyeReceipt.Responded && doorOutcome(receipt.response) == "成功") {
+                        rememberDoorWireSuccess(action, instr)
+                        pendingDoor = null
+                        val response = receipt.response?.trim().orEmpty()
+                        return "车辆已回复${label}指令，结果=成功；写法 ${instr.wire} 有效，已记住下次直接用它。回包原文：${response.take(120)}"
+                    }
+                    notes += doorReceiptLine(label, sent, receipt)
+                }
+            }
+        }
+        return "两套写法（${first.wire} / ${second.wire}）都试了，$label 没拿到成功回执：" + notes.joinToString("；")
+    }
+
+    private fun alternateWire(instr: XinyeInstruction): XinyeInstruction = when (instr) {
+        XinyeInstruction.UNLOCK -> XinyeInstruction.UNLOCK_DOOR
+        XinyeInstruction.UNLOCK_DOOR -> XinyeInstruction.UNLOCK
+        XinyeInstruction.LOCK -> XinyeInstruction.LOCK_DOOR
+        XinyeInstruction.LOCK_DOOR -> XinyeInstruction.LOCK
+        else -> instr
     }
 
     private fun pollDoor(client: XinyeDigitalKeyClient, sent: XinyeSendResult.Accepted, label: String) {
@@ -1808,33 +1727,17 @@ class AppRuntime(
             is XinyeReceipt.Responded -> {
                 val response = receipt.response?.trim().orEmpty()
                 val outcome = doorOutcome(response)
-                val hint = if (outcome == "结果未识别") "；回包原文留着拿去对合作方，本轮不重发" else ""
+                val hint = if (outcome == "结果未识别") "；回包原文留着拿去对合作方" else ""
                 "车辆已回复" + label + "指令，结果=$outcome（编号 $id）：${response.take(160)}$hint"
             }
             is XinyeReceipt.Rejected ->
                 "$label 已发送，但回执查询失败：${receipt.failure.message}；不能确认已执行"
             null, XinyeReceipt.Pending ->
                 if (sent.lookupId.isNullOrBlank() || sent.lookupIdSource != XinyeLookupIdSource.Uuid) {
-                    "$label 已发送（编号 $id）；合作方没给可查回执的 uuid，执行状态未确认；本轮不重发，请先看车"
+                    "$label 已发送（编号 $id）；合作方没给可查回执的 uuid，执行状态未确认；同写法本轮不重发，请先看车"
                 } else {
                     "$label 已发送（编号 $id）；车辆暂未回复，不能确认已执行；再点只查回执，不重发"
                 }
-        }
-    }
-
-    /**
-     * 熄火确认 → 记车位（#5「熄火即记」的落点）。成功只认两处：发送时的即时回复，
-     * 或轮询到的回执；未确认/失败都不动车位。**记不上要单说**——手机没定位是常事，
-     * 这时宁可回「车位没记上」也不许留一个假点（不假造红线）。
-     */
-    private fun engineStopParkingNote(sent: XinyeSendResult.Accepted, receipt: XinyeReceipt?): String {
-        val confirmed = (sent.replied && engineStopOutcome(sent.reply) == "成功") ||
-            (receipt is XinyeReceipt.Responded && engineStopOutcome(receipt.response) == "成功")
-        if (!confirmed) return ""
-        return if (recordParkingSpot()) {
-            _parkingSpot.value?.let { "；车位已记 ${it.describe()}" } ?: ""
-        } else {
-            "；熄火已确认，但手机定位无效，这次车位没记上"
         }
     }
 
@@ -1849,33 +1752,6 @@ class AppRuntime(
             if (receipt !is XinyeReceipt.Pending) return receipt
         }
         return null
-    }
-
-    private fun engineStopReceiptLine(sent: XinyeSendResult.Accepted, receipt: XinyeReceipt?): String {
-        val id = sent.historyId ?: sent.lookupId ?: "未知"
-        return when (receipt) {
-            is XinyeReceipt.Responded -> {
-                val response = receipt.response?.trim().orEmpty()
-                val outcome = engineStopOutcome(response)
-                val guard = if (outcome == "结果未识别") "；当前不重发，再点只查回执" else ""
-                "车辆已回复远程熄火指令，结果=$outcome（编号 $id）：${response.take(160)}$guard"
-            }
-            is XinyeReceipt.Rejected ->
-                "熄火指令已发送，但回执查询失败：${receipt.failure.message}；不能确认已熄火"
-            null, XinyeReceipt.Pending ->
-                if (sent.lookupId.isNullOrBlank() || sent.lookupIdSource != XinyeLookupIdSource.Uuid) {
-                    val reason = if (sent.lookupIdSource == XinyeLookupIdSource.HistoryId) {
-                        "合作方未给 uuid，无法按合同查回执"
-                    } else {
-                        "回执 uuid 缺失或来源未确认"
-                    }
-                    "远程熄火指令已发送（编号 $id）；$reason，车辆执行状态未确认；本次不重发，请先核对车辆"
-                } else if (sent.replied) {
-                    "合作方已回复指令请求（编号 $id）；车辆执行状态未确认；再点只查回执，不重发"
-                } else {
-                    "远程熄火指令已发送（编号 $id）；车辆暂未回复，不能确认已熄火；再点只查回执，不重发"
-                }
-        }
     }
 
     /** 设备台账（§8 R1 第一件事）。切 Tab、切场景都不会让它空一格 */
@@ -1930,7 +1806,7 @@ class AppRuntime(
      * 扣子后端（owner 12-02 拍板：五项能力光接大模型跑不通，走托管智能体先跑通）。
      * **同一套"没烤进包就自动跳过"的纪律**：token/bot_id 只落 `local.properties`（gitignore），
      * 公开仓库里退成空串 → [CozeProvider.live] 为 false → 网关照旧走下面那条 OpenAI 兼容端点（maomao）。
-     * 烤上了就用扣子拿语义/联网/知识库/工具/记忆；**不可逆动作（SOS、远程熄火）不住在扣子里**，
+     * 烤上了就用扣子拿语义/联网/知识库/工具/记忆；**不可逆动作（SOS、扣费）不住在扣子里**，
      * 命中的永远是本地 [SkillRegistry] + 屏幕确认，§6.1 文案闸与 §4 进模型闸门一条不松。
      */
     private val cozeProvider = CozeProvider(
@@ -2646,17 +2522,11 @@ class AppRuntime(
         _aiGranted.value = ai.granted
         prefs.edit().putString(KEY_AI_TIER, tier.name).apply()
         if (!PermissionTier.allows(before, PermissionTier.Irreversible) &&
-            PermissionTier.allows(tier, PermissionTier.Irreversible)
+            PermissionTier.allows(tier, PermissionTier.Irreversible) &&
+            digitalKeyJob?.isActive == true
         ) {
-            if (digitalKeyJob?.isActive == true) {
-                say("远程熄火还在确认中；先核对车辆，等本次流程结束再重试")
-            } else {
-                // 关闭再放开不可逆权限，是 owner 核对车辆后明确允许重新尝试。
-                clearEngineStopAttempt()
-                pendingEngineStop = null
-            }
-        } else if (readEngineStopAttempt() != null && !PermissionTier.allows(tier, PermissionTier.Irreversible)) {
-            say("远程熄火还有未确认记录；核对车辆后重新开启不可逆权限，才允许重试")
+            // 关闭再放开不可逆权限 = 用户核对过车辆明确允许重试；但上一发还在等回包时别叠加新请求
+            say("上一条门锁指令还在等回包；等本次流程结束再操作")
         }
     }
 
@@ -3028,13 +2898,16 @@ class AppRuntime(
         private const val KEY_AI_SEED = "ai_seed"
         private const val AI_SEED = "1.20"
         private const val KEY_AI_TIER = "ai_tier"
-        private const val KEY_ENGINE_STOP_ATTEMPT_AT = "engine_stop_attempt_at"
         private const val KEY_PARKING_SPOT = "parking_spot_v1"
-        private const val KEY_ENGINE_STOP_HISTORY_ID = "engine_stop_history_id"
-        private const val KEY_ENGINE_STOP_LOOKUP_ID = "engine_stop_lookup_id"
-        private const val KEY_ENGINE_STOP_LOOKUP_SOURCE = "engine_stop_lookup_source"
         private const val KEY_LOCK_DOOR_WIRE = "lock_door_wire"
-        private const val KEY_UNLOCK_DOOR_WIRE = "unlock_door_wire"
+
+        /**
+         * 解锁写法键用 v2：1.29.45 的 `unlock_door_wire` 是 1=UNLOCK_DOOR，12-07 默认翻成
+         * UNLOCK DOOR 后语义相反，换键避免老值把默认顶回去。0/缺省 = UNLOCK DOOR，1 = UNLOCK。
+         */
+        private const val KEY_UNLOCK_DOOR_WIRE = "unlock_door_wire_v2"
+        private const val KEY_LAST_SUCCESS_UNLOCK = "door_last_success_unlock"
+        private const val KEY_LAST_SUCCESS_LOCK = "door_last_success_lock"
 
         /** 解锁/锁门第一次点击只提确认、不发送；超过这个窗口再点，重新当成第一次 */
         private const val DOOR_CONFIRM_MS = 60_000L

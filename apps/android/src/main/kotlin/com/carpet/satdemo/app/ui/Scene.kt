@@ -84,7 +84,7 @@ enum class Scene(val label: String, val subtitle: String, val profile: SceneProf
             // 「地图也没有」——第 9 张意味着不翻到页尾就永远看不见它，那张卡等于没做。导航副屏紧跟其后，
             // 一张给图、一张给逐段指引，是同一件事的两半，不该被 service/energy 隔开
             cards = listOf("sos", "link", "vehicle.status", "vehicle.key", "vehicle.find", "nav.map", "nav.demo", "vehicle.service", "vehicle.energy", "fence", "pass", "terminal", "queue", "preset"),
-            actions = listOf("寻车", "远程熄火", "报一下车况"),
+            actions = listOf("寻车", "报一下车况"),  // 远程熄火随 12-07 范围收敛移除（只留车辆信息/围栏报警/锁与解锁）
             input = InputMode.TouchAndVoice,
             basePrivacy = PrivacyTier.Guarded,
         ),

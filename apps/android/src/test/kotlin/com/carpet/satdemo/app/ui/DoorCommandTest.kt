@@ -130,7 +130,9 @@ class DoorCommandTest {
             compose.runOnIdle { app.doorCommand(AppRuntime.DoorAction.Unlock) }
             awaitSnack(app, "车辆已回复解锁指令", "结果=成功")
             assertEquals(1, partner.sent.size)
-            assertTrue(partner.sent[0], partner.sent[0].contains("\"instruction\":\"UNLOCK\""))        } finally {
+            // 12-07 owner 复核后解锁默认按 UNLOCK DOOR 发（UNLOCK 留作备选）
+            assertTrue(partner.sent[0], partner.sent[0].contains("\"instruction\":\"UNLOCKDOOR\""))
+        } finally {
             app.release()
         }
     }
@@ -149,7 +151,7 @@ class DoorCommandTest {
                 runtime.setAiGranted(PermissionTier.Irreversible)
                 runtime.toggleLockDoorWire()
                 assertEquals("LOCK", runtime.lockDoorWire.value.wire)
-                assertTrue(runtime.snack.value.orEmpty(), runtime.snack.value.orEmpty().contains("锁门改按「LOCK」发"))
+                assertTrue(runtime.snack.value.orEmpty(), runtime.snack.value.orEmpty().contains("锁门改按「LOCK」"))
             }
             runtime.release()
 
@@ -185,7 +187,8 @@ class DoorCommandTest {
             compose.runOnIdle {
                 assertTrue(app.snack.value.orEmpty(), app.snack.value.orEmpty().contains("回包原文"))
             }
-            assertEquals(1, partner.sent.size)
+            // 12-07 拍板：没拿到成功回执自动换另一套再发一次 —— 两套写法都会出一次网
+            assertEquals(2, partner.sent.size)
 
             compose.runOnIdle { app.doorCommand(AppRuntime.DoorAction.Unlock) }
             // 这一记要么去查回执、要么被"还在等回包"挡住，两种都不许再发一次指令
@@ -199,7 +202,7 @@ class DoorCommandTest {
             }
             val line = app.snack.value.orEmpty()
             assertTrue(line, line.contains("正在查上次解锁的回执") || line.contains("先别重复发"))
-            assertEquals("闸门没解就不许再发一次", 1, partner.sent.size)
+            assertEquals("闸门没解就不许再发一次（两套写法已各试一次）", 2, partner.sent.size)
         } finally {
             app.release()
         }
@@ -214,7 +217,7 @@ class DoorCommandTest {
             compose.setContent { CarpetTheme { DigitalKeyCard(CardScope(bare, bare.status.value)) } }
             compose.waitForIdle()
             compose.onNodeWithText("锁门 · LOCK DOOR").assertDoesNotExist()
-            compose.onNodeWithText("解锁 · UNLOCK").assertDoesNotExist()
+            compose.onNodeWithText("解锁 · UNLOCK DOOR").assertDoesNotExist()
             compose.onNodeWithText("换锁门写法").assertDoesNotExist()
         } finally {
             bare.release()
@@ -230,7 +233,7 @@ class DoorCommandTest {
             compose.setContent { CarpetTheme { DigitalKeyCard(CardScope(app, app.status.value)) } }
             compose.waitForIdle()
             compose.onNodeWithText("换一份配置").assertExists()
-            compose.onNodeWithText("解锁 · UNLOCK").assertExists()
+            compose.onNodeWithText("解锁 · UNLOCK DOOR").assertExists()
             compose.onNodeWithText("锁门 · LOCK DOOR").assertExists()
             compose.onNodeWithText("换锁门写法").assertExists()
             compose.onNodeWithText("换解锁写法").assertExists()
@@ -241,41 +244,116 @@ class DoorCommandTest {
     }
 
     /**
-     * owner 12-07 实测：「锁车可以了，解锁还是不行」—— 锁门是换写法才通的，解锁此前只有一个猜测写法
-     * 没有备选。这里把第二套（UNLOCK DOOR）的通路与落盘钉住，现场两种拼写都能试。
+     * owner 12-07 复核：现场只确认「按钮显示的是 UNLOCK DOOR」，哪套通记不清 —— 默认翻成 UNLOCK DOOR、
+     * UNLOCK 留作备选；发送不通自动换另一套。这里钉：默认值、切换与落盘（v2 键）、切完再发的通路。
      */
     @Test
     fun unlockDoorWireSwitchesBetweenTheTwoSpellingsAndSurvivesRestart() {
         configFile.writeText(validConfig)
         val partner = Partner(
-            relayReply = """{"code":0,"details":[{"code":0,"uuid":"u-9","status":1,"response":"UNLOCK DOOR Success"}]}""",
+            relayReply = """{"code":0,"details":[{"code":0,"uuid":"u-9","status":1,"response":"UNLOCK Success"}]}""",
         )
         var runtime = app(partner)
         try {
             compose.setContent { CarpetTheme { Text("ready") } }
             compose.runOnIdle {
-                assertEquals("UNLOCK", runtime.unlockDoorWire.value.wire)
+                assertEquals("默认就是 UNLOCK DOOR", "UNLOCK DOOR", runtime.unlockDoorWire.value.wire)
                 runtime.setAiGranted(PermissionTier.Irreversible)
                 runtime.toggleUnlockDoorWire()
-                assertEquals("UNLOCK DOOR", runtime.unlockDoorWire.value.wire)
-                assertTrue(runtime.snack.value.orEmpty(), runtime.snack.value.orEmpty().contains("解锁改按「UNLOCK DOOR」发"))
+                assertEquals("UNLOCK", runtime.unlockDoorWire.value.wire)
+                assertTrue(runtime.snack.value.orEmpty(), runtime.snack.value.orEmpty().contains("解锁改按「UNLOCK」"))
             }
             runtime.release()
 
-            // 现场试到一半手机重启，解锁写法不能被抹回第一套
+            // 现场试到一半手机重启，写法不能被抹回默认
             runtime = app(partner)
-            compose.runOnIdle { assertEquals("UNLOCK DOOR", runtime.unlockDoorWire.value.wire) }
+            compose.runOnIdle { assertEquals("UNLOCK", runtime.unlockDoorWire.value.wire) }
 
             compose.runOnIdle {
                 runtime.doorCommand(AppRuntime.DoorAction.Unlock)
                 runtime.doorCommand(AppRuntime.DoorAction.Unlock)
             }
-            awaitSnack(runtime, "车辆已回复解锁指令")
-            assertEquals(1, partner.sent.size)
+            awaitSnack(runtime, "车辆已回复解锁指令", "结果=成功")
+            assertEquals("这套直接拿到成功回执，不触发自动换写法", 1, partner.sent.size)
             // 桩记录时把正文所有空白削掉了（含写法里那个空格），所以这里比的是削过空格的串
-            assertTrue(partner.sent[0], partner.sent[0].contains("\"instruction\":\"UNLOCKDOOR\""))
+            assertTrue(partner.sent[0], partner.sent[0].contains("\"instruction\":\"UNLOCK\""))
         } finally {
             runtime.release()
+        }
+    }
+
+    /**
+     * 12-07 拍板的自动换写法：默认 UNLOCK DOOR 没拿到成功回执 → 自动按 UNLOCK 重发一次，
+     * 哪套通了当场锁死（落盘 + 「上次成功」行 + 工程日志），重启后仍用锁定的那套。
+     */
+    @Test
+    fun autoRetryTriesBothSpellingsAndLocksInTheWinner() {
+        configFile.writeText(validConfig)
+        // 第一套（UNLOCK DOOR）回执给未识别文案；第二套（UNLOCK）回成功 —— 靠 uuid 分开两条
+        val partner = Partner()
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { credentials ->
+            XinyeDigitalKeyClient(credentials, transport = { request ->
+                when {
+                    request.url.encodedPath.endsWith("/auth") -> stubResponse(
+                        request, """{"code":0,"expiresIn":7200000,"accessToken":"token-1"}""",
+                    )
+                    request.url.encodedPath.endsWith("/xinye/instruction/send") -> {
+                        val buf = Buffer()
+                        request.body?.writeTo(buf)
+                        val body = buf.readUtf8().replace(Regex("\\s+"), "")
+                        partner.sent.add(body)
+                        val uuid = if (body.contains("\"instruction\":\"UNLOCKDOOR\"")) "u-d" else "u-b"
+                        stubResponse(
+                            request,
+                            """{"code":0,"details":[{"code":0,"historyId":"900","uuid":"$uuid","status":0}]}""",
+                        )
+                    }
+                    request.url.encodedPath.endsWith("/instruction/relay") -> {
+                        val payload = if (request.url.queryParameter("uuid") == "u-b") {
+                            """{"code":0,"details":[{"code":0,"uuid":"u-b","status":1,"response":"UNLOCK Success"}]}"""
+                        } else {
+                            """{"code":0,"details":[{"code":0,"uuid":"u-d","status":1,"response":"ACK 7"}]}"""
+                        }
+                        stubResponse(request, payload)
+                    }
+                    else -> error("unexpected request ${request.url.encodedPath}")
+                }
+            })
+        }
+        try {
+            compose.setContent { CarpetTheme { Text("ready") } }
+            compose.runOnIdle { app.setAiGranted(PermissionTier.Irreversible) }
+            compose.runOnIdle {
+                app.doorCommand(AppRuntime.DoorAction.Unlock)
+                app.doorCommand(AppRuntime.DoorAction.Unlock)
+            }
+            awaitSnack(app, "写法 UNLOCK 有效，已记住", "结果=成功")
+            assertEquals("默认那套 + 备选那套，各一次", 2, partner.sent.size)
+            assertTrue(partner.sent[0], partner.sent[0].contains("\"instruction\":\"UNLOCKDOOR\""))
+            assertTrue(partner.sent[1], partner.sent[1].contains("\"instruction\":\"UNLOCK\""))
+            compose.runOnIdle {
+                assertTrue(
+                    "「上次成功」要亮在卡上",
+                    (app.doorLastSuccess.value.orEmpty()).contains("解锁 UNLOCK"),
+                )
+            }
+            app.release()
+
+            // 成功锁死要落盘：重启后直接用赢的那套，不再两套都发
+            val reopened = app(partner)
+            try {
+                compose.runOnIdle { assertEquals("UNLOCK", reopened.unlockDoorWire.value.wire) }
+                compose.runOnIdle {
+                    reopened.doorCommand(AppRuntime.DoorAction.Unlock)
+                    reopened.doorCommand(AppRuntime.DoorAction.Unlock)
+                }
+                awaitSnack(reopened, "结果=成功")
+                assertEquals("锁死后的写法一发即中", 3, partner.sent.size)
+            } finally {
+                reopened.release()
+            }
+        } finally {
+            app.release()
         }
     }
 

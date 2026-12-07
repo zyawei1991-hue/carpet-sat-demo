@@ -107,29 +107,29 @@ fun CardStream(keys: List<String>, scope: CardScope, modifier: Modifier = Modifi
 }
 
 /**
- * 场景的可用动作。远程熄火走合作方数字钥匙；另外两项还没有真实车机接口，继续如实说没接。
- * 已发送、车辆已回复、执行成功是三种不同状态，按钮文案不把它们混在一起。
+ * 场景的可用动作。寻车/报车况有真逻辑；「远程熄火」随 12-07 范围收敛移除（只留车辆信息、
+ * 围栏报警、锁与解锁）。已发送、车辆已回复、执行成功是三种不同状态，按钮文案不把它们混在一起。
  *
  * **用 Material 的 OutlinedButton，不用自己拼的方块**：自拼的 clickable 方块没有按压态、
  * 没有焦点态、没有涟漪，用户按下去只有字变了颜色，那正是"质感差"的来处。描边（而非实底）
  * 把它标成次要动作：常用操作不该长得像本页的主行动。
  *
- * **不横向滚**：三个词在任何一档视口都装得下，而横向滚动会让人以为后面还有第四个。
+ * **不横向滚**：剩下的词在任何一档视口都装得下，而横向滚动会让人以为后面还有别的。
  * 最小高度 48dp —— Material 的触摸目标下限，点得着比它长得瘦重要。
  *
- * **装进一张卡，并给它一个标题**：Mate 60 的整页截图上，这三颗裸排在页面底色上，
+ * **装进一张卡，并给它一个标题**：Mate 60 的整页截图上，这些裸排在页面底色上，
  * 前后都是卡片，于是它们读起来像上一页掉下来的三块碎片，而不像"这一页能做的事"。
  */
 @Composable
 fun SceneActions(actions: List<String>, app: AppRuntime) {
     val digitalKeyReady by app.digitalKeyConfiguredFlow.collectAsState()
     val reduce = LocalReduceMotion.current
-    // 按钮的去处按场景分：车辆页那三颗现在有真逻辑（寻车读车位、报车况念整车状态）。
+    // 按钮的去处按场景分：车辆页那几颗现在有真逻辑（寻车读车位、报车况念整车状态）。
     // 别的场景也挂着"寻车"时不发号施令 —— 那页没接车，照实说
     val sceneNow by app.scene.collectAsState()
     val vehicleScene = sceneNow == Scene.Vehicle
     InkCard(icon = MIcons.action) {
-        CardTitle("常用操作", trailing = if (digitalKeyReady) "熄火已接合作方" else "熄火待配置")
+        CardTitle("常用操作", trailing = if (digitalKeyReady) "解锁已接合作方" else "解锁待配置")
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(Grid.x8),
@@ -141,13 +141,9 @@ fun SceneActions(actions: List<String>, app: AppRuntime) {
                 OutlinedButton(
                     onClick = {
                         when {
-                            a == "远程熄火" -> if (digitalKeyReady) {
-                                app.remoteEngineStop()
-                            } else {
-                                // 这一记按钮不再直接弹系统文件选择器（owner 11-29：不知道那是在干什么）。
-                                // 导入配置这件事现在有明确的地点——同页的「数字钥匙」卡，这里只把人指过去
-                                app.say("远程熄火要先接入合作方配置：车辆页「数字钥匙」卡点「导入配置」")
-                            }
+                            // 历史列表里若还残留「远程熄火」这个名字（12-07 已从场景定义移除）：
+                            // 不发任何指令，只把人指到范围口径，绝不走解锁以外的车辆动作
+                            a == "远程熄火" -> app.say("远程熄火已按范围收敛下线：现在只留车辆信息、围栏报警、解锁/锁门")
                             a == "寻车" && vehicleScene -> app.findCar()
                             a == "报一下车况" && vehicleScene -> app.reportVehicleStatus()
                             else -> app.say("「$a」还没连上车，现在做不了")
@@ -166,7 +162,7 @@ fun SceneActions(actions: List<String>, app: AppRuntime) {
         }
         if (vehicleScene) {
             Text(
-                "「寻车」念记过的车位；「报一下车况」念整车状态（示意数据）；「远程熄火」第一次点先导入配置。",
+                "「寻车」念记过的车位；「报一下车况」念整车状态（示意数据）；解锁/锁门在「数字钥匙」卡。",
                 style = Type.Caption,
                 color = Ink.TextLow,
             )
