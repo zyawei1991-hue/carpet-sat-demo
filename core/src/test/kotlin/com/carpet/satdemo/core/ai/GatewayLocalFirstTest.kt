@@ -12,8 +12,9 @@ import kotlin.test.assertTrue
 
 /**
  * §5.1-2 先答后补的形状：模型到点没吭声，技能那句本机话术先开口；
- * 模型后面回来照常补充；模型流式已经吐过一句就绝不插嘴（双嘴红线）；
+ * 模型流式已经吐过一句就绝不插嘴（双嘴红线）；
  * 模型最终没回来时整条只念一遍 —— 重播那句靠 answeredEarly 打标。
+ * 12-08 问题 B2：桥侧把"模型回来再补一轮"收口成"就地替换" —— 一轮一答、只播一遍。
  */
 /** 桩技能表。文件级：嵌套类看不见外层实例字段（同 DialogBridgeTest 的 CTX） */
 private val REG = SkillRegistry(
@@ -136,28 +137,30 @@ class GatewayLocalFirstTest {
     }
 
     @Test
-    fun `桥侧 早到句先上屏先开口 模型回来那一轮照常补充`() {
+    fun `桥侧 早到句先开口 模型回来就地替换不再另起一轮`() {
         val r = BridgeRig(SlowProvider(300, "模型补充。"))
         r.ask()
-        assertEquals(listOf("链路怎么样", "本机：终端在线。", "模型补充。"), r.texts())
+        // 12-08 问题 B2：时间线一轮一答 —— 早到那条被整段答句就地替换，不再多出第二条
+        assertEquals(listOf("链路怎么样", "模型补充。"), r.texts())
+        // 回镜三帧：问句、早到句（先上屏）、替换帧（同 turn_id，屏按 id 把早到那句顶掉）
         assertEquals(listOf("链路怎么样", "本机：终端在线。", "模型补充。"), r.pushed.map { it.text })
         assertEquals(listOf(DialogDir.down, DialogDir.down, DialogDir.down), r.pushed.map { it.dir })
-        // 早到那帧的 id 和问句/整段的 id 不是一个 —— 但只有一帧蹭了 "-e" 尾巴
+        // 替换帧和早到帧同一个 turn_id（都蹭 "-e" 尾巴），问句/替换文本各自的 id 不串
         val ids = r.pushed.map { it.turnId }
-        assertEquals(ids[0], ids[2])
         assertTrue(ids[1].startsWith(ids[0]) && ids[1] != ids[0])
-        // 两次开口：早到句一次、模型补充一次（内容不同，不是双嘴）
-        assertEquals(listOf("本机：终端在线。", "模型补充。"), r.answered.map { it.text })
+        assertEquals(ids[1], ids[2])
+        // 声音只开一次：早到句那一遍就是这一轮唯一的 TTS（双嘴红线）
+        assertEquals(listOf("本机：终端在线。"), r.answered.map { it.text })
     }
 
     @Test
-    fun `桥侧 模型没回来 整段是重播 入账但不再开口`() {
+    fun `桥侧 模型没回来 早答算数 不再重播第二条`() {
         val r = BridgeRig(SlowProvider(300, null))
         r.ask()
-        // 时间线里两条同文案都入账（早到 + 重播，各自留出处），屏上只出现一次
-        assertEquals(listOf("链路怎么样", "本机：终端在线。", "本机：终端在线。"), r.texts())
+        // 12-08 问题 B2：整段与早到句同文案，不再入账第二条同文案的回答
+        assertEquals(listOf("链路怎么样", "本机：终端在线。"), r.texts())
         assertEquals(listOf("链路怎么样", "本机：终端在线。"), r.pushed.map { it.text })
-        // 嘴只开一次：重播那条不许再念
+        // 嘴只开一次：早到句
         assertEquals(listOf("本机：终端在线。"), r.answered.map { it.text })
     }
 }

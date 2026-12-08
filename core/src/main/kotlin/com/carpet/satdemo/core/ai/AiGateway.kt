@@ -107,7 +107,14 @@ class AiGateway(
     ): AiReply {
         val q = question.trim()
         if (q.isEmpty()) return AiReply("想说点什么？", skill = null, source = ReplySource.LocalRule)
-        val persona = Persona.of(scene)
+        // 12-08 问题 B3：故事只有手动「故事」场景才给 StoryTeller 人格 —— 自动场景、屏上
+        //（归不进页 → assistant 兜底）说的「讲个故事」会掉进守护/助手人格，技能表里又没有
+        // 故事技能，模型手里全是车况事实，答出来忽车忽故事，现场就是「讲故事有时不触发」。
+        // 按问句意图兜一层：没被明确锁进别的场景（车辆/家人/英语）时，话里有故事说法就按故事屋答。
+        val persona = when {
+            (scene == null || scene == TurnScene.assistant) && isStoryAsk(q) -> Persona.StoryTeller
+            else -> Persona.of(scene)
+        }
         // 问句原话盖进事实上下文：技能要用原话抽搜索词（poi.nearby 的「附近哪修车」→「汽修」）
         val ctx = ctx0.copy(question = q)
 
@@ -354,3 +361,19 @@ class AiGateway(
         }
     }
 }
+
+/**
+ * 12-08 问题 B3：故事问法表。**够长才收** ——「这个故事不好听」「昨天那个故事」
+ * 这类引用句不算要听新故事，别把闲聊拉进故事屋人格。
+ * 只在场景没锁死（自动 / assistant 兜底）时参与人格路由；手动「故事」场景本就直达。
+ */
+private val STORY_ASK_WORDS = listOf(
+    "讲故事", "讲个故事", "讲一个故事", "说个故事", "来个故事", "编个故事",
+    "睡前故事", "讲个童话", "讲童话", "想听故事", "故事屋",
+)
+
+/** 「讲个恐龙故事」「讲一个魔法故事」这类中间夹了词的复合问法，字面表收不住 */
+private val STORY_ASK_PATTERN = Regex("讲.{0,6}故事")
+
+fun isStoryAsk(question: String): Boolean =
+    STORY_ASK_WORDS.any { question.contains(it) } || STORY_ASK_PATTERN.containsMatchIn(question)

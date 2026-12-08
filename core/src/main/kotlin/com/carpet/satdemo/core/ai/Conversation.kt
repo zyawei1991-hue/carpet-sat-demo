@@ -164,6 +164,24 @@ class ConversationLog(
         )
     }
 
+    /**
+     * 就地替换一条 AI 轮的文本（12-08 问题 B2「先答后补」收口）。早到的本机话术已经占了
+     * "$id-e" 这个 turn_id 并开过口；模型整段回来时**不再另起第二轮** —— 那是第二个答复、
+     * 第二遍 TTS（owner 12-08 实测「APP 只显示一个但语音播报两个」）—— 而是把那一条的
+     * 文本/技能/来源换成整段答句。时间线上还是一轮一答，记录、回镜、落盘都换新。
+     * 去重键没变（id:from），`seen` 不用动；落盘走 REPLACE 主键（turnId+from）顶掉同一行。
+     * 找不到这条（理论不会，早到句刚由 [append] 入账）返回 null。
+     */
+    fun replaceAiText(turnId: String, text: String, skill: String?, source: ReplySource): Turn? {
+        val before = _turns.value
+        val idx = before.indexOfLast { it.turnId == turnId && it.from == TurnFrom.Ai }
+        if (idx < 0) return null
+        val kept = before[idx].copy(text = guard(text), skill = skill, source = source)
+        _turns.value = before.toMutableList().also { it[idx] = kept }
+        store?.let { runCatching { it.put(kept) }.onFailure { log("台账落盘失败：${it.message}") } }
+        return kept
+    }
+
     fun clear() {
         _turns.value = emptyList()
         seen.clear()

@@ -721,15 +721,23 @@ class AppRuntime(
      * 高德没装就退到浏览器；两个都没人接，卡上说清，不许假装打开了。
      */
     fun openAmapNav(address: String = "") {
-        val known = navDest?.let { it to navDestLabel.ifBlank { "这一轮的终点" } }
-            ?: _parkingSpot.value?.let {
-                GeodeticPosition.of(it.latDegrees, it.lonDegrees) to "车位 ${it.describe()}"
-            }
+        val a = address.trim()
+        // 12-08 问题 B4b：**手输的地址优先**。旧版先看 navDest/记过的车位——车位多半就记在
+        // 当前所在地，只要它存在，用户输入的「金茂大厦」被整体忽略，拉起的高德里出发地是
+        // 当前位置、目的地是车位（≈当前位置），现场看到的就是"起终点都成了现在在哪"。
+        // 输入了地址就按地址走；没输入才沿用上一轮终点/车位。
+        val known = if (a.isEmpty()) {
+            navDest?.let { it to navDestLabel.ifBlank { "这一轮的终点" } }
+                ?: _parkingSpot.value?.let {
+                    GeodeticPosition.of(it.latDegrees, it.lonDegrees) to "车位 ${it.describe()}"
+                }
+        } else {
+            null
+        }
         if (known != null) {
             fireAmap(known.first, known.second)
             return
         }
-        val a = address.trim()
         if (a.isEmpty()) {
             _amapNav.value = "还不知道去哪儿：在「想去哪儿」里写个地址，或先在车辆页记一个车位"
             say(_amapNav.value!!)
@@ -1907,26 +1915,62 @@ class AppRuntime(
     fun repushRecentPhotos(): Boolean = photoPush.repushRecent()
 
     /**
-     * 屏报 photo 页自动推一组。**只推一次**：屏停在相册页上，每条状态刷新都触发会
-     * 把同一张照片反复糊上去 —— 推过之后记下那张屏的 id，换屏或重进页面才重推。
+     * 屏报页面的三件事（12-08 修订）：
+     * ① photo 页自动推一组（11-11 §8.3）。**推成过就不再来**（[autoPushedTo] 由
+     *    photoReport 收集器在 outcome=pushed 时置位）：旧版选图当场推一遍、屏停在相册页时
+     *    页面上报又推一遍，同一张照片两个 album_id 到屏上，屏就显示两张（12-08 问题 B5）；
+     * ② nav 页把这一轮的路线几何补一遍：几何整轮只在起导航第一拍广播一次，屏当时不在
+     *    导航页（或跳页帧丢了）自己翻过来时手里也没有那条线 —— 进页这一次补发，离开复位；
+     * ③ 其余页面只复位 ② 的补发闸。
      */
     fun onScreenPageReported(page: com.carpet.satdemo.core.protocol.ScreenPage?) {
-        if (page != com.carpet.satdemo.core.protocol.ScreenPage.photo) return
-        if (autoPushedTo) return
-        autoPushedTo = true
-        pendingAlbumPick?.let { uri ->
-            pushPhoto(uri)
-        } ?: runtime.log("圆屏翻到相册页 · 还没选过照片，去「我的」页选一张推上去")
+        when (page) {
+            com.carpet.satdemo.core.protocol.ScreenPage.photo -> {
+                if (autoPushedTo) return
+                autoPushedTo = true
+                pendingAlbumPick?.let { uri ->
+                    pushPhoto(uri)
+                } ?: runtime.log("圆屏翻到相册页 · 还没选过照片，去「我的」页选一张推上去")
+            }
+            com.carpet.satdemo.core.protocol.ScreenPage.nav -> {
+                if (navShapeRepushedOnPage) return
+                navShapeRepushedOnPage = true
+                repushNavShape()
+            }
+            else -> navShapeRepushedOnPage = false
+        }
     }
 
     private var autoPushedTo: Boolean = false
+    /** 当前选中的这张真推成了（photoReport=pushed）：重连补推不再对同一张发第二个 album_id */
+    private var pendingPickPushed: Boolean = false
+    /** 屏进导航页已补发过一次路线几何：离开页面才复位，防止 1Hz 状态流把形状帧糊成刷屏 */
+    private var navShapeRepushedOnPage: Boolean = false
     private var pendingAlbumPick: android.net.Uri? = null
 
     /** 设置页选定的那张照片，屏翻到相册页时自动推 */
     fun setAlbumPick(uri: android.net.Uri?) {
         pendingAlbumPick = uri
-        autoPushedTo = false
+        pendingPickPushed = false
         uri?.let { pushPhoto(it) }
+    }
+
+    // 12-08 问题 B5：推图成败的账要同步给相册自动推/重连补推两路 ——
+    // 推成（pushed）= 这张已经在屏的发送通道里走了一趟，两条自动重推路都不许再对它发
+    // 第二个 album_id（屏按 album 分组，重复组就是"一张变两张"）；
+    // 推败（notConnected/notWritten）= 自动重试闸重新打开，页面再报相册页/屏重连时还能补。
+    init {
+        scope.launch {
+            photoPush.last.collect { r ->
+                when (r?.outcome) {
+                    PhotoOutcome.pushed -> { autoPushedTo = true; pendingPickPushed = true }
+                    PhotoOutcome.notConnected, PhotoOutcome.notWritten -> {
+                        autoPushedTo = false; pendingPickPushed = false
+                    }
+                    else -> Unit
+                }
+            }
+        }
     }
 
     /**
@@ -2435,7 +2479,12 @@ class AppRuntime(
         _listening.value = false
         val wav = mic.stop() ?: return
         // 16k/16bit/单声道 = 32KB/s。0.4s 以下基本是碰了一下
-        if (wav.size < 32 * 1024 * 2 / 5) return
+        if (wav.size < 32 * 1024 * 2 / 5) {
+            // 12-08 问题 B1：原来"不出题、不报错"，车主那边就是"说了话没反应"——
+            // 分不清是识别坏了还是自己说太快。给一句人话，至少让人知道下一步该按住说完
+            say("这句太短了：按住麦克风，说完再松手")
+            return
+        }
         _transcribing.value = true
         scope.launch(Dispatchers.IO) {
             val r = asr.transcribe(wav)
@@ -2771,8 +2820,11 @@ class AppRuntime(
             repushNavShape()
             if (recentPhotoCount > 0) repushRecentPhotos()
             // 屏离线时选的那张照片当时推不出去（notConnected）：重连这一刻补推一次，
-            // 不然用户得自己想起来「先选照片 → 等屏连上 → 再选一遍」这套顺序
-            pendingAlbumPick?.let { uri ->
+            // 不然用户得自己想起来「先选照片 → 等屏连上 → 再选一遍」这套顺序。
+            // **只在它没推成过时补**（12-08 问题 B5）：推成过的已经在 recent 里，
+            // repushRecentPhotos 那一遍就带上了，再补一遍就是同一张照片两个 album_id ——
+            // 屏上多出一张一模一样的"第二张"
+            pendingAlbumPick?.takeIf { !pendingPickPushed }?.let { uri ->
                 runtime.log("屏连上了：补推离线时选定的那张照片")
                 pushPhoto(uri)
             }

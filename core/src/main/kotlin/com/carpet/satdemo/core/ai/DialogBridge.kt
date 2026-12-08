@@ -107,6 +107,12 @@ class DialogBridge(
         // 这一轮有没有早到句。onSentence 从模型读线程来、launch 回宿主作用域排队，
         // 排在这些块**后面**的才是这里的续体 —— 读这一个变量就够，不用锁
         var streamed = false
+        // 12-08 问题 B2：早到句自成一轮（"$id-e"）。模型整段回来时**不再另起第二轮** ——
+        // 旧版两条各入账、各播一遍 TTS，现场就是「先弹兜底回复，过一会儿变成 AI 回复，
+        // 界面一个声音却两个」。改成把 "$id-e" 那条就地替换成整段答句再回镜（[replaceAiText]），
+        // 声音只开早到那一次。同 `streamed`：早到回调先 launch 排队，续体在后面跑，
+        // 主调度器 FIFO 下续体读到的一定是已置位的值
+        var earlyId: String? = null
         try {
             val reply = gateway.ask(
                 q, context(id), personaScene, turnId = id,
@@ -134,15 +140,35 @@ class DialogBridge(
                 onLocalFirst = { early ->
                     // §5.1-2 早到那句自成一轮（"$id-e"）：去重键是 turnId:from，
                     // 蹭同一个 id 会把后面整段答案当重复静默丢掉
-                    launch { say(early, via, "$id-e", to) }
+                    launch {
+                        earlyId = "$id-e"
+                        say(early, via, "$id-e", to)
+                    }
                 },
             )
             if (!streamed) trace?.firstToken(id)
             // 整段到底等了多久要在日志里看得见：现场说"AI 变慢了"时，
             // 分不清是模型慢、取数慢还是合成慢，这三种要改的地方完全不同
             note("一轮 $id：问 → 答 ${nowMs() - t0} ms（${reply.skill ?: reply.source.name}）")
-            // 早到句已经开过口、这次模型又没回来：文本是重播，入账但别再念第二遍（双嘴红线）
-            say(reply, via, id, to, speak = !(streamed || reply.answeredEarly))
+            when {
+                // 早到句已经开口、模型最终没回来：整段文本与早到句相同，不再重播第二条
+                //（旧版这里会再入账一条同文案的 "$id"，时间线上两条一样的回答）
+                earlyId != null && reply.answeredEarly -> Unit
+                // 早到句已经开口、模型真回来了：把 "$id-e" 那条就地换成整段答句，回镜同一
+                // turn_id 让屏把早到那句顶掉（**屏侧要按 turn_id 替换同 id 的 down 帧，
+                // 不许追加成第二条 —— 这是 12-08 与圆屏侧要对的一条协议口径**）；
+                // 不再走 onAnswer —— 早到那遍声音就是这一轮唯一的一遍（双嘴红线）
+                earlyId != null -> {
+                    val replaced = log.replaceAiText(
+                        turnId = "$id-e",
+                        text = reply.text,
+                        skill = reply.skill,
+                        source = reply.source,
+                    )
+                    if (replaced != null) mirror(replaced) else say(reply, via, id, to)
+                }
+                else -> say(reply, via, id, to, speak = !(streamed || reply.answeredEarly))
+            }
         } finally {
             _thinking.value = false
         }
