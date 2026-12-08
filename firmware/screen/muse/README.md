@@ -30,8 +30,8 @@ CST9217 触摸、ES8311+NS4150B、16MB flash + 8MB octal PSRAM）。
   （那条提交就是官方 zip 的快照，**里面一个我们的字都没有**）。
 - **没有 remote，也永远不要加。** 这棵树混着第三方 BSP 预编译 blob 和客户材料；
   要往任何地方同步只走 `muse-carpet.patch` 这一条口（见下一节）。
-- 我们的全部改动 = 49 个文件、12429 行新增 / 163 行删（文本部分；另有三份二进制素材：291,120 字节的字库、
-  445,568 字节的星轨钟面底图和 16,125 字节的相册台架测试 JPEG）（`muse-carpet.patch`，20,050 行 / 1,090,918 字节，
+- 我们的全部改动 = 49 个文件、12456 行新增 / 164 行删（文本部分；另有三份二进制素材：298,572 字节的字库、
+  445,568 字节的星轨钟面底图和 16,125 字节的相册台架测试 JPEG）（`muse-carpet.patch`，20,012 行 / 1,089,411 字节，
   `git diff --binary` 打的，三份二进制在里面都是 base85 段。）
   这两个数字每次重打 patch 都要跟着改，别信上一版留下的 —— 这一组是 2026-12-05（11-28 三项 P0 根修 + 11-30 导航页/
   滑窗重设计 + 11-30 复测夜 muse_serial 栈溢出修复 + 12-01 相册入口修复：氛围轮换收敛成 时钟↔相册、
@@ -59,9 +59,12 @@ CST9217 触摸、ES8311+NS4150B、16MB flash + 8MB octal PSRAM）。
   12-07（晚）UX 四问题整改：主页横滑改回 B 原语义（左滑→设置格/右滑→时钟固定落时钟，1b1158d 的
   对调按 owner 实测反馈撤回）、设置页中文上 carpet 档（`carpet_page_zh_font` 惰性 22/28 tiny_ttf，
   子集多路径扫描纳入设置页字表、值位 130→110 让位行名）、三按钮说明行改「下面的按钮换手机上的卡片」，
-  详见 carpet-sat-demo/docs/SCREEN-UX-FIX-2026-12-07.md）
+  详见 carpet-sat-demo/docs/SCREEN-UX-FIX-2026-12-07.md）；
+  12-08 车载/亲子页底三按钮+说明行拍板删除：屏侧不再发 card_next/card_auto（协议名与
+  SchemaDriftTest 口径一字未改），`>click` 台架口只认 poke/detail，
+  详见 carpet-sat-demo/docs/SCREEN-UX-FIX-2026-12-07.md §④拍板后续）
   在本机实读的；SHA-256
-  `c3b54c0d02232479a629ef9fb2e7fc61049f18ec3c0399a0952938979d55df18`。
+  `14d0aa2c2ca7c0e8b1e04afb3129c5dd070e2f4ab7d5d945b237a1407ff65c4c`。
   **这一版 snapshot 打的时候 owner 正在本机并行改同一棵树**（muse_input.c / muse_settings_ui.c/.h /
   muse_chat.c / carpet_page.c 等都有 12-04/05 的进行中改动），表里的数字按打 patch 那一刻实读，
   owner 收尾后再重打会再变，别拿这版当他们的定稿。
@@ -886,6 +889,27 @@ CST9217 触摸、ES8311+NS4150B、16MB flash + 8MB octal PSRAM）。
     ④三按钮说明行默认文案「手机显示 —」→「下面的按钮换手机上的卡片」（按钮字面保持四字，
     R2 §A3.2 说明行方案落地）。muse_menu 弹层 16px 未动（待拍板）。
     详见 carpet-sat-demo/docs/SCREEN-UX-FIX-2026-12-07.md。
+  - 2026-12-08 **车载/亲子页底三按钮+说明行拍板删除**（owner 拍板：场景页底部「上一张/下一张/恢复自动」
+    三按钮直接删，12-07 加的说明行「下面的按钮换手机上的卡片」一并删——屏侧不再有这类控件，
+    切卡回归手机单侧决定；App 侧只是 card_next/card_auto 的接收方，不动）。
+    落地：`build_card_bar`/`do_btn`/`on_btn_clicked` 整删、`BTN_W` 宏清；PF_CARD_BAR 副行只剩
+    「手机显示：X」状态镜像兼 poke 回执位（apply 每帧刷、note_text 回执优先，原样保留）；
+    `>click` 台架口只认 poke/detail（prev/next/auto 解析处回
+    「@click 只认 poke / detail（prev/next/auto 已随三按钮废止 2026-12-08）」）；详情屏「戳一下」保留；
+    协议层 `CMD_NAMES` 的 card_next/card_auto/poke 名字与 SchemaDriftTest 口径一字未改——屏侧只是不再发送，
+    cmd_task 的 args(dir) 构造保留（协议机制）。编译 IDF_RC=0（bin 4,132,864B，与删前同尺寸——净删
+    ~2KB 代码 4KB 页对齐后未变；bin 内 grep：说明句 0 处 / 新台架口提示 1 处 / card_next 协议名 1 处；
+    app 槽 4,194,304B 余 61,440B=1.46%），刷机 COM8 Hash verified / 退出码 0。
+    回归 `swipe_home_regress.py` **35/35 全 PASS**（页面栈八拍板矩阵 + SOS 冻结/解冻 + 场景环四卡 +
+    photo 翻图收尾，0 失败）、`sos_freeze_regress.py` **6/6 全 PASS**；`>click prev`/`>click next`
+    当场回废止提示、`>click poke` 走真点击同一条路（`send poke: ESP_FAIL` = 台架无手机断链预期）。
+    实拍 vehicle/kids（`shot_delbtn.py`，11/12 两张 + serial 留档）：页底原三按钮区**空白**，
+    只剩一行居中副行（「手机显示：—」），与删前 `03_vehicle.png` 同口径 ASCII 对照确认。
+    重打 patch（上一版 20,050 行 / 12,494+ / SHA `0cb215499…` 是 12-07（晚）四问题整改那轮的口径，
+    commit 4f13ae3）：
+    **49 文件 / 12,456+ / 164- / 20,012 行 / 1,089,411 字节**，`verify_carpet_patch.py`
+    `git apply: OK (49 sections)` / **`byte-compare: 49/49 identical`**，
+    SHA-256 `14d0aa2c2ca7c0e8b1e04afb3129c5dd070e2f4ab7d5d945b237a1407ff65c4c`。
 
 `CONFIG_MUSE_CARPET_CARDS=n` 时行为与上游逐条等价（圆点偏移公式、`settings` 判定都逐式对过），
 所以这一版可以随时退回"就是官方固件"。
@@ -1156,8 +1180,9 @@ hold 到期把脸收回 idle，下一帧 `state`（≤1 秒）再把"担心"补�
 `ESP_ERR_INVALID_ARG`：`sos_press / sos_cancel / track_pull / set_demo_mode / set_fence /
 reboot_ui / card_next / card_auto / poke / page_report`。
 
-- `card_next` 的 `args.dir = ±1`、`poke` 是单击 —— **屏这边已经接上了**（2026-11-04 这一轮）：
-  带按钮那两页（车载/亲子）页底三个按钮是 上一张=`card_next dir=-1` / 下一张=`card_next dir=+1` / 交回=`card_auto`；
+- `card_next` 的 `args.dir = ±1`、`poke` 是单击 —— **屏侧发送入口已于 2026-12-08 随页底三按钮拍板删除**
+  （车载/亲子页底的 上一张/下一张/恢复自动 三按钮+说明行整删，切卡回归手机单侧决定）；
+  `card_next`/`card_auto` 名字仍留在 schema 白名单（协议层不动），只是屏侧不再发；
   `poke` 现在挂在**第 3 层明细页**那颗「戳一下」上（第 2 层的行点了是翻页，不是戳屏 —— 一层只干一件事）。
   屏只发**请求**，服务端不许收到"屏自己挑了张卡"这种东西 —— 屏上不出现 `card_set` 这条命令，
   也永远不要加（`ScreenLink.kt` 里那句"没有 card_set 是故意的"是同一件事）。
@@ -1618,9 +1643,10 @@ App 侧配套要改的四条（发帧、partial WakeLock、退出别停服务、
 4. 串口 60 秒内没有 `Guru meditation` / `abort()`，且能看到 `hello` 发出去
    （`screen_link` 的日志 tag 就是 `screen_link`；11-05 起它自己也会打一行 `ws 断开/未接通…`，
    不再只有 `websocket_client` 那个错露头 —— 以前那份静默害我把"任务没建起来"当成"在撞防火墙"）。
-5. **页上的东西按得动**：手按"下一张"两下，串口 `>carpet` 的 `sent` 要跟着涨、
-   `last=card_next`，并且第二行"在画 X"在两秒内换掉（这条要服务端接得住，见 §5.5）。
-   按三张状态卡任意一张 = 发 `poke`，`sent` 同样要涨。
+5. **页上的东西按得动**：第 3 层明细页按「戳一下」，串口 `>carpet` 的 `sent` 要跟着涨、
+   `last=poke`，并且第二行"在画 X"在两秒内换掉（这条要服务端接得住，见 §5.5）。
+   （页底三按钮 2026-12-08 拍板删除，原「手按下一张两下 `last=card_next`」口径随之作废；
+   台架 `>click prev|next|auto` 也不再解析，只认 poke / detail。）
 
 ### 9.1 同一天的傍晚：他挑出来三件事，都改了
 

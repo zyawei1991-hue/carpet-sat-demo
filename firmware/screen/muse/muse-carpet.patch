@@ -12531,10 +12531,10 @@ index 0000000..a5026ef
 +void carpet_nav_dump(void);
 diff --git a/esp32/components/muse/carpet/carpet_page.c b/esp32/components/muse/carpet/carpet_page.c
 new file mode 100644
-index 0000000..2b780b2
+index 0000000..bf75edc
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_page.c
-@@ -0,0 +1,2617 @@
+@@ -0,0 +1,2579 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -12734,7 +12734,6 @@ index 0000000..2b780b2
 +#define COL_W      SC(300)
 +#define ROW_H      SC(52)
 +#define BTN_H      SC(44)
-+#define BTN_W      SC(92)   /* 三个并一排 276，余 24 分给两道间隙 */
 +#define TITLE_H    SC(34)
 +#define SUB_H      SC(26)
 +#define GAP        SC(6)
@@ -12834,7 +12833,7 @@ index 0000000..2b780b2
 +#define MAX_ROWS 5
 +
 +/* 每页的结构：标题（L1 没有）+ 条目 + 一条副行。副行有三种身份，见下面 sub_* 的注释。 */
-+#define PF_CARD_BAR   0x01   /* 底部那三个按钮：动的是手机上的卡片 */
++#define PF_CARD_BAR   0x01   /* 副行是手机卡片状态镜像（页底三按钮 2026-12-08 拍板删除，flag 名留作历史） */
 +#define PF_SUB_STATIC 0x02   /* 副行是写死的一句话，不参与每帧更新 */
 +#define PF_GRID       0x04   /* L1：画的是场景宫格，不是条目列表（rows 用不上） */
 +#define PF_COMPACT    0x08   /* 四行功能页：缩小行高和列间距，仍留在圆内 */
@@ -13909,7 +13908,6 @@ index 0000000..2b780b2
 +}
 +
 +static void do_poke(void);
-+static void do_btn(int idx);
 +
 +static void on_poke_clicked(lv_event_t *e)
 +{
@@ -13929,27 +13927,11 @@ index 0000000..2b780b2
 +    if (s_detail) detail_refresh();   /* 立刻见字样，不等下一个 tick */
 +}
 +
-+static void do_btn(int idx)
-+{
-+    if (idx < 2) carpet_link_send("card_next", idx == 0 ? -1 : 1);
-+    else         carpet_link_send("card_auto", 0);
-+    carpet_link_view_t v;
-+    carpet_link_view(&v);
-+    note_begin(v.linked, "正在发给手机…",
-+               idx == 2 ? "已发 · 手机改回自动翻" : "已发 · 等卡片变",
-+               "没连上手机 · 这条没发出去");
-+}
-+
-+static void on_btn_clicked(lv_event_t *e)
-+{
-+    /* 下标就是屏幕上的顺序，也对应契约的三条：0 上一张 1 下一张 2 恢复自动 */
-+    do_btn((int)(intptr_t)lv_event_get_user_data(e));
-+}
-+
-+/* `>click prev|next|auto|poke|detail`：串口立记号，tick 里走和真手指同一条路
-+ * （do_btn/do_poke/detail_open）。称的是"按下之后的处理中/结果反馈"那段 ——
-+ * 断链时它必须当场印失败句，detail 用来把「戳一下」那一屏摆进取景框。 */
-+static volatile int s_bench_click;   /* 0 无；1..5 = prev/next/auto/poke/detail */
++/* `>click poke|detail`：串口立记号，tick 里走和真手指同一条路（do_poke/detail_open）。
++ * 称的是"按下之后的处理中/结果反馈"那段 —— 断链时它必须当场印失败句，
++ * detail 用来把「戳一下」那一屏摆进取景框。prev/next/auto 三个名字随页底
++ * 三按钮一并废止（owner 2026-12-08 拍板删除），解析处已不再收这三个词。 */
++static volatile int s_bench_click;   /* 0 无；4 = poke 5 = detail */
 +void carpet_page_bench_click(int idx)
 +{
 +    s_bench_click = idx + 1;
@@ -14084,30 +14066,9 @@ index 0000000..2b780b2
 +    return box;
 +}
 +
-+/* 卡片那一排按钮：只有真的会动手机卡片的页才有。 */
-+static void build_card_bar(lv_obj_t *col)
-+{
-+    static const char *const btn_text[3] = { "上一张", "下一张", "恢复自动" };
-+    lv_obj_t *bar = lv_obj_create(col);
-+    lv_obj_remove_style_all(bar);
-+    lv_obj_set_size(bar, lv_pct(100), BTN_H);
-+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_SCROLLABLE);
-+    lv_obj_remove_flag(bar, LV_OBJ_FLAG_CLICKABLE);   /* 纯容器，见 make_card 那条注释 */
-+    lv_obj_set_flex_flow(bar, LV_FLEX_FLOW_ROW);
-+    lv_obj_set_flex_align(bar, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-+    for (int i = 0; i < 3; i++) {
-+        lv_obj_t *b = lv_button_create(bar);
-+        lv_obj_remove_style_all(b);
-+        lv_obj_set_size(b, BTN_W, BTN_H);
-+        lv_obj_set_style_radius(b, SC(18), 0);
-+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-+        lv_obj_set_style_bg_color(b, lv_color_hex(COLOR_CARD), 0);
-+        lv_obj_set_style_bg_color(b, lv_color_hex(COLOR_CARD_PRESSED), LV_STATE_PRESSED);
-+        lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
-+        lv_obj_center(make_label(b, s_small, COLOR_ACCENT, btn_text[i]));
-+        lv_obj_add_event_cb(b, on_btn_clicked, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-+    }
-+}
++/* 卡片那一排按钮已随 owner 2026-12-08 拍板删除（上一张/下一张/恢复自动 +
++ * 说明行）：切卡回归手机单侧决定，屏侧不再发 card_next/card_auto —— 协议层
++ * CMD_NAMES 里的名字原样保留（SchemaDriftTest 口径），只是屏侧不再有发送入口。 */
 +
 +/* 钟面（氛围层第一页）：一块大数字时:分 + 日期 + 下次过境，压在星轨背景图上。整列居中。
 + * 三行直接挂 flex 列、按各自行高占位（76px 那档行高约 110，22px 约 32），总高约
@@ -14776,8 +14737,8 @@ index 0000000..2b780b2
 +    lv_obj_set_flag(root, LV_OBJ_FLAG_HIDDEN, true);
 +}
 +
-+/* 场景页（L2）从上到下：返回、标题、条目、（要的话）"手机显示：X"+ 三个按钮。
-+ * L1 不走这里，它有自己的宫格。 */
++/* 场景页（L2）从上到下：返回、标题、条目、（要的话）"手机显示：X"副行。
++ * 页底三按钮 2026-12-08 拍板删除。L1 不走这里，它有自己的宫格。 */
 +static void build_page(int pg, lv_obj_t *col)
 +{
 +    const page_def_t *d = &PAGE_DEFS[pg];
@@ -14788,12 +14749,11 @@ index 0000000..2b780b2
 +    make_label(make_band(col, TITLE_H), s_big, COLOR_TEXT, d->title);
 +    build_rows(col, d, pl);
 +    if (d->flags & PF_CARD_BAR) {
-+        /* 这一行是那三个按钮的上下文兼回执位：它们切的是手机上那张卡，不是这一页。
-+         * 默认那句把按钮的作用一次说破（owner 实测「上一张/下一张」不知道是谁的
-+         * 上一张）；回执三态（note_begin）来了再盖掉它。 */
-+        pl->sub.label = make_label(make_band(col, SUB_H), s_small, COLOR_DIM, "下面的按钮换手机上的卡片");
-+        snprintf(pl->sub.shown, sizeof pl->sub.shown, "下面的按钮换手机上的卡片");
-+        build_card_bar(col);
++        /* 副行只剩手机卡片状态镜像（每帧 apply 刷「手机显示：X」）与回执位。
++         * 原默认说明句「下面的按钮换手机上的卡片」随三按钮一并删除
++         * （owner 2026-12-08 拍板）——空串起步，露页第一帧 apply 就补上状态。 */
++        pl->sub.label = make_label(make_band(col, SUB_H), s_small, COLOR_DIM, "");
++        pl->sub.shown[0] = '\0';
 +    } else if (d->flags & PF_SUB_STATIC) {
 +        pl->sub.label = make_label(make_band(col, SUB_H), s_small, COLOR_DIM, GALLERY_NOTE);
 +        snprintf(pl->sub.shown, sizeof pl->sub.shown, "%s", GALLERY_NOTE);
@@ -14943,15 +14903,17 @@ index 0000000..2b780b2
 +    carpet_link_face_tick();
 +    if (urgent_tick()) return;
 +
-+    /* 台架点击：在这吃记号，和真手指共用 do_btn/do_poke，同一拍就把反馈字样画上。 */
++    /* 台架点击：在这吃记号，和真手指共用 do_poke，同一拍就把反馈字样画上。
++     * 1..3（prev/next/auto）随三按钮 2026-12-08 拍板废止：记号落空即弃。 */
 +    int bc = s_bench_click;
 +    if (bc) {
 +        s_bench_click = 0;
 +        if (bc == 5) {
 +            if (s_pg == PG_VEHICLE || s_pg == PG_KIDS || s_pg == PG_AVATAR)
 +                detail_open(&PAGE_DEFS[s_pg].rows[0]);
-+        } else if (bc == 4) do_poke();
-+        else                do_btn(bc - 1);
++        } else if (bc == 4) {
++            do_poke();
++        }
 +    }
 +
 +    /* 守护灯点跟未读走：这半截在 s_tile 判断之前，脸那格露着时也要刷。
@@ -15110,8 +15072,8 @@ index 0000000..2b780b2
 +            set_line(&pl->sub, "已接入", COLOR_ACCENT);   /* 契约号只在串口日志里（carpet_link 的 linked 那行） */
 +        }
 +    } else if (d->flags & PF_CARD_BAR) {
-+        /* 这一行是那三个按钮的上下文兼回执位：平时说手机在翻哪张卡，
-+         * 按下后的 2.5 秒里说「正在发/已发/没发出去」。 */
++        /* 副行是手机卡片状态镜像兼回执位：平时说手机在翻哪张卡，>click poke
++         * 之后的 2.5 秒里说「正在发/已发/没发出去」（页底三按钮已删，2026-12-08）。 */
 +        int note_color = 0;
 +        const char *note = note_text(&note_color);
 +        if (note) {
@@ -15154,10 +15116,10 @@ index 0000000..2b780b2
 +#endif /* CONFIG_MUSE_CARPET_CARDS */
 diff --git a/esp32/components/muse/carpet/carpet_page.h b/esp32/components/muse/carpet/carpet_page.h
 new file mode 100644
-index 0000000..120b22e
+index 0000000..42323a6
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_page.h
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,95 @@
 +/*
 + * 场景页（L1 选场景 / L2 场景 / L3 功能详情）住在 muse_ui.c 建的那格 tile 里。
 + *
@@ -15231,8 +15193,9 @@ index 0000000..120b22e
 + * 和点一张场景卡同一条路。串口任务只写一个整数，落地在 LVGL 任务里。 */
 +void carpet_page_scene_bench(int n);
 +
-+/* `>click` 台架口：0 prev / 1 next / 2 auto / 3 poke / 4 detail——串口立记号，
-+ * tick 里走和真手指同一条 do_btn/do_poke/detail_open，用来实拍「按下→处理中→结果」。 */
++/* `>click` 台架口：3 poke / 4 detail（0 prev / 1 next / 2 auto 已随页底三按钮
++ * 2026-12-08 拍板废止，解析处不再收）——串口立记号，
++ * tick 里走和真手指同一条 do_poke/detail_open，用来实拍「按下→处理中→结果」。 */
 +void carpet_page_bench_click(int idx);
 +
 +/* `>touch` 台架口：回读真触摸 indev 的解析结果（类型/模式/state/point）+ 手势互斥闸。
@@ -16389,7 +16352,7 @@ index 677df36..0978684 100644
          strlcpy(out->detail, "Connects when you talk", sizeof(out->detail));
      }
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..49e0b09 100644
+index 7c579bb..bbd88b4 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -48,6 +48,29 @@
@@ -16629,7 +16592,7 @@ index 7c579bb..49e0b09 100644
  /*
   * Console-only commands; false for setup commands. Their buffers are taken
   * per command: without PSRAM, static ones would hold internal RAM for good.
-@@ -892,6 +1014,512 @@ static bool console_command(char *line, bool whole)
+@@ -892,6 +1014,511 @@ static bool console_command(char *line, bool whole)
          }
          return true;
      }
@@ -16951,16 +16914,15 @@ index 7c579bb..49e0b09 100644
 +        }
 +        return true;
 +    }
-+    /* `>click prev|next|auto|poke|detail`：给卡片条那三颗、详情的「戳一下」立记号，
-+     * tick 里走和真手指同一条 do_btn/do_poke —— 实拍「按下→处理中→结果」的反馈三段。 */
++    /* `>click poke|detail`：给详情的「戳一下」立记号，tick 里走和真手指同一条
++     * do_poke —— 实拍「按下→处理中→结果」的反馈三段。prev/next/auto 三个名字
++     * 随页底三按钮一并废止（owner 2026-12-08 拍板删除），不再解析。 */
 +    if (!strncmp(line, "click", 5) && (line[5] == '\0' || line[5] == ' ')) {
 +        const char *rest = line + 5;
 +        while (*rest == ' ') rest++;
-+        int idx = !strcmp(rest, "prev") ? 0 : !strcmp(rest, "next") ? 1 :
-+                  !strcmp(rest, "auto") ? 2 : !strcmp(rest, "poke") ? 3 :
-+                  !strcmp(rest, "detail") ? 4 : -1;
++        int idx = !strcmp(rest, "poke") ? 3 : !strcmp(rest, "detail") ? 4 : -1;
 +        if (idx < 0) {
-+            printf("@click 只认 prev / next / auto / poke / detail\n");
++            printf("@click 只认 poke / detail（prev/next/auto 已随三按钮废止 2026-12-08）\n");
 +        } else {
 +            carpet_page_bench_click(idx);
 +            printf("@click %s 已记，tick 走真点击同一条路\n", rest);
@@ -17142,7 +17104,7 @@ index 7c579bb..49e0b09 100644
      bool reset = !strcmp(line, "power.reset");
      if (reset || !strcmp(line, "power")) {
          if (reset) {
-@@ -926,6 +1554,12 @@ static bool console_command(char *line, bool whole)
+@@ -926,6 +1553,12 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_page(!strcmp(line, "ui=settings"));
          return true;
      }
@@ -17155,7 +17117,7 @@ index 7c579bb..49e0b09 100644
      if (!strncmp(line, "ui.settings=", 12)) {
          if (muse_settings_ui_bench_open(line + 12)) {
              muse_ui_bench_page(true);
-@@ -935,6 +1569,10 @@ static bool console_command(char *line, bool whole)
+@@ -935,6 +1568,10 @@ static bool console_command(char *line, bool whole)
          }
          return true;
      }
@@ -17166,7 +17128,7 @@ index 7c579bb..49e0b09 100644
  #endif
      if (!strncmp(line, "face=", 5)) {
          set_face(line + 5);
-@@ -1020,7 +1658,7 @@ esp_err_t muse_input_start(QueueHandle_t queue)
+@@ -1020,7 +1657,7 @@ esp_err_t muse_input_start(QueueHandle_t queue)
          return ESP_FAIL;
      }
      /* Bench-test and setup console; the input still works if it can't start. */
@@ -17175,7 +17137,7 @@ index 7c579bb..49e0b09 100644
      return ESP_OK;
  }
  
-@@ -1028,3 +1666,8 @@ void muse_input_request_power_off(void)
+@@ -1028,3 +1665,8 @@ void muse_input_request_power_off(void)
  {
      s_power_off_requested = true;
  }
