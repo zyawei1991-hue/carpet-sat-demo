@@ -5,8 +5,9 @@ import java.util.Properties
 
 plugins {
     id("com.android.application")
-    kotlin("android")
-    // Room 注解处理。KSP 版本锁在根 build.gradle.kts，跟 Kotlin 1.9.24 配对
+    // AGP 9 起内置 Kotlin（kotlin-android 插件与新 DSL 不兼容，已移除），KGP 版本随 AGP（2.2.10）
+    kotlin("plugin.compose")
+    // Room 注解处理。KSP 版本锁在根 build.gradle.kts（2.2.10-2.0.2，KSP2）
     id("com.google.devtools.ksp")
 }
 
@@ -23,7 +24,13 @@ plugins {
  */
 android {
     namespace = "com.carpet.satdemo.app"
-    compileSdk = 34
+    // Compose 1.13/foundation 1.13 的 AAR 元数据要求 compileSdk 37.1+（37.2 含 QPR2 接口）。
+    // AGP 9 的 minor 版 DSL：装的是 platforms/android-37.2，首次构建会自动拉
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
     defaultConfig {
         applicationId = "com.carpet.satdemo.app"
         // 星历 SDK 要 26（基础通信 SDK 只要 24），装到 24/25 上是 native 库起不来，不是少个功能
@@ -155,24 +162,18 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "17"
-    }
+    // AGP 9 内置 Kotlin 不再挂 kotlinOptions DSL；jvmTarget 跟 compileOptions 的 17 对齐
 
     /**
      * §5.2 的技术选型：**Jetpack Compose + Material 3，深色为默认**（车载夜间是主场景）。
      * 之前这一版 App 是纯代码搭的 View —— 那是演示控制台的形状，不是产品的形状。
-     * Compose 编译器扩展的版本号**和 Kotlin 版本绑死**（1.9.24 → 1.5.14），
-     * 升 Kotlin 必须一起来这里改，否则报的是"compose compiler version not compatible"这种最难猜的错。
+     * Kotlin 2.0+ 的 Compose 编译器并进 Kotlin 发布流（org.jetbrains.kotlin.plugin.compose），
+     * 版本跟 Kotlin 一致，composeOptions DSL 已废除。
      */
     buildFeatures {
         compose = true
         // 上面 defaultConfig 里的 buildConfigField 靠它生成 BuildConfig
         buildConfig = true
-    }
-
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.14"
     }
 
     packaging {
@@ -241,7 +242,7 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
 
     // §5.2 选型：Compose + Material 3。BOM 统一版本，别在单个 artifact 上写版本号（写了也不生效）
-    implementation(platform("androidx.compose:compose-bom:2024.05.00"))
+    implementation(platform("androidx.compose:compose-bom:2026.11.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     // 按压反馈的颜色住在这个包里（material3 1.2.1 只是运行时依赖它，编译期拿不到）。
@@ -271,7 +272,7 @@ dependencies {
      * 静默跳过的测试看起来和全绿一模一样，是最坏的一种假阳性。
      */
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.robolectric:robolectric:4.12.1")
+    testImplementation("org.robolectric:robolectric:4.17")
     testImplementation("androidx.test:core:1.5.0")
     testImplementation("androidx.test.ext:junit:1.1.5")
     testImplementation("androidx.compose.ui:ui-test-junit4")
@@ -322,22 +323,27 @@ val verifyApkAndroidCompat by tasks.registering {
     doLast {
         val apk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk").get().asFile
         require(apk.exists()) { "还没有 debug 包可查：先跑 :app:assembleDebug" }
-        val jar = File(android.sdkDirectory, "platforms/android-${android.compileSdk}/android.jar")
+        // AGP 9 新 DSL 摘掉了 sdkDirectory；SDK 路径直接读 local.properties（这台机器的 sdk.dir 在那儿）
+        val sdkRoot = runCatching {
+            Properties().apply { rootProject.file("local.properties").inputStream().use { load(it) } }
+                .getProperty("sdk.dir") ?: System.getenv("ANDROID_HOME") ?: ""
+        }.getOrDefault("")
+        val jar = File(sdkRoot, "platforms/android-${android.compileSdk}/android.jar")
         require(jar.exists()) { "找不到 $jar —— 它是这条核验的对照组，缺它就是没查" }
         val script = rootProject.file("tools/dex_vs_android.py")
+        // Gradle 9 摘掉了 Project.exec，改走 ProcessBuilder（语义不变：探测失败不算过，只喊出来）
         // 没 python 的机器（CI、别人笔记本）上不能把出包顶死，但必须喊出来，不能让"跳过"长得像"通过"
         val py = listOf("python", "python3", "py").firstOrNull { name ->
             runCatching {
-                project.exec {
-                    commandLine(name, "--version")
-                    standardOutput = ByteArrayOutputStream()
-                }
+                ProcessBuilder(name, "--version").redirectErrorStream(true).start()
+                    .waitFor() == 0
             }.isSuccess
         }
         if (py == null) {
             logger.warn("!! 这台机器上没有 python，APK↔android.jar 的核验**没跑**。别把它当成过了。")
         } else {
-            project.exec { commandLine(py, script.absolutePath, apk.absolutePath, jar.absolutePath) }
+            ProcessBuilder(py, script.absolutePath, apk.absolutePath, jar.absolutePath)
+                .inheritIO().start().waitFor()
         }
     }
 }

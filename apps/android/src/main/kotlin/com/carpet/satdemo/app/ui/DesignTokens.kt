@@ -1,10 +1,10 @@
 package com.carpet.satdemo.app.ui
 
-import androidx.compose.material.ripple.LocalRippleTheme
-import androidx.compose.material.ripple.RippleAlpha
-import androidx.compose.material.ripple.RippleTheme
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
@@ -242,13 +242,9 @@ object Type {
  * 出现满屏就等于哪儿都没有重点（taste-skill app-screens §13）。
  * 换成一档很淡的白：它的作用是"我按到了"，不是"这是什么品牌"。
  */
-internal object InkRippleTheme : RippleTheme {
-    @Composable
-    override fun defaultColor(): Color = Color.White
-
-    @Composable
-    override fun rippleAlpha(): RippleAlpha = RippleAlpha(0.12f, 0.10f, 0.10f, 0.08f)
-}
+// Compose 1.13 把 RippleTheme 升成了 ERROR 弃用（新 ripple 走 IndicationNodeFactory，性能更好）。
+// 语义照旧：很淡的白=「我按到了」，不是品牌色。新 API 的强度直接由颜色 alpha 表达
+internal val InkRipple: IndicationNodeFactory = ripple(color = Color.White.copy(alpha = 0.12f))
 
 /**
  * @param liveMotion **循环类动效的总闸**（呼吸、微光、待机的缓慢起伏）。
@@ -284,7 +280,7 @@ fun CarpetTheme(liveMotion: Boolean = false, content: @Composable () -> Unit) {
                 error = Ink.Alert,
             ),
         ) {
-            CompositionLocalProvider(LocalRippleTheme provides InkRippleTheme) { content() }
+            CompositionLocalProvider(LocalIndication provides InkRipple) { content() }
         }
     }
 }

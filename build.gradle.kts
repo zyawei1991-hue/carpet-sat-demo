@@ -1,10 +1,12 @@
 plugins {
     base
-    kotlin("jvm") version "1.9.24" apply false
-    kotlin("android") version "1.9.24" apply false
-    kotlin("plugin.serialization") version "1.9.24" apply false
-    id("com.android.application") version "8.5.0" apply false
-    // Room 的注解处理器走 KSP（对 Kotlin 1.9.24 的配套版本是 1.0.20）。版本对齐有讲究：
-    // KSP 的前半段必须是 Kotlin 插件版本，错一位就是编译期找不到符号
-    id("com.google.devtools.ksp") version "1.9.24-1.0.20" apply false
+    // 12-09 工具链升级（方案 A）：Kotlin 2.2.10（AGP 9.4 内置 Kotlin 捆绑的就是这个版本），
+    // AGP 9.4.0（max API 37，material3 1.5/Compose 1.13 要 compileSdk 37），Gradle 9.6.1。
+    kotlin("jvm") version "2.2.10" apply false
+    kotlin("plugin.serialization") version "2.2.10" apply false
+    // Compose 编译器自 Kotlin 2.0 起并进 Kotlin 发布流，版本跟 Kotlin 一致，不再有 1.5.x 那套对照表
+    kotlin("plugin.compose") version "2.2.10" apply false
+    id("com.android.application") version "9.4.0" apply false
+    // Room 的注解处理器走 KSP2（2.3.x 起版本号不再绑 Kotlin）。AGP 9/Kotlin 2.3+ 下 KSP1 不可用
+    id("com.google.devtools.ksp") version "2.2.10-2.0.2" apply false
 }

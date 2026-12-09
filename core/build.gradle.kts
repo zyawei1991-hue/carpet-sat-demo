@@ -1,6 +1,6 @@
 plugins {
-    kotlin("jvm") version "1.9.24"
-    kotlin("plugin.serialization") version "1.9.24"
+    kotlin("jvm") version "2.2.10"
+    kotlin("plugin.serialization") version "2.2.10"
 }
 
 version = "0.1.0"
@@ -12,7 +12,7 @@ java {
 }
 
 dependencies {
-    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
+    api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     api("org.java-websocket:Java-WebSocket:1.5.6")
     api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.8.1")
     // HTTP 传输统一走 OkHttp（THIRD-PARTY.md 有记账）。Android 自带，桌面彩排台跟手机同一条代码

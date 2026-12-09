@@ -10,7 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.ripple.LocalRippleTheme
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -122,12 +122,12 @@ class FeedbackStatesRenderTest {
         var themed: Any? = null
         var unthemed: Any? = null
         compose.setContent {
-            unthemed = LocalRippleTheme.current
-            CarpetTheme { themed = LocalRippleTheme.current }
+            unthemed = LocalIndication.current
+            CarpetTheme { themed = LocalIndication.current }
         }
         compose.waitForIdle()
-        assertTrue("CarpetTheme 没接管 ripple：$themed", themed === InkRippleTheme)
-        assertTrue("没套主题时读到的是 Material 默认，说明上面那条是被 CarpetTheme 换掉的", unthemed !== InkRippleTheme)
+        assertTrue("CarpetTheme 没接管 ripple：$themed", themed === InkRipple)
+        assertTrue("没套主题时读到的是 Material 默认，说明上面那条是被 CarpetTheme 换掉的", unthemed !== InkRipple)
     }
 
     private fun shoot(name: String) {
