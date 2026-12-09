@@ -1,6 +1,7 @@
 package com.carpet.satdemo.core.ai
 
 import com.carpet.satdemo.core.vehicle.Reading
+import com.carpet.satdemo.core.vitals.VitalReading
 import kotlinx.serialization.Serializable
 
 /**
@@ -80,6 +81,14 @@ data class SkillContext(
      * 每条读数自带的 `source` 会一起进表（示意/推算/你填的），假源的数不许被当成真源说出口。
      */
     val vehicle: List<Reading> = emptyList(),
+    /**
+     * 戒指体征读数。和 [vehicle] 同一条规矩：**不由宿主硬填**，由持有戒指的一方盖上来 ——
+     * 读数住在 App 的 VitalStore（彩排台没有戒指，就是空 list）。
+     *
+     * 只有 [com.carpet.satdemo.core.vitals.VitalSource.real] 的读数会被拼进事实表；
+     * 示意数字就算传进来也进不了发给模型的正文（RCS 记法那一道闸）。
+     */
+    val vitals: List<VitalReading> = emptyList(),
 )
 
 /** Skill 的取数结果。[fields] 是给模型的结构化上下文，也是日志与单测要比对的东西 */
