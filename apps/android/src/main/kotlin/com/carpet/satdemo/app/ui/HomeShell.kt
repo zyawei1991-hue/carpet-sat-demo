@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+
 package com.carpet.satdemo.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -38,6 +40,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -668,8 +671,18 @@ internal fun ThinkingBubble(modifier: Modifier = Modifier) {
                 .padding(horizontal = Grid.x12, vertical = Grid.Inner),
             verticalArrangement = Arrangement.spacedBy(Grid.x4),
         ) {
-            SkeletonBar(width = 132.dp, color = Ink.TextLow)
-            SkeletonBar(width = 76.dp, color = Ink.TextLow)
+            // 等模型的那一下换成 Expressive 波浪加载（12-09 小样）。单测里 LiveMotion=false，
+            // 仍走骨架条终态 —— 无限动画会挂死 waitForIdle（见 CarpetTheme 注释）
+            if (LocalLiveMotion.current) {
+                androidx.compose.material3.ContainedLoadingIndicator(
+                    modifier = Modifier.size(28.dp),
+                    containerColor = Color.Transparent,
+                    indicatorColor = Ink.TextMid,
+                )
+            } else {
+                SkeletonBar(width = 132.dp, color = Ink.TextLow)
+                SkeletonBar(width = 76.dp, color = Ink.TextLow)
+            }
         }
     }
 }

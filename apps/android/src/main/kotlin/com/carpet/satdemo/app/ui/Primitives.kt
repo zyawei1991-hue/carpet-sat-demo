@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+
 package com.carpet.satdemo.app.ui
 
 import android.provider.Settings
@@ -443,7 +445,17 @@ fun RowLine(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = Type.Body.copy(color = Ink.TextMid), modifier = Modifier.padding(end = Grid.x12))
-        if (warming) SkeletonBar(width = 56.dp)
+        if (warming) {
+            if (LocalLiveMotion.current) {
+                androidx.compose.material3.ContainedLoadingIndicator(
+                    modifier = Modifier.size(20.dp),
+                    containerColor = Color.Transparent,
+                    indicatorColor = Ink.TextMid,
+                )
+            } else {
+                SkeletonBar(width = 56.dp)
+            }
+        }
         else AnimatedContent(targetState = value, transitionSpec = { Motion.valueSwap(reduce) }, label = "line") { v ->
             Text(
                 v ?: NoValue,
@@ -1075,7 +1087,17 @@ fun ValueRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = Type.Caption.copy(lineHeight = 21.sp), modifier = Modifier.padding(end = Grid.x12))
-        if (warming) SkeletonBar(width = 56.dp)
+        if (warming) {
+            if (LocalLiveMotion.current) {
+                androidx.compose.material3.ContainedLoadingIndicator(
+                    modifier = Modifier.size(20.dp),
+                    containerColor = Color.Transparent,
+                    indicatorColor = Ink.TextMid,
+                )
+            } else {
+                SkeletonBar(width = 56.dp)
+            }
+        }
         else AnimatedContent(targetState = value, transitionSpec = { Motion.valueSwap(reduce) }, label = "value") { v ->
             Text(
                 v ?: NoValue,

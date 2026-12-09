@@ -2,7 +2,9 @@ package com.carpet.satdemo.app.ui
 
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -254,6 +256,7 @@ internal val InkRipple: IndicationNodeFactory = ripple(color = Color.White.copy(
  * 单测产出的截图仍是动效的**终态**（该在的位置、该亮的颜色都在），只是没有循环。
  * 一次性动效（入场、按压、切换、数值过渡）不吃这个闸，它们在单测里也跑完。
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun CarpetTheme(liveMotion: Boolean = false, content: @Composable () -> Unit) {
     // 系统的"移除动画"在这里进 CompositionLocal，只有这一处读设置。
@@ -265,7 +268,10 @@ fun CarpetTheme(liveMotion: Boolean = false, content: @Composable () -> Unit) {
         // ripple 的接管必须写在 MaterialTheme **里面**：它自己会再 provide 一枚
         // MaterialRippleTheme（默认色就是 colorScheme.primary），写在外面直接被它盖掉。
         // 这条由 FeedbackStatesRenderTest 钉住 —— 那种"看着改了、其实没生效"的改动没人会再看第二遍
-        MaterialTheme(
+        // M3 Expressive：MotionScheme.expressive 给所有 M3 组件上弹簧动效（空间弹簧 + 效果弹簧）。
+        // 色板/字阶/形状仍走上面的 Ink/Round/Type —— Expressive 只接管"怎么动"，不接管"长什么样"
+        MaterialExpressiveTheme(
+            motionScheme = MotionScheme.expressive(),
             colorScheme = darkColorScheme(
                 primary = Ink.Sat,
                 onPrimary = Color(0xFF061018),
