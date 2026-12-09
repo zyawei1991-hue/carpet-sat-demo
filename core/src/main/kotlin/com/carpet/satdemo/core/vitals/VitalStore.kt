@@ -8,13 +8,23 @@ package com.carpet.satdemo.core.vitals
  *
  * 线程约定：SDK 回调线程写、UI 线程读，所以内部用同步块，整份快照一起换。
  */
-class VitalStore {
+class VitalStore(
+    /** 持久化后端。默认只在内存里；App 层注入 [JsonFileVitalPersistence] 即落本地盘 */
+    private val persistence: VitalPersistence = NoopVitalPersistence,
+) {
 
     private val latest = LinkedHashMap<VitalKind, VitalReading>()
     private val listeners = ArrayList<(List<VitalReading>) -> Unit>()
 
     @Volatile
     private var snapshot: List<VitalReading> = emptyList()
+
+    init {
+        // 启动时把上次落库的快照读回台账。坏文件/没文件由 persistence 自己吞成空列表。
+        val restored = persistence.load()
+        restored.forEach { latest[it.kind] = it }
+        if (restored.isNotEmpty()) rebuildLocked()
+    }
 
     fun current(): List<VitalReading> = snapshot
 
@@ -68,9 +78,14 @@ class VitalStore {
     fun trustworthy(): List<VitalReading> = snapshot.filter { it.source.real }
 
     private fun publishLocked() {
-        // 顺序按枚举声明序固定：模型每次看到的字段顺序一致，便于比对
-        snapshot = VitalKind.entries.mapNotNull { latest[it] }
+        rebuildLocked()
+        persistence.save(snapshot)
         val shot = snapshot
         listeners.forEach { it(shot) }
+    }
+
+    /** 顺序按枚举声明序固定：模型每次看到的字段顺序一致，便于比对 */
+    private fun rebuildLocked() {
+        snapshot = VitalKind.entries.mapNotNull { latest[it] }
     }
 }
