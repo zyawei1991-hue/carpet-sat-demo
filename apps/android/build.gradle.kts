@@ -282,6 +282,10 @@ dependencies {
 
 tasks.withType<Test> {
     useJUnitPlatform()
+    // Robolectric 的 android-all jar 默认直连 Maven Central，这台机器拖死（jstack 实锤：fetchArtifact parking）。
+    // 走阿里云镜像；首次拉完落 ~/.m2 后面就快了
+    systemProperty("robolectric.dependency.repo.url", "https://maven.aliyun.com/repository/public")
+    systemProperty("robolectric.dependency.repo.id", "aliyun")
 }
 
 tasks.register("verifyCleartextPolicy") {
