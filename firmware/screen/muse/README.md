@@ -910,6 +910,34 @@ CST9217 触摸、ES8311+NS4150B、16MB flash + 8MB octal PSRAM）。
     **49 文件 / 12,456+ / 164- / 20,012 行 / 1,089,411 字节**，`verify_carpet_patch.py`
     `git apply: OK (49 sections)` / **`byte-compare: 49/49 identical`**，
     SHA-256 `14d0aa2c2ca7c0e8b1e04afb3129c5dd070e2f4ab7d5d945b237a1407ff65c4c`。
+  - 2026-12-10（晚）**音量下行 handler + 小羊肖恩海报开机画面**（12:11 用户投诉最后一环：手机音量键无效；
+    开机画面 owner 要求用肖恩海报——flash 表尾放独立分区，不占 app 槽）——
+    ①音量：carpet 侧 `audio_volume` handler 收 `{"pct":0~100}` → `muse_settings_set_volume(pct)`，
+    与 APP 1.29.51 协议（CommandType.audio_volume）对齐；台架四档 `>cmdtest audio_volume {"pct":N}`
+    每档「下行音量：N%」echo + `@linkbench ok=1` + `@audio cfg spk_on=1 vol=N` 回读逐档吻合
+    （100/60/30/0）、放音 verdict ESP_OK；听感（出声/静音）串口测不了，待现场耳朵复核。
+    ②开机画面：`partitions_muse.csv` 表尾挂 `logo` 分区（data/spiffs，0xB22000/0x80000=512KB，
+    表尾还剩 ~4.4MB，NVS 等原条目未动）；`carpet_page.c` splash 块——boot 时
+    `esp_partition_read` 一次进 PSRAM（434,312B）→ `lv_layer_top` 上 `lv_image` 铺满 466×466
+    （小端 RGB565，dsc 带 magic/stride）→ 停 3000ms → 400ms 淡出（opa COVER→TRANSP）→
+    delete+free；非 CLICKABLE 手势穿透；guard：已上屏/无分区/分区过小/非 466 屏一律跳过（纯装饰）。
+    blob `carpet_splash.rgb565` 是二进制**不入 patch**，作 flash 附件交付（D:/dev/tmp/），
+    新刷机链 `flash_carpet10.cmd`：先 esptool 写分区表+blob → `ESPTOOL_RC` 守卫 → `idf.py app-flash`。
+    编译 IDF_RC=0（bin 4,132,864B，Dec 10 21:05——splash 走独立分区不占 app 槽，余量 1.46% 不变；
+    bin 内运行时标记串 `splash:`/`下行音量`/`audio_volume` 全 grep 到），刷机 COM8
+    ESPTOOL_RC=0（Hash verified ×3，blob 顶部 0xFF 段 esptool 自动跳过=擦除态无损）+ IDF_RC=0。
+    新 bin 冒烟 `settings_gesture_regress.py` **8/8 全 PASS**（S2 手势闸/S3 投诉路径/S7 保留全过）。
+    splash 实拍（`splash_capture.py`，冻帧+serial 留档）：boot log「splash: 海报 434312 字节上屏，
+    停 3000ms 后淡出」复位后 2.38s；冻帧实拍 ASCII 透视=羊体羊毛亮团+双眼+底部片名行，与 blob 预览吻合
+    （按键须延迟 ~1.2s：「splash:」行打的是对象建好，首帧渲染在下一个 LVGL tick）；淡出后实拍=Muse
+    本脸无片名行=delete+free 干净。卡顿定性（口径同 12-09/12-10 权威对比）：SOS 动画像 band avg
+    7004us vs 6934us、per-KB 85 vs 84us、refresh 16.7ms=60Hz 满节拍、撕裂 0 vs 1 每千 band——
+    本次固件与上午全绿固件完全同级、无性能退化，卡顿感来自 TE 防撕裂等待+全帧重绘的机制成本（老问题）。
+    重打 patch（`rebuild_carpet_patch.py` PATHS 补 `muse_chat.c`/`muse_settings_ui.h` 两条，
+    对齐 README 手工命令的 49 sections 口径；上一版 14d0aa2c… 是 12-08 口径，commit 7334bbb）：
+    **49 文件 / 12,706+ / 164- / 20,262 行 / 1,103,076 字节**，`verify_carpet_patch.py`
+    `git apply: OK (49 sections)` / **`byte-compare: 49/49 identical`**，
+    SHA-256 `e73580d226393887ff3f505421212d618d271c41847a30be68e6cb22babaff3c`。
 
 `CONFIG_MUSE_CARPET_CARDS=n` 时行为与上游逐条等价（圆点偏移公式、`settings` 判定都逐式对过），
 所以这一版可以随时退回"就是官方固件"。

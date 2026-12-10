@@ -9480,10 +9480,10 @@ index 0000000..8bec4d4
 +#endif
 diff --git a/esp32/components/muse/carpet/carpet_link.c b/esp32/components/muse/carpet/carpet_link.c
 new file mode 100644
-index 0000000..b5ddf5e
+index 0000000..b76278f
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_link.c
-@@ -0,0 +1,1788 @@
+@@ -0,0 +1,1817 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -10459,6 +10459,20 @@ index 0000000..b5ddf5e
 +        queue_wake("ws wake");
 +        return true;
 +    }
++    if (cmd && strcmp(cmd, "audio_volume") == 0) {
++        /* APP 1.29.51 下行音量：args {pct:0~100}。存 settings（NVS 落盘 +
++         * listener 推给功放，muse_app.c on_setting），0~100 越界由
++         * muse_settings_set_volume 内部 clampi 兜住。不回 ack —— 与
++         * audio_chunk/photo_chunk 同口径，收没收到看屏侧这行日志。 */
++        const cJSON *pct = cJSON_GetObjectItemCaseSensitive(args, "pct");
++        if (!cJSON_IsNumber(pct)) {
++            ESP_LOGW(TAG, "audio_volume 缺 pct（args 应为 {\"pct\":0~100}）");
++            return false;
++        }
++        ESP_LOGI(TAG, "下行音量：%d%%", pct->valueint);
++        muse_settings_set_volume(pct->valueint);
++        return true;
++    }
 +    ESP_LOGW(TAG, "没听过这条下行指令：%s", cmd ? cmd : "(空)");
 +    return false;
 +}
@@ -11122,6 +11136,21 @@ index 0000000..b5ddf5e
 +    carpet_link_urgent_dump();
 +}
 +
++/* >cmdtest：把一条下行指令原样灌进 command_apply()，与 APP 发的 t=command 帧
++ * 同一条路（只差 ws 传输这一段）。args_json 传 NULL 或 JSON 文本。
++ * 例：>cmdtest audio_volume {"pct":30} —— 验 audio_volume handler 全链
++ * （command_apply → muse_settings_set_volume → NVS → listener → 功放），
++ * 出声/静音用 >audio <秒> 听+看 @audio cfg 的 vol= 回读。 */
++void carpet_link_bench_command(const char *cmd, const char *args_json)
++{
++    cJSON *args = (args_json && args_json[0]) ? cJSON_Parse(args_json) : NULL;
++    bool ok = command_apply(cmd, args);
++    cJSON_Delete(args);
++    printf("@linkbench cmd=%s args=%s ok=%d\n",
++           cmd ? cmd : "(空)", (args_json && args_json[0]) ? args_json : "-", (int)ok);
++    fflush(stdout);
++}
++
 +void carpet_link_bench_nav_off(void)
 +{
 +    if (!s_lock) return;
@@ -11274,10 +11303,10 @@ index 0000000..b5ddf5e
 +#endif /* CONFIG_MUSE_CARPET_CARDS */
 diff --git a/esp32/components/muse/carpet/carpet_link.h b/esp32/components/muse/carpet/carpet_link.h
 new file mode 100644
-index 0000000..4726da3
+index 0000000..d8053ab
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_link.h
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,234 @@
 +/*
 + * 车联（Screen-Link）在 Muse 里的启动闸门与状态存放。
 + *
@@ -11502,6 +11531,11 @@ index 0000000..4726da3
 + * >urgent 回读全屏提示，>urgent clear 走和屏上「知道了」相同的关闭口。 */
 +void carpet_link_bench_sos(const char *level);
 +void carpet_link_urgent_dump(void);
++
++/* 台架：>cmdtest <cmd> [args_json] 把一条下行指令原样灌进 command_apply()（与 APP 的
++ * t=command 帧同一条路，只差 ws 传输）。例：>cmdtest audio_volume {"pct":30}
++ * 验 audio_volume handler 全链；出声/静音配合 >audio <秒> 的 @audio cfg vol= 回读。 */
++void carpet_link_bench_command(const char *cmd, const char *args_json);
 +
 +/* 台架：>navtest 造 state.nav + 三帧 nav_shape，走真实 on_state/on_command（带 nojump 就不代跳页，
 + * 专称屏自己发现路线自动跳导航页）；>nav off 造 nav=null。 */
@@ -12531,10 +12565,10 @@ index 0000000..a5026ef
 +void carpet_nav_dump(void);
 diff --git a/esp32/components/muse/carpet/carpet_page.c b/esp32/components/muse/carpet/carpet_page.c
 new file mode 100644
-index 0000000..bf75edc
+index 0000000..cb1ecd3
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_page.c
-@@ -0,0 +1,2579 @@
+@@ -0,0 +1,2695 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -12566,6 +12600,7 @@ index 0000000..bf75edc
 +#include "carpet/carpet_nav.h"
 +#include "carpet/carpet_photo.h"
 +#include "esp_log.h"
++#include "esp_partition.h"      /* 开机海报：logo 分区（flash 尾巴）里读 */
 +#include "esp_timer.h"
 +#include "esp_lv_adapter_input.h"   /* esp_lv_adapter_touch_notify_interrupt：按住期间主动喂触摸读 */
 +#include "esp_jpeg_dec.h"        /* 小屏相册预解码：TJPGD 流式解码上压运行时缩放会整帧画黑 */
@@ -12573,6 +12608,7 @@ index 0000000..bf75edc
 +#include "muse_mem.h"
 +#include "muse_pixel.h"
 +#include "muse_settings.h"
++#include "muse_settings_ui.h"    /* muse_settings_ui_in_subpage()：设置具体项打开时横划不切页 */
 +#include "muse_state.h"          /* muse_state_asleep()：熄屏不跳相册 */
 +
 +static const char *TAG = "carpet_page";
@@ -13411,8 +13447,9 @@ index 0000000..bf75edc
 +
 +static void nav_back(void)
 +{
-+    /* 页面栈退回（拍板 2026-12-07：①页面栈 ②③废止外页下滑/长按，返回只认手势
-+     * 右滑 + 返回条，两个入口都落这里）：photo/gallery → clock（栈链
++    /* 页面栈退回（拍板 2026-12-07：①页面栈 ②③废止外页下滑/长按；2026-12-08 口径
++     * 「从哪来的反向滑动就回哪页」后，手势返回=右滑/竖向反向/氛围层左滑，按钮返回
++     * 走这里，两边同一张栈表）：photo/gallery → clock（栈链
 +     * face←clock←photo，gallery 是相册门厅）；nav → vehicle（导航从车载页进）；
 +     * 其余外页回脸。L3 详情的返回归 detail 自己（见 detail 返回条）。 */
 +    /* L3 详情的返回也走这里（detail 返回条 2180 同挂 on_back_clicked）：关详情
@@ -13539,13 +13576,21 @@ index 0000000..bf75edc
 + * docs/ROUND-SCREEN-GESTURES.md（owner 2026-11-13 拍「以 B 为准」；2026-12-05 用户报
 + * 「任一划动都回 avatar」P0 拍板关掉外页划动、只留长按；2026-12-06 用户实测
 + * 「想回 avatar 滑不回去」—— 长按不可发现，拍板外页下滑=回主页；2026-12-07 页面栈轮
-+ * 对调主页横滑并把外页下滑废止，12-07 晚按 owner 实测把主页方向改回 B 原语义），
++ * 对调主页横滑并把外页下滑废止，12-07 晚按 owner 实测把主页方向改回 B 原语义；
++ * 2026-12-08 用户实测「主页右滑进时钟、时钟左滑却去相册」—— 定口径
++ * 「从哪来的反向滑动就回哪页」，全链按进入方向对称化：哪个方向进的，反方向就退回，
++ * 同方向继续深入），
 + * 一次触摸只认一个动作：
 + *   脸那格：下拉 ≥60px → 场景环（ring 格，picker）；上滑 → 功能层；左滑 → 设置；
 + *           右滑 → 氛围（固定落时钟，不吃记忆页）
-+ *   外页：右滑 → 回主页（外页统一出口）；氛围层左滑沿栈前进（时钟/相册门厅 → 照片页，
-+ *         照片页左滑回时钟）；其余横/竖滑不动作（唯一例外：照片页上下滑翻照片）
-+ *   长按 ≥800ms 且位移 <24px → 不动作（12-07 轮随栈模型废止，返回=右滑/返回条）
++ *   场景环：上滑 → 回主页（下拉来的反向）；右滑 → 回主页（水平出口保留）；下滑不动作
++ *   功能层：下滑 → 回主页（上滑来的反向；L3 详情开着时留给返回条）；右滑 → 回主页；
++ *           上滑/左滑不动作
++ *   设置格：右滑 → 回主页（左滑来的反向）；下滑留给页内竖滚；左滑不动作
++ *   氛围层：右滑=沿栈前进（时钟/相册门厅 → 照片页），左滑=逐级退回（照片页/门厅 →
++ *           时钟，拍板①「照片页左滑回时钟」原样；时钟 → 主页）；照片页已栈底右滑不动作。
++ *           唯一竖滑例外：照片页上下滑翻照片
++ *   长按 ≥800ms 且位移 <24px → 不动作（12-07 轮随栈模型废止，返回=右滑/反向滑/返回条）
 + *   单击空处：外页不动作（原「回脸」兜底随中心枢纽一起撤）；脸那格仍进对话
 + * 位移优先于时长，横滑优先于竖滑。60px 约 5.7mm（266dpi），是算出来的，
 + * 还没在真玻璃上称过。原来「外页任何划动/点空处都回脸 + <60px 的小划按单击回脸」
@@ -13661,58 +13706,87 @@ index 0000000..bf75edc
 +            /* 主页横滑（B 十字原语义；12-07 晚按 owner 实测反馈改回）：左滑 → 设置格，
 +             * 右滑 → 时钟（氛围层入口）。1b1158d（12-07 页面栈轮）把两个方向对调成
 +             * 左滑时钟/右滑设置，实机方向感反了，改回。右滑显式落时钟（不吃
-+             * s_amb_pg 记忆）：字面即所见，进了氛围再左滑去照片页，照片页左滑回时钟。 */
++             * s_amb_pg 记忆）：字面即所见。这一条也是 12-08 口径「从哪来的反向
++             * 滑动就回哪页」的全链基准：右滑进时钟，时钟那头左滑回来。 */
 +            if (dx < 0) { muse_ui_goto_tile_dir(1, -1, 0); sync_tile(1); ESP_LOGI(TAG, "左滑 → 设置"); }
 +            else        { s_amb_pg = PG_CLOCK; s_nav_dir_x = 1; nav_to(PG_CLOCK); ESP_LOGI(TAG, "右滑 → 时钟"); }
 +            break;
 +        }
-+        if (dx > 0) {
-+            /* 外页右滑 = 退回主页（栈顶出栈）：功能层/场景环/氛围（含 gallery）统一。
-+             * 原「氛围右滑时钟↔相册轮换」废止 —— 栈模型下氛围层的进出就是右滑回主页。 */
-+            s_nav_dir_x = 1;
-+            nav_to(PG_FACE);
-+            ESP_LOGI(TAG, "右滑 → 回主页");
-+        } else if (s_tile == 4) {
-+            /* 氛围层左滑沿栈前进：时钟/相册门厅 → 照片页；照片页左滑 = 回时钟
-+             * （拍板 2026-12-07 ①：按字面取「左滑回时钟」，右滑不设变体）。 */
-+            if (s_pg == PG_CLOCK || s_pg == PG_GALLERY) {
-+                s_nav_dir_x = -1;
-+                nav_to(PG_PHOTO);
-+                ESP_LOGI(TAG, "左滑 → 相册");
-+            } else if (s_pg == PG_PHOTO) {
++        if (s_tile == 4) {
++            /* 氛围层横轴（12-08 全量翻转，原「左滑前进/右滑回主页」对调）：右滑=沿栈
++             * 前进（时钟/门厅 → 照片页），左滑=逐级退回——照片页/门厅 → 时钟（拍板①
++             * 「照片页左滑回时钟」原样就是这条口径的特例；门厅落点与返回条 nav_back
++             * 对齐），时钟 → 主页（本轮投诉点：主页右滑进时钟，时钟左滑应回主页，
++             * 不该窜去相册）。照片页已是栈底，右滑不动作。 */
++            if (dx > 0) {
++                if (s_pg == PG_CLOCK || s_pg == PG_GALLERY) {
++                    s_nav_dir_x = 1;
++                    nav_to(PG_PHOTO);
++                    ESP_LOGI(TAG, "右滑 → 相册");
++                } else {
++                    ESP_LOGI(TAG, "右滑：照片页已是栈底，不动作");
++                }
++            } else if (s_pg == PG_PHOTO || s_pg == PG_GALLERY) {
 +                s_nav_dir_x = -1;
 +                nav_to(PG_CLOCK);
 +                ESP_LOGI(TAG, "左滑 → 回时钟（照片页返回）");
 +            } else {
-+                ESP_LOGI(TAG, "外页左滑：不动作");
-+            }
-+        } else {
-+            ESP_LOGI(TAG, "外页左滑：不动作（返回=右滑）");
-+        }
-+        break;
-+    case G_SWIPE_Y:
-+        if (s_tile != 0) {
-+            /* 拍板 2026-12-07 ②：「下滑回主页」废止，外页下滑一律不动作 —— 拆掉
-+             * 12-06 上线的二滑全闭环，回主页只认右滑（照片页认左滑）+ 返回条。
-+             * 唯一保留：照片页上下滑换图（评 8：上下滑翻照片，新实装；上滑=下一张，
-+             * feed 直觉）。设置格下滑仍留给页内竖滚（muse_settings_ui 页列 LV_DIR_VER）。 */
-+            if (s_tile == 4 && s_pg == PG_PHOTO) {
-+                photo_step(dy < 0 ? 1 : -1);
-+            } else if (s_tile == 1) {
-+                ESP_LOGI(TAG, "设置格：下滑留给页内滚动");
-+            } else {
-+                ESP_LOGI(TAG, "外页下滑：不动作（回主页=右滑）");
++                s_nav_dir_x = -1;
++                nav_to(PG_FACE);
++                ESP_LOGI(TAG, "左滑 → 回主页");
 +            }
 +            break;
 +        }
-+        if (dy > 0) { s_nav_dir_y = 1;  nav_to(PG_PICKER);  ESP_LOGI(TAG, "下拉 → 场景环"); }
++        if (s_tile == 1 && muse_settings_ui_in_subpage()) {
++            /* 设置具体项（声音/电池/蓝牙…子页）打开时，横划归设置页消费：拖音量/亮度
++             * 滑条本身就是横划，12-10 用户实测「调大音量被拉回 avatar 主页」就是落到了
++             * 下面这条右滑回主页。根因是设置格没有本组件控件（active_tile_obj 返回
++             * NULL，按下点永远"不在控件上"），muse_settings_ui 的滑条吃不掉判定引擎
++             * 这一层，只能在这里闸。muse_settings_ui.show() 那头已用
++             * muse_ui_set_swipe_enabled(false) 闸了 tileview 原生滑，这道是同一闸的
++             * carpet 侧。设置主页右滑回主页保留（12-08 口径返程）。 */
++            ESP_LOGI(TAG, "设置具体项内：横划归设置页消费，不切页");
++            break;
++        }
++        if (dx > 0) {
++            /* 设置格/功能层/场景环右滑 = 回主页（设置格左滑来的反向；功能层/场景环
++             * 另有竖向反向见 G_SWIPE_Y，这条保留作水平出口）。 */
++            s_nav_dir_x = 1;
++            nav_to(PG_FACE);
++            ESP_LOGI(TAG, "右滑 → 回主页");
++        } else {
++            ESP_LOGI(TAG, "外页左滑：不动作（返回=右滑/竖向反向）");
++        }
++        break;
++    case G_SWIPE_Y:
++        if (s_tile == 4 && s_pg == PG_PHOTO) {
++            /* 照片页上下滑换图（拍板 2026-12-07 评 8）保留：上滑=下一张，feed 直觉。 */
++            photo_step(dy < 0 ? 1 : -1);
++        } else if (s_tile == 2 && dy > 0 && !s_detail) {
++            /* 12-08 口径：功能层是主页上滑进来的，下滑=反向 → 回主页。L3 详情开着
++             * 时下滑不抢（详情有自己的返回条，一滑把整层带走太抢）。 */
++            s_nav_dir_y = 1;
++            nav_to(PG_FACE);
++            ESP_LOGI(TAG, "下滑 → 回主页（上滑来的，反向滑回去）");
++        } else if (s_tile == 3 && dy < 0) {
++            /* 12-08 口径：场景环是主页下拉进来的，上滑=反向 → 回主页。 */
++            s_nav_dir_y = -1;
++            nav_to(PG_FACE);
++            ESP_LOGI(TAG, "上滑 → 回主页（下拉来的，反向滑回去）");
++        } else if (s_tile == 1) {
++            /* 拍板 2026-12-07 ②：外页竖滑不绑导航；设置格下滑留给页内竖滚
++             * （muse_settings_ui 页列 LV_DIR_VER）。 */
++            ESP_LOGI(TAG, "设置格：下滑留给页内滚动");
++        } else if (s_tile != 0) {
++            ESP_LOGI(TAG, "外页竖滑：不动作");
++        } else if (dy > 0) { s_nav_dir_y = 1;  nav_to(PG_PICKER);  ESP_LOGI(TAG, "下拉 → 场景环"); }
 +        else        { s_nav_dir_y = -1; nav_to(s_scene_pg); ESP_LOGI(TAG, "上滑 → 功能层（%s）", PAGE_NAMES[s_scene_pg]); }
 +        break;
 +    case G_HOLD:
-+        /* 拍板 2026-12-07 ③：外页长按回主页废止 —— 长按不再绑定任何导航，返回只认
-+         * 右滑（照片页左滑）+ 各页返回条。主页脸格长按维持原状（无动作；P2 对话
-+         * 场景菜单已随本轮方案废止）。位移大的慢拖不算任何手势。 */
-+        ESP_LOGI(TAG, "长按：不动作（外页长按回主页已废止，返回=右滑/返回条）");
++        /* 拍板 2026-12-07 ③：外页长按回主页废止 —— 长按不再绑定任何导航，返回认
++         * 右滑/竖向反向/氛围层左滑（12-08 口径）+ 各页返回条。主页脸格长按维持原状
++         * （无动作；P2 对话场景菜单已随本轮方案废止）。位移大的慢拖不算任何手势。 */
++        ESP_LOGI(TAG, "长按：不动作（外页长按回主页已废止，返回=右滑/反向滑/返回条）");
 +        break;
 +    default:   /* G_TAP：外页点空处不动作 —— 原「回脸」兜底随中心枢纽一起撤（拍板 2026-12-05）。
 +                * 设置那一格的点击归 Muse 自己。 */
@@ -14250,7 +14324,7 @@ index 0000000..bf75edc
 +    carpet_photo_view(&pv);
 +    if (pv.count > 0) {
 +        char amb[40];
-+        snprintf(amb, sizeof amb, "相册 %d 张 · 左滑看", pv.count);
++        snprintf(amb, sizeof amb, "相册 %d 张 · 右滑看", pv.count);
 +        lv_obj_remove_flag(s_clock_album.label, LV_OBJ_FLAG_HIDDEN);
 +        set_line(&s_clock_album, amb, COLOR_DIM);
 +    } else {
@@ -14367,6 +14441,7 @@ index 0000000..bf75edc
 +        s_photo_dsc.data = bytes;
 +    }
 +    lv_image_set_src(s_photo_img, &s_photo_dsc);
++    carpet_photo_commit();   /* 源已换：同 id 替换挂着的旧字节（zombie）此刻放，见 carpet_photo.h */
 +    lv_image_set_scale(s_photo_img, scale);
 +    lv_obj_center(s_photo_img);
 +    ESP_LOGI(TAG, "相册上屏第 %d 张：%ux%u %u 字节 scale=%d%s", idx + 1, w, h,
@@ -14761,11 +14836,86 @@ index 0000000..bf75edc
 +    lv_obj_set_flag(col, LV_OBJ_FLAG_HIDDEN, true);
 +}
 +
++/*
++ * 开机海报：logo 分区里一张 466x466 小端 RGB565（make_splash.py 生成，
++ * esptool 单独写到 0xB22000），开机读进 PSRAM 铺满 lv_layer_top，停
++ * SPLASH_HOLD_MS 再 400ms 淡出释放。纯装饰：没分区、屏不是 466、内存不够、
++ * 读失败一律跳过。不吃触摸（手势穿透），也不挡物理按键；urgent overlay
++ * 在同层后建，真要弹时会盖住它。
++ */
++#define SPLASH_SIZE      466
++#define SPLASH_HOLD_MS   3000
++#define SPLASH_FADE_MS   400
++
++static uint8_t *s_splash_px;        /* 海报 RGB565 块，来自 logo 分区 */
++static lv_obj_t *s_splash_img;
++static lv_image_dsc_t s_splash_dsc;
++
++static void splash_fade_exec(void *var, int32_t v)
++{
++    lv_obj_set_style_opa((lv_obj_t *)var, (lv_opa_t)v, 0);
++}
++
++static void splash_fade_done(lv_anim_t *a)
++{
++    lv_obj_delete((lv_obj_t *)lv_anim_get_user_data(a));
++    free(s_splash_px);
++    s_splash_px = NULL;
++}
++
++static void splash_hold_done(lv_timer_t *t)
++{
++    lv_timer_del(t);
++    if (!s_splash_img) return;
++    lv_anim_t a;
++    lv_anim_init(&a);
++    lv_anim_set_var(&a, s_splash_img);
++    lv_anim_set_exec_cb(&a, splash_fade_exec);
++    lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
++    lv_anim_set_duration(&a, SPLASH_FADE_MS);
++    lv_anim_set_path_cb(&a, lv_anim_path_linear);
++    lv_anim_set_completed_cb(&a, splash_fade_done);
++    lv_anim_set_user_data(&a, s_splash_img);
++    s_splash_img = NULL;            /* 接下来归动画管 */
++    lv_anim_start(&a);
++}
++
++/* carpet_page_build 里调，放在 build_urgent_overlay 之前（后建盖先建）。 */
++static void splash_start(void)
++{
++    const esp_partition_t *p = esp_partition_find_first(
++        ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS, "logo");
++    const size_t need = (size_t)SPLASH_SIZE * SPLASH_SIZE * 2;
++    if (s_splash_px || !p || p->size < need || s_screen_w != SPLASH_SIZE) return;
++    uint8_t *px = heap_caps_aligned_alloc(16, need, MUSE_BIG_CAPS);
++    if (!px) return;
++    if (esp_partition_read(p, 0, px, need) != ESP_OK) {
++        free(px);
++        return;
++    }
++    memset(&s_splash_dsc, 0, sizeof s_splash_dsc);
++    s_splash_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
++    s_splash_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
++    s_splash_dsc.header.w = SPLASH_SIZE;
++    s_splash_dsc.header.h = SPLASH_SIZE;
++    s_splash_dsc.header.stride = SPLASH_SIZE * 2;
++    s_splash_dsc.data_size = (uint32_t)need;
++    s_splash_dsc.data = px;
++    s_splash_px = px;
++    s_splash_img = lv_image_create(lv_layer_top());
++    lv_image_set_src(s_splash_img, &s_splash_dsc);
++    lv_obj_center(s_splash_img);
++    lv_obj_remove_flag(s_splash_img, LV_OBJ_FLAG_CLICKABLE);
++    lv_timer_create(splash_hold_done, SPLASH_HOLD_MS, NULL);
++    ESP_LOGI(TAG, "splash: 海报 %u 字节上屏，停 %dms 后淡出", (unsigned)need, SPLASH_HOLD_MS);
++}
++
 +void carpet_page_build(lv_obj_t *func_tile, lv_obj_t *ring_tile, lv_obj_t *amb_tile,
 +                       lv_obj_t *face_tile)
 +{
 +    if (!func_tile || !ring_tile || !amb_tile) return;
 +    s_screen_w = lv_display_get_horizontal_resolution(lv_display_get_default());
++    splash_start();     /* 海报先建：urgent overlay 后建在同层，正好盖住它 */
 +    fonts_init();
 +    build_urgent_overlay();
 +    /* 三格各自的根：手势命中测试只查现在露着的那一格（active_tile_obj）。 */
@@ -15217,14 +15367,16 @@ index 0000000..42323a6
 +#endif /* CONFIG_MUSE_CARPET_CARDS */
 diff --git a/esp32/components/muse/carpet/carpet_photo.c b/esp32/components/muse/carpet/carpet_photo.c
 new file mode 100644
-index 0000000..39ad8c9
+index 0000000..4d6726d
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_photo.c
-@@ -0,0 +1,367 @@
+@@ -0,0 +1,429 @@
 +/*
 + * 契约的相册通道（见 carpet_photo.h 头上那段账）。形状照抄 carpet_audio：
 + * 链路任务收帧 → 校验 → base64 解码 → 拼装 → 收齐进环；LVGL 任务只借字节。
 + * 和音频那本账的区别写在头上：一张一张独立，缺号整张丢，没有"停嘴留账"。
++ * 同 id 重推（App 1.29.48 起手机对同 turn 重发按 id 替换旧帧的口径）：屏侧对齐为
++ * 原地替换原槽、不占新槽；旧字节正被显示钉住时挂 zombie，UI 换源后放（见 store/commit）。
 + */
 +
 +#include "carpet_photo.h"
@@ -15276,6 +15428,11 @@ index 0000000..39ad8c9
 +static uint32_t s_frames, s_drops;
 +static const char *s_last_drop = "-";
 +
++/* 同 id 替换的旧字节暂存：槽里正显示的旧图被 TJPGD 现解，字节不能动 —— 换新字节进槽、
++ * 旧字节挂这里；UI 换源（photo_show 的 set_src）后 carpet_photo_commit 放掉。
++ * 上一张没 commit 前又来一张同 id：宁丢不冒 —— 免得把 UI 还指着的那张放掉。 */
++static uint8_t *s_zombie;
++
 +static void reset_asm_locked(void)
 +{
 +    if (s_asm.buf) heap_caps_free(s_asm.buf);
@@ -15299,10 +15456,35 @@ index 0000000..39ad8c9
 +    return s_lock != NULL;
 +}
 +
-+/* 收齐进环：找空槽，没有就顶最旧那张**没被钉住的**。钉住的最多一张
++/* 收齐进环：先看环里有没有同 album_id 的槽 —— 有就按 App 1.29.48 的替换口径原地换，
++ * 不占新槽；没有才找空槽/顶最旧那张**没被钉住的**。钉住的最多一张
 + * （acquire 同时只钉一张），所以环槽永远有得顶，不会把正显示的那张抽走。 */
 +static void store_locked(void)
 +{
++    /* 同 id 重推 → 原地替换：gen 照常涨（UI 的 gen 眼睛靠它跳最新那张），槽位不动。
++     * 旧字节正被钉住显示：换新字节进槽、旧字节挂 zombie（UI 的 dsc 还指着它，
++     * 现解仍安全），下一拍 photo_refresh 因 gen 变换源，commit 放掉。
++     * 上一张的 zombie 还没 commit 就又来一张同 id：宁丢不冒，日志留痕。 */
++    for (int i = 0; i < PHOTO_SLOTS; i++) {
++        if (s_slots[i].buf && strcmp(s_slots[i].album, s_asm.album) == 0) {
++            if (s_zombie) {
++                drop_locked("同 id 替换：上一张的旧字节还没放，这张宁丢不冒");
++                return;
++            }
++            slot_t *sl = &s_slots[i];
++            s_zombie = sl->buf;
++            sl->buf = s_asm.buf;
++            sl->size = s_asm.wrote;
++            sl->gen = ++s_gen;
++            s_asm.buf = NULL;   /* 过户了，reset 不许再 free */
++            s_photos++;
++            printf("@photo 收齐 album=%s %u 字节（环里第 %u 张，同 id 替换原槽）\n",
++                   sl->album, (unsigned)sl->size, (unsigned)s_photos);
++            fflush(stdout);
++            reset_asm_locked();
++            return;
++        }
++    }
 +    int victim = -1;
 +    uint32_t oldest = UINT32_MAX;
 +    for (int i = 0; i < PHOTO_SLOTS; i++) {
@@ -15466,6 +15648,18 @@ index 0000000..39ad8c9
 +    return out;
 +}
 +
++/* UI 换源完成（photo_show 在 lv_image_set_src 之后调）：替换挂着的旧字节此刻
++ * 已无渲染引用，安全放掉。每拍都调，s_zombie 为空时零成本。 */
++void carpet_photo_commit(void)
++{
++    if (!s_zombie) return;
++    xSemaphoreTake(s_lock, portMAX_DELAY);
++    uint8_t *z = s_zombie;
++    s_zombie = NULL;
++    xSemaphoreGive(s_lock);
++    heap_caps_free(z);
++}
++
 +/* JPEG 的宽高只在 SOF 段里，TJPGD 的 VARIABLE 路要我们先填进 dsc 头
 + * （lv_tjpgd.c decoder_info 直接抄 img_dsc->header.w/h），所以这里自己扫一遍标记。
 + * 纯字节解析，不碰 LVGL；扫到 SOS/EOI 还没见着 SOF 就是坏图。 */
@@ -15505,7 +15699,7 @@ index 0000000..39ad8c9
 +    }
 +    char album[40] = "-";
 +    size_t wrote = 0, cap = 0;
-+    int count = 0, pinned = -1;
++    int count = 0, pinned = -1, zomb = 0;
 +    xSemaphoreTake(s_lock, portMAX_DELAY);
 +    if (s_asm.album[0]) snprintf(album, sizeof album, "%s", s_asm.album);
 +    wrote = s_asm.wrote; cap = s_asm.cap;
@@ -15514,9 +15708,11 @@ index 0000000..39ad8c9
 +        count++;
 +        if (s_slots[i].pinned) pinned = i;
 +    }
++    zomb = s_zombie != NULL;
 +    xSemaphoreGive(s_lock);
-+    printf("@photo 环=%d/%d 钉=%d 拼着=%s %u/%u\n",
-+           count, PHOTO_SLOTS, pinned, album, (unsigned)wrote, (unsigned)cap);
++    printf("@photo 环=%d/%d 钉=%d 拼着=%s %u/%u zombie=%s\n",
++           count, PHOTO_SLOTS, pinned, album, (unsigned)wrote, (unsigned)cap,
++           zomb ? "待放" : "无");
 +    /* 解码+绘制在 lvgl 任务上跑，它溢过栈（8KB 那版）。水位回读用来定栈够不够：
 +     * 12288 - 剩 = 实测峰值。 */
 +    TaskHandle_t lv = xTaskGetHandle("lvgl");
@@ -15541,13 +15737,25 @@ index 0000000..39ad8c9
 + * b64 → cJSON args → 校验 → 解码 → 拼装 → 进环，一步不绕（>audtest 同一个道理）。
 + * 每按一次换一张 album_id，按两次称轮播。喂完不代点页面，由 UI 每拍收新图后自动跳。
 + * 照片不是实时流，不按 80ms 节拍补发，只管喂；每 64 块让一次任务，别饿着链路。
-+ */
-+void carpet_photo_bench(void)
++ *
++ * `>photoresend`：把 bench 当前那张按**同一个 album_id** 再喂一遍 —— 专称 12-09
++ * 任务③的替换口径：环里那张应被原地替换（@photo 收齐行带「同 id 替换原槽」），
++ * 相册张数不变、内容刷新。 */
++static void photo_bench_impl(bool resend)
 +{
 +    static unsigned s_bench_n;
 +    size_t total = (size_t)(carpet_photo_test_end - carpet_photo_test_start);
 +    char album[40];
-+    snprintf(album, sizeof album, "bench-%u", ++s_bench_n);
++    if (resend) {
++        if (!s_bench_n) {
++            printf("@photoresend 还没 >phototest 过，没得重发，先喂一遍\n");
++            fflush(stdout);
++            return;
++        }
++        snprintf(album, sizeof album, "bench-%u", s_bench_n);
++    } else {
++        snprintf(album, sizeof album, "bench-%u", ++s_bench_n);
++    }
 +
 +    char *b64 = heap_caps_malloc(B64_BUF_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 +    if (!b64) {
@@ -15582,25 +15790,33 @@ index 0000000..39ad8c9
 +        if ((seq & 63) == 63) vTaskDelay(pdMS_TO_TICKS(1));
 +    }
 +    heap_caps_free(b64);
-+    printf("@phototest %s 喂了 %u 块 / %u 字节，%s。等 UI 自动跳相册，>carpet 读环账\n",
-+           album, seq, (unsigned)total, ok ? "全收" : "**中途被拒 —— 看上面那行 drops**");
++    printf("@%s %s 喂了 %u 块 / %u 字节，%s。等 UI 自动跳相册，>carpet 读环账\n",
++           resend ? "photoresend" : "phototest", album, seq, (unsigned)total,
++           ok ? "全收" : "**中途被拒 —— 看上面那行 drops**");
 +    fflush(stdout);
 +}
++
++void carpet_photo_bench(void)        { photo_bench_impl(false); }
++void carpet_photo_bench_resend(void) { photo_bench_impl(true); }
 +
 +#endif /* CONFIG_MUSE_CARPET_CARDS */
 \ No newline at end of file
 diff --git a/esp32/components/muse/carpet/carpet_photo.h b/esp32/components/muse/carpet/carpet_photo.h
 new file mode 100644
-index 0000000..0c15511
+index 0000000..64cb061
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_photo.h
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,77 @@
 +/*
 + * 契约的相册通道：`command{cmd:"photo_chunk"}` 进来的 JPEG 字节 → 相册页。
 + * 交接单：carpet-sat-demo/docs/SCREEN-HANDOFF-photo-chunk-2026-11-16.md（App 侧 b56662b 已发）。
 + *
 + * 和 carpet_audio 同族但账不同：audio_chunk 按 turn_id 接续念下一段（停嘴留账），
 + * photo_chunk 按 album_id 一张一张独立 —— 缺号整张丢、下一张换 id 重来，没有接续。
++ * 同 id 重推（App 1.29.48 起手机对同 turn 重发按 id 替换旧帧的口径，12-09 任务③）：
++ * 屏侧对齐为原地替换原槽、不占新槽 —— 环里已有同 album_id 的槽，收齐第二次不进
++ * 新槽，槽内字节/大小换新、gen 照常涨（UI 的 gen 眼睛靠它跳最新那张）；旧字节正
++ * 被显示钉住时挂 zombie 暂存，UI 换源（photo_show → carpet_photo_commit）后放。
 + *
 + * 内存账（2026-11-18 实称）：这块板 PSRAM 8 MB，原先代码段+常量段 XIP 驻留吃掉 3.6 MB，
 + * 语音 2 MB 缓冲落地后只剩 132 KB —— 照片根本放不下。这一版把 XIP 退回 flash 执行
@@ -15647,6 +15863,10 @@ index 0000000..0c15511
 + */
 +const uint8_t *carpet_photo_acquire(int index, size_t *size);
 +
++/* UI 换源完成后的放行口：photo_show 在 lv_image_set_src 之后调。同 id 替换挂着的
++ * 旧字节（zombie）此刻已无渲染引用，安全 free；没有挂账时零成本。LVGL 任务调。 */
++void carpet_photo_commit(void);
++
 +/* `>carpet` 回读里那一行：收了几张、拼着哪张、丢过几次、最近一次为什么丢。 */
 +void carpet_photo_dump(void);
 +
@@ -15659,6 +15879,11 @@ index 0000000..0c15511
 + * 同一个道理：不联网、不接手机，这块板在哪都能称接收+自动跳转+解码+渲染整条。
 + * 每按一次换一张 album_id，按两次就能称轮播。只在串口任务里调。 */
 +void carpet_photo_bench(void);
++
++/* `>photoresend`：把 bench 当前那张按**同一个 album_id** 再喂一遍，专称同 id
++ * 替换口径：环里那张应被原地替换（@photo 收齐行带「同 id 替换原槽」），张数
++ * 不变、内容刷新。只在串口任务里调。 */
++void carpet_photo_bench_resend(void);
 \ No newline at end of file
 diff --git a/esp32/components/muse/carpet/carpet_photo_test.jpg b/esp32/components/muse/carpet/carpet_photo_test.jpg
 new file mode 100644
@@ -16352,7 +16577,7 @@ index 677df36..0978684 100644
          strlcpy(out->detail, "Connects when you talk", sizeof(out->detail));
      }
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..bbd88b4 100644
+index 7c579bb..4913d03 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -48,6 +48,29 @@
@@ -16592,7 +16817,7 @@ index 7c579bb..bbd88b4 100644
  /*
   * Console-only commands; false for setup commands. Their buffers are taken
   * per command: without PSRAM, static ones would hold internal RAM for good.
-@@ -892,6 +1014,511 @@ static bool console_command(char *line, bool whole)
+@@ -892,6 +1014,531 @@ static bool console_command(char *line, bool whole)
          }
          return true;
      }
@@ -16678,6 +16903,11 @@ index 7c579bb..bbd88b4 100644
 +     * 每按一次换一张 album_id，按两次称轮播；>carpet 读环账。 */
 +    if (!strcmp(line, "phototest")) {
 +        carpet_photo_bench();
++        return true;
++    }
++    /* 同 id 重发一遍：专称 App 1.29.48 替换口径（12-09 任务③）—— 环里那张原地替换。 */
++    if (!strcmp(line, "photoresend")) {
++        carpet_photo_bench_resend();
 +        return true;
 +    }
 +    if (!strncmp(line, "navtest", 7) && (line[7] == '\0' || !strcmp(line + 7, " nojump"))) {
@@ -16807,6 +17037,21 @@ index 7c579bb..bbd88b4 100644
 +        const char *rest = line + 3;
 +        while (*rest == ' ') rest++;
 +        carpet_link_bench_sos(rest);
++        return true;
++    }
++    /* >cmdtest <cmd> [args_json]：把一条下行指令原样灌进 command_apply()，与 APP 的
++     * t=command 帧同一条路（只差 ws 传输）。例：>cmdtest audio_volume {"pct":30}
++     * 验 audio_volume handler 全链；出声/静音配合 >audio <秒> 听+看 vol= 回读。 */
++    if (!strncmp(line, "cmdtest", 7) && line[7] == ' ') {
++        const char *rest = line + 8;
++        while (*rest == ' ') rest++;
++        char *sp = strchr(rest, ' ');
++        if (sp) {
++            *sp = '\0';
++            carpet_link_bench_command(rest, sp + 1);
++        } else {
++            carpet_link_bench_command(rest, NULL);
++        }
 +        return true;
 +    }
 +    if (!strncmp(line, "urgent", 6) && (line[6] == '\0' || line[6] == ' ')) {
@@ -17104,7 +17349,7 @@ index 7c579bb..bbd88b4 100644
      bool reset = !strcmp(line, "power.reset");
      if (reset || !strcmp(line, "power")) {
          if (reset) {
-@@ -926,6 +1553,12 @@ static bool console_command(char *line, bool whole)
+@@ -926,6 +1573,12 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_page(!strcmp(line, "ui=settings"));
          return true;
      }
@@ -17117,7 +17362,7 @@ index 7c579bb..bbd88b4 100644
      if (!strncmp(line, "ui.settings=", 12)) {
          if (muse_settings_ui_bench_open(line + 12)) {
              muse_ui_bench_page(true);
-@@ -935,6 +1568,10 @@ static bool console_command(char *line, bool whole)
+@@ -935,6 +1588,10 @@ static bool console_command(char *line, bool whole)
          }
          return true;
      }
@@ -17128,7 +17373,7 @@ index 7c579bb..bbd88b4 100644
  #endif
      if (!strncmp(line, "face=", 5)) {
          set_face(line + 5);
-@@ -1020,7 +1657,7 @@ esp_err_t muse_input_start(QueueHandle_t queue)
+@@ -1020,7 +1677,7 @@ esp_err_t muse_input_start(QueueHandle_t queue)
          return ESP_FAIL;
      }
      /* Bench-test and setup console; the input still works if it can't start. */
@@ -17137,7 +17382,7 @@ index 7c579bb..bbd88b4 100644
      return ESP_OK;
  }
  
-@@ -1028,3 +1665,8 @@ void muse_input_request_power_off(void)
+@@ -1028,3 +1685,8 @@ void muse_input_request_power_off(void)
  {
      s_power_off_requested = true;
  }
@@ -19995,10 +20240,10 @@ index 0c74b08..0d8c0ea 100644
  
  void muse_glue_storage_ready(void) {
 diff --git a/esp32/partitions_muse.csv b/esp32/partitions_muse.csv
-index ed4e0c8..66d2abc 100644
+index ed4e0c8..1e1672c 100644
 --- a/esp32/partitions_muse.csv
 +++ b/esp32/partitions_muse.csv
-@@ -25,3 +25,11 @@ ota_0,     app,  ota_0,   0x20000,  4M,
+@@ -25,3 +25,16 @@ ota_0,     app,  ota_0,   0x20000,  4M,
  ota_1,     app,  ota_1,   0x420000, 4M,
  prod_data, data, 0x40,    0x820000, 0x1000,
  prod_bak,  data, 0x41,    0x821000, 0x1000,
@@ -20010,3 +20255,8 @@ index ed4e0c8..66d2abc 100644
 +# 3 MB 装得下一个中文模型（实测 wn9 系列每个约 291 KB），剩下的留给以后换词。
 +# 16 MB flash 到 0x1000000，这里到 0xB22000，后面还有约 4.8 MB 空着。
 +model,     data, spiffs,  0x822000, 0x300000,
++# 开机海报：466x466 小端 RGB565（约 434 KB，D:/dev/tmp/carpet_splash.rgb565，
++# esptool 单独烧 0xB22000，不进 app 分区）。boot 时 esp_partition_read 一次进
++# PSRAM，读不到就跳过（纯装饰）。依旧只往尾巴上加，NVS 不受影响。
++# 512 KB 到 0xBA2000，还剩约 4.4 MB。
++logo,      data, spiffs,  0xB22000, 0x80000,
