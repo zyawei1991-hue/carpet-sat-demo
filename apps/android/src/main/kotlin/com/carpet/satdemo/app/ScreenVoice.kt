@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.carpet.satdemo.core.ai.AudioChunks
+import com.carpet.satdemo.core.ai.TurnAudioLedger
 import com.carpet.satdemo.core.screen.ScreenLinkServer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -199,12 +200,25 @@ class ScreenVoice(
      *
      * 固件那边（`carpet_audio.c` 的 `feed()`）只认"同 turn_id 下 seq 从上次断的地方接着数，
      * total 一直是整轮的字节数"。第二句的 seq 重新从 0 数，整段会被当成乱序直接丢掉；
-     * 每句各报各的字节数，第一句播到一半就被判成"收齐了"。所以这两格必须跨句活着，
-     * 新一轮（[speak] 换了 turnId）就归零。
+     * 每句各报各的字节数，第一句播到一半就被判成"收齐了"。所以这份账必须跨句活着，
+     * 新一轮（[speak] 换了 turnId）就换新账本。
+     *
+     * 12-10 起账本还管**满轮换号**：固件单轮 `total` 硬上限 2 MB（64 秒），越线整段丢 ——
+     * 故事这种 300~600 字的连播在单轮里必然被腰斩（现场实报「讲两句就停」）。
+     * 换号、贴线判定的算术在 core 的 [TurnAudioLedger]，那边有单测钉着。
      */
-    private var turnSeq: String? = null
-    private var nextSeq = 0
-    private var turnBytes = 0
+    private var ledger: TurnAudioLedger? = null
+
+    /**
+     * 推完一句按播放时长停一拍的"节拍器"（屏路由专用）。
+     *
+     * 为什么必须有：屏的环形缓冲 64 秒，而合成速度是播放速度的十来倍 —— 全速推过去，
+     * 缓冲几十秒内积满，溢出的帧被固件丢掉，seq 出现缺口，屏把缺口之后的**整段**丢掉。
+     * 故事的实测现场就是"讲两句就停"。停一拍之后缓冲里永远只积着不到一句的量。
+     *
+     * 单测（Robolectric）没有几十秒的耐心：把 [pacer] 换成空实现即可，账本算术不依赖它。
+     */
+    internal var pacer: (Long) -> Unit = { Thread.sleep(it) }
 
     private fun gate(line: String) {
         _issue.value = line
@@ -744,14 +758,9 @@ class ScreenVoice(
             log("屏幕语音：新一轮已开始（$turnId），这句不念了")
             return null
         }
-        // 新一轮：断点归零。同一轮（含一句拆出的各段、试听后的追问）接着数
-        if (turnSeq != turnId) {
-            turnSeq = turnId
-            nextSeq = 0
-            turnBytes = 0
-        }
-        val seqStart = nextSeq
-        val bytesBefore = turnBytes
+        // 新一轮：换新账本（seq/bytes 全作废）。同一轮（含一句拆出的各段、试听后的追问）接着数
+        if (ledger?.baseId != turnId) ledger = TurnAudioLedger(turnId)
+        val book = ledger ?: return null
 
         val link = server()
         val screenReady = link != null && link.audioReady
@@ -766,30 +775,56 @@ class ScreenVoice(
                 "phoneVolume=${musicVolume()}"
         )
 
-        val result = playNetAnswer(turnId, text, link, seqStart, bytesBefore, gen)
-        if (result != null) {
-            // 这句哪儿都没响：后半句没有接着说的账本了，整轮停在这里
-            if (result.where == NetResult.Nothing) return null
-            if (result.bytes > 0) {
-                nextSeq = seqStart + result.frames
-                turnBytes = bytesBefore + result.bytes
+        // 云端合成。失败重试一次：Edge/免费口对连发限流是常态，故事这种十来句连着的链路
+        // 最吃亏 —— 原来第一句失败就整轮停，现场就是"讲两句就停"
+        var mp3 = NetVoice.fetch(text, _tone.value)
+        if (mp3 == null) mp3 = NetVoice.fetch(text, _tone.value)
+        if (mp3 != null) {
+            // 合成要一两秒，这期间屏可能已经起轮录音了：代次一变这句就作废
+            if (gen != speechGen.get()) {
+                log("屏幕语音：这句合成完发现新一轮已开始，不放了")
+                return null
             }
-            // 必须分清"手机响了"和"屏收到了"：解码失败时只有手机在响，屏的缓冲里一个字都没有。
-            // 只看手机这一侧就清 issue，下次拔掉手机才发现屏从来没说过话
-            _issue.value = when (result.where) {
-                NetResult.ScreenOnly -> null
-                NetResult.PhoneOnly ->
-                    // 用户主动选"这台手机"= 预期落点，不是问题，别挂红字；
-                    // 只有"屏该接但没接住"（选了圆屏却降级）才需要解释。
-                    // 例外是媒体音量为 0：念了但一点听不见，必须说出来
-                    if (answerHere() && _screenDevice.value == ScreenDevice.phone) silentPhone()
-                    else if (screenReady) "这句只在这台手机上念了，圆屏那边暂时放不出来"
-                    else whyNot(link)
-                NetResult.Nothing -> "这句没念出来，可以再问一次"
+            _source.value = NetVoice.lastSource
+            // 屏路由先把 PCM 解出来：换轮判定要这句的**真实**字节数（按字数估会在长句上翻车）
+            val wantScreen = !here && screenReady
+            val pcm = if (wantScreen) NetVoice.pcm16k(mp3) else null
+            // 满轮换号：这一句推过去会把整轮账面顶过保守线（固件 2MB/64 秒硬线之下留余量）
+            // 就整句落在新 turn_id 上。换轮永远发生在推帧之前，旧轮尾句已按节拍排空
+            val effId = book.beginSentence(pcm?.size)
+            if (book.rolledOver) {
+                pacer(AudioChunks.ROLLOVER_GAP_MS)
+                log("屏幕语音：整轮音频到保守线，换新轮 $effId 接着讲")
             }
-            if (_issue.value == null) lastGate = null
-            else if (lastGate != _issue.value) { lastGate = _issue.value; log("屏幕语音：${_issue.value}") }
-            return result.bytes
+            val result = playNetAnswer(effId, text, mp3, pcm, link, book.seqStart, book.bytesBefore, gen)
+            if (result != null) {
+                // 这句哪儿都没响：后半句没有接着说的账本了，整轮停在这里
+                if (result.where == NetResult.Nothing) return null
+                if (result.bytes > 0) {
+                    book.account(result.frames, result.bytes)
+                    // 节拍：推完停一拍，给屏留出播放这段的时间 —— 缓冲里永远只积着
+                    // 不到一句的量，不再几十秒积穿 64 秒上限把 seq 冲断（"讲两句就停"根因之二）
+                    pacer(AudioChunks.millisOf(result.bytes))
+                }
+                // 必须分清"手机响了"和"屏收到了"：解码失败时只有手机在响，屏的缓冲里一个字都没有。
+                // 只看手机这一侧就清 issue，下次拔掉手机才发现屏从来没说过话
+                _issue.value = when (result.where) {
+                    NetResult.ScreenOnly -> null
+                    NetResult.PhoneOnly ->
+                        // 用户主动选"这台手机"= 预期落点，不是问题，别挂红字；
+                        // 只有"屏该接但没接住"（选了圆屏却降级）才需要解释。
+                        // 例外是媒体音量为 0：念了但一点听不见，必须说出来
+                        if (answerHere() && _screenDevice.value == ScreenDevice.phone) silentPhone()
+                        else if (screenReady) "这句只在这台手机上念了，圆屏那边暂时放不出来"
+                        else whyNot(link)
+                    NetResult.Nothing -> "这句没念出来，可以再问一次"
+                }
+                if (_issue.value == null) lastGate = null
+                else if (lastGate != _issue.value) { lastGate = _issue.value; log("屏幕语音：${_issue.value}") }
+                return result.bytes
+            }
+        } else {
+            log("屏幕语音：云端合成两趟都没成（${NetVoice.lastSource ?: "-"}），这句退本机引擎")
         }
 
         // 网络不通，退本机引擎
@@ -813,7 +848,10 @@ class ScreenVoice(
                 silent != null -> gate(silent)
                 else -> gate(whyNot(link))
             }
-            return null
+            // 12-10 修正：念成了必须报"这句成了（0 字节）"让后面的句子接着念 ——
+            // 原来一律 return null，调用方把整轮停掉：云端合成一失败，
+            // 故事只念第一句就断（现场实报「讲两句就停」的根因之三）
+            return if (ok) 0 else null
         }
 
         // 落点跟 playNetAnswer 同一条规矩：用户选了"这台手机"，屏在线也不许往屏推
@@ -850,19 +888,20 @@ class ScreenVoice(
         try {
             val ret = engine.synthesizeToFile(text, Bundle(), file, id)
             if (ret != TextToSpeech.SUCCESS) {
-                speakHere(engine, text)
+                val spoke = speakHere(engine, text)
                 gate("这句没能交给圆屏去念，先在手机上念了")
-                return null
+                // 念成了就报 0 让故事接着念（12-10：原来一律 null，整轮停）
+                return if (spoke) 0 else null
             }
             if (!done.await(20, TimeUnit.SECONDS)) {
-                speakHere(engine, text)
+                val spoke = speakHere(engine, text)
                 gate("这句念得太慢，先在手机上念了")
-                return null
+                return if (spoke) 0 else null
             }
             if (!file.exists() || file.length() == 0L) {
-                speakHere(engine, text)
+                val spoke = speakHere(engine, text)
                 gate("这句没合成出来，先在手机上念了")
-                return null
+                return if (spoke) 0 else null
             }
             // 合成占的那一两秒里屏可能起轮了：先作废，再往下就走"退回本机"的坑
             if (gen != speechGen.get()) {
@@ -871,16 +910,16 @@ class ScreenVoice(
             }
             val pcm = AudioChunks.wavToPcm16k(file.readBytes())
             if (pcm == null) {
-                speakHere(engine, text)
+                val spoke = speakHere(engine, text)
                 gate("这句的音频圆屏用不了，先在手机上念了")
-                return null
+                return if (spoke) 0 else null
             }
             // 合成期间屏可能刚断：执行器排了一两秒，这一步必须重新读一次连接
             val live = server()
             if (live == null || !live.audioReady) {
-                speakHere(engine, text)
+                val spoke = speakHere(engine, text)
                 gate("圆屏刚刚断开了，这句先在手机上念了")
-                return null
+                return if (spoke) 0 else null
             }
             // 系统引擎这条路同样量一次峰值：TTS 合成出零和网络那条是两种病因，日志要认得出来
             val amp = AudioChunks.peakAmp(pcm)
@@ -889,21 +928,28 @@ class ScreenVoice(
             // 本机接住、把原因摆在设置页 —— 静音从"要现场猜"变成"当场可查可听"
             if (amp == 0) {
                 log("answer_peak=0.00 dest=本机（system 合成给了静音）")
-                speakHere(engine, text)
+                val spoke = speakHere(engine, text)
                 gate("这句合成出来是一段静音，屏收不到声音，先在手机上念了")
-                return null
+                return if (spoke) 0 else null
             }
             _source.value = "system"
-            val frames = AudioChunks.commands(turnId, pcm, System.currentTimeMillis(), seqStart, bytesBefore + pcm.size)
+            // 满轮换号同样适用（系统引擎这条路也是按句推屏）：贴线就把这句整句落在新轮上
+            val effId = book.beginSentence(pcm.size)
+            if (book.rolledOver) {
+                pacer(AudioChunks.ROLLOVER_GAP_MS)
+                log("屏幕语音：整轮音频到保守线，换新轮 $effId 接着讲")
+            }
+            val frames = AudioChunks.commands(effId, pcm, System.currentTimeMillis(), book.seqStart, book.bytesBefore + pcm.size)
             if (frames.isEmpty()) {
-                speakHere(engine, text)
+                val spoke = speakHere(engine, text)
                 gate("这句有点长，圆屏一次放不下，先在手机上念了")
-                return null
+                return if (spoke) 0 else null
             }
             live.broadcast(frames)
-            noteFirstAudio(turnId)
-            nextSeq = seqStart + frames.size
-            turnBytes = bytesBefore + pcm.size
+            noteFirstAudio(effId)
+            book.account(frames.size, pcm.size)
+            // 节拍：同网络那条，推完停一拍别把屏的缓冲积穿
+            pacer(AudioChunks.millisOf(pcm.size))
             // 这一句真送出去了：清掉上一次的原因，设置页上那行红字跟着消失
             _issue.value = null
             lastGate = null
@@ -939,27 +985,21 @@ class ScreenVoice(
     private fun playNetAnswer(
         turnId: String,
         text: String,
+        mp3: ByteArray,
+        pcm: ByteArray?,
         link: ScreenLinkServer?,
         seqStart: Int,
         bytesBefore: Int,
         gen: Int,
     ): NetVoiceResult? {
-        val mp3 = NetVoice.fetch(text, _tone.value) ?: return null
-        // 合成要一两秒，这期间屏可能已经起轮录音了：代次一变这句就作废，别把上一轮的答话
-        // 念进下一轮。此时**什么都不做**就返回 —— 退回本机引擎只会把同样的声音晚一步送出去
-        if (gen != speechGen.get()) {
-            log("屏幕语音：这句合成完发现新一轮已开始，不放了")
-            return NetVoiceResult(NetResult.Nothing, 0, 0)
-        }
-        // 这一句的声音来源此刻就定了：后面不管送屏还是本机放，都是网络合成那一份
-        _source.value = NetVoice.lastSource
+        // 合成与解码都已在上游完成（[synthesizeOne]）：那边管重试、代次复核和满轮换号，
+        // 这里只管"这一份音频往哪儿送"。text 仅保留给日志
         var screenGot = false
         var sentBytes = 0
         var sentFrames = 0
 
         val wantScreen = !answerHere()
         if (wantScreen && link != null && link.audioReady) {
-            val pcm = NetVoice.pcm16k(mp3)
             if (pcm == null) {
                 log("屏幕语音：网络合成的 MP3 没解成 16k PCM，这句只在本机响")
             } else {

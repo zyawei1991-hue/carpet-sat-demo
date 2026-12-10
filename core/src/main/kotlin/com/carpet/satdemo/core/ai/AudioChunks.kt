@@ -120,6 +120,22 @@ object AudioChunks {
     /** PCM 的秒数，给日志和"这句话念了多久"用 */
     fun secondsOf(pcmBytes: Int): Double = pcmBytes.toDouble() / (SAMPLE_RATE * 2)
 
+    /** PCM 字节数 → 播放毫秒。给发送侧的按句节拍用：推完一句停一拍，别把屏的缓冲积穿 */
+    fun millisOf(pcmBytes: Int): Long = pcmBytes * 1000L / (SAMPLE_RATE * 2L)
+
+    /**
+     * 单轮音频的**保守**上限：固件 `AUDIO_CAP` 是 2 MB（= 64 秒，见 [MAX_TOTAL_BYTES] 注），
+     * `total` 越线固件把**整段**丢掉 —— 故事、长答这类 5~12 句的连播链路按句累计，
+     * 不换轮必然在 64 秒处被腰斩（12-10 现场实报「故事讲两句就停」的根因之一）。
+     *
+     * 换轮阈值取 1.6 MB（50 秒）：留下 25% 余量给"这一句推完才判"的滞后 —— 判定用的是
+     * 上一句推完的累计，下一句永远整句推在新轮上，不会出现"半句在旧轮半句在新轮"。
+     */
+    const val SAFE_TURN_BYTES = 1_600_000
+
+    /** 换轮后推第一块前补的调度余量：旧轮尾句按句速推完即已排空，这里只兜组帧/线程抖动 */
+    const val ROLLOVER_GAP_MS = 250L
+
     /**
      * s16le 单声道 PCM 的绝对值峰值（max|s|，0 = 整段静音）。
      * #76 的收口件：合成出全零 PCM 曾被当成"链路/屏坏了"查了两天，
