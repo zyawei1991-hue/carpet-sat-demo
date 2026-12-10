@@ -379,6 +379,7 @@ private fun PetCard(
 internal fun VoiceSettingsBlock(vm: HomeViewModel, s: AssistantUiState) {
     val reduce = LocalReduceMotion.current
     var voiceAdvanced by rememberSaveable { mutableStateOf(false) }
+    var volumeNote by rememberSaveable { mutableStateOf<String?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(Grid.x8)) {
         // 车主只关心两件事：谁在念、在哪念。三档声音差别很大，但不需要名词解释谁是谁
         ValueRow(
@@ -419,6 +420,30 @@ internal fun VoiceSettingsBlock(vm: HomeViewModel, s: AssistantUiState) {
             ScreenVoice.ScreenDevice.entries.forEach { d ->
                 Chip(d.label, selected = d == s.answerDevice) { vm.setAnswerDevice(d) }
             }
+        }
+        // 圆屏扬声器音量（1.29.51 APP 侧先落）。三步档 + 关：协议只有 pct 一根轴，
+        // 滑条的连续手感换来的是"到底调没调上"说不清；档位跳变用户看得见、也报得出。
+        // 固件没跟 audio_volume handler 之前，这里调了屏上不会有变化 —— 文案要如实说，
+        // 别把"发出去了"报成"调好了"（broadcast 的 written 台数只到传输层为止）
+        Text("圆屏音量（当前 ${s.screenVolume}%）", style = Type.Caption, color = Ink.TextLow)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+            verticalArrangement = Arrangement.spacedBy(Grid.x8),
+        ) {
+            listOf(0, 30, 60, 100).forEach { pct ->
+                Chip(if (pct == 0) "静音" else "$pct%", selected = pct == s.screenVolume) {
+                    val written = vm.setScreenVolume(pct)
+                    volumeNote = when {
+                        written == null -> "音量没发出去，再试一次"
+                        written == 0 -> "已发 $pct%，但圆屏没连上（或固件不支持），连上后重调"
+                        else -> null
+                    }
+                }
+            }
+        }
+        volumeNote?.let { note ->
+            Text(note, style = Type.Caption, color = Ink.Wait, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         GhostAction(if (s.previewing) "正在念…" else "试听一句") {
             if (!s.previewing) vm.previewVoice()

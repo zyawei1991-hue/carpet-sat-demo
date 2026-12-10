@@ -6,6 +6,7 @@ import android.net.Uri
 import com.carpet.satdemo.core.ai.AiEndpoint
 import com.carpet.satdemo.core.ai.AiGateway
 import com.carpet.satdemo.core.ai.AiProvider
+import com.carpet.satdemo.core.ai.ScreenCommands
 import com.carpet.satdemo.core.ai.AzureSpeech
 import com.carpet.satdemo.core.ai.BuiltinSkills
 import com.carpet.satdemo.core.ai.CozeProvider
@@ -1891,6 +1892,8 @@ class AppRuntime(
         // 发声落点同样要跨进程活着：只回灌界面、不回灌语音层的话，重启后界面写着「这台手机」，
         // 路由却按默认「圆屏」走 —— 手机一声不出，用户只会说"设了手机发声还是没声"
         initialDevice = savedAnswerDevice(),
+        // 圆屏音量同理跨进程活着：界面滑条回灌的是"用户上次要的档"，不是出厂默认
+        initialScreenVolume = savedScreenVolume(),
     )
 
     /**
@@ -2123,6 +2126,27 @@ class AppRuntime(
         prefs.edit().putString(KEY_ANSWER_DEVICE, next.name).apply()
         runtime.log("答句发声设备 → ${next.label}")
     }
+
+    /** 圆屏扬声器音量。App 侧记的是"用户想要多少"，固件那边才是真值（没法回读） */
+    private fun savedScreenVolume(): Int {
+        val v = prefs.getInt(KEY_SCREEN_VOLUME, ScreenVoice.DEFAULT_SCREEN_VOLUME)
+        return v.coerceIn(ScreenCommands.PCT_MIN, ScreenCommands.PCT_MAX)
+    }
+
+    /**
+     * 1.29.51：App 侧先落的圆屏音量链路（协议 `audio_volume`，固件 handler 待屏侧跟）。
+     * 返回 broadcast 的 written 台数给界面文案：0 = 没连上或固件不支持，**不说"调好了"**。
+     */
+    fun setScreenVolume(pct: Int): Int? {
+        val written = voice.setScreenVolume(pct)
+        if (written != null) {
+            prefs.edit().putInt(KEY_SCREEN_VOLUME, pct.coerceIn(ScreenCommands.PCT_MIN, ScreenCommands.PCT_MAX)).apply()
+            runtime.log("圆屏音量 → $pct%（写入 $written 台；固件没这条 handler 之前屏上不会有变化）")
+        }
+        return written
+    }
+
+    val screenVolume: StateFlow<Int> get() = voice.screenVolume
 
     /** 这台引擎里的中文人声。空 = 引擎没报清单；这也是"默认给的是男声"最常见的坑 */
     val voiceFaces: StateFlow<List<VoiceFace>> get() = voice.faces
@@ -2999,6 +3023,7 @@ class AppRuntime(
         private const val KEY_VOICE_TONE = "voice_tone"
         private const val KEY_VOICE_FACE = "voice_face"
         private const val KEY_ANSWER_DEVICE = "answer_device"
+        private const val KEY_SCREEN_VOLUME = "screen_volume"
         private const val KEY_PET_NAME = "pet_name"
         private const val KEY_CHAT_SCENE_MODE = "chat_scene_mode"
         private const val KEY_CHAT_SCENE_ID = "chat_scene_id"

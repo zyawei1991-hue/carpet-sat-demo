@@ -68,6 +68,7 @@ data class AssistantUiState(
     val engineChoice: String? = null,
     val tone: VoiceTone = VoiceTone.Normal,
     val answerDevice: ScreenVoice.ScreenDevice = ScreenVoice.ScreenDevice.screen,
+    val screenVolume: Int = ScreenVoice.DEFAULT_SCREEN_VOLUME,
     val faces: List<VoiceFace> = emptyList(),
     val faceChoice: String? = null,
     val previewing: Boolean = false,
@@ -94,7 +95,7 @@ class HomeViewModel(private val app: AppRuntime) : ViewModel() {
     )
     private data class VoiceFacePart(
         val device: ScreenVoice.ScreenDevice, val faces: List<VoiceFace>, val choice: String?,
-        val previewing: Boolean, val issue: String?,
+        val previewing: Boolean, val issue: String?, val screenVolume: Int = ScreenVoice.DEFAULT_SCREEN_VOLUME,
     )
     private data class MicScreenPart(val listening: Boolean, val transcribing: Boolean, val dialog: Boolean, val protocol: Int)
     private data class CardPart(val scene: Scene, val stream: List<String>, val managed: List<String>, val hidden: Set<String>)
@@ -105,9 +106,13 @@ class HomeViewModel(private val app: AppRuntime) : ViewModel() {
         combine(app.voiceEngine, app.voiceSource, app.voiceEngines, app.voiceChoice, app.voiceTone) { e, s, es, c, t ->
             VoiceCore(e, s, es, c, t)
         },
-        combine(app.answerDevice, app.voiceFaces, app.voiceFaceChoice, app.voicePreviewing, app.voiceIssue) { d, f, fc, p, i ->
-            VoiceFacePart(d, f, fc, p, i)
-        },
+        // screenVolume 挂进来凑六条流超了 combine 的上限，内层先收拢成对再并（见 VoiceCore 同款手法）
+        combine(
+            combine(app.answerDevice, app.voiceFaces, app.voiceFaceChoice, app.voicePreviewing, app.voiceIssue) { d, f, fc, p, i ->
+                VoiceFacePart(d, f, fc, p, i)
+            },
+            app.screenVolume,
+        ) { vf, vol -> vf.copy(screenVolume = vol) },
         // screenDialog / screenProtocol 是裸 getter，原来组合到哪算到哪；挂上 status 流，链路一动就重算
         combine(app.listening, app.transcribing, app.status) { l, t, _ -> MicScreenPart(l, t, app.screenDialog, app.screenProtocol) },
     ) { d, cfg, vc, vf, ms ->
@@ -124,6 +129,7 @@ class HomeViewModel(private val app: AppRuntime) : ViewModel() {
             engineChoice = vc.choice,
             tone = vc.tone,
             answerDevice = vf.device,
+            screenVolume = vf.screenVolume,
             faces = vf.faces,
             faceChoice = vf.choice,
             previewing = vf.previewing,
@@ -171,6 +177,9 @@ class HomeViewModel(private val app: AppRuntime) : ViewModel() {
     fun setFace(name: String?) = app.setVoiceFace(name)
 
     fun setAnswerDevice(device: ScreenVoice.ScreenDevice) = app.setAnswerDevice(device)
+
+    /** 圆屏音量（1.29.51 APP 侧先落）。返回 written 台数，0 = 没连上或固件不支持 */
+    fun setScreenVolume(pct: Int): Int? = app.setScreenVolume(pct)
 
     fun previewVoice() = app.previewVoice()
 

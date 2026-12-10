@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.carpet.satdemo.core.ai.AudioChunks
+import com.carpet.satdemo.core.ai.ScreenCommands
 import com.carpet.satdemo.core.ai.TurnAudioLedger
 import com.carpet.satdemo.core.screen.ScreenLinkServer
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -72,6 +73,7 @@ class ScreenVoice(
     initialTone: VoiceTone = VoiceTone.Normal,
     initialFace: String? = null,
     initialDevice: ScreenDevice = ScreenDevice.screen,
+    initialScreenVolume: Int = DEFAULT_SCREEN_VOLUME,
 ) {
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "screen-voice").apply { isDaemon = true }
@@ -105,6 +107,30 @@ class ScreenVoice(
     fun setScreenDevice(next: ScreenDevice) { _screenDevice.value = next }
 
     enum class ScreenDevice(val label: String) { screen("圆屏"), phone("这台手机") }
+
+    /**
+     * 圆屏扬声器音量（0~100，App 侧只记"用户想要多少"，固件才是真值）。
+     *
+     * 12-10 owner 实报「App 上调音量屏没反应」的定位结论是链路不存在；
+     * 1.29.51 起 APP 侧先落：协议加 `audio_volume`（见 [ScreenCommands]），
+     * 固件侧等圆屏设备恢复后跟 handler。固件没跟之前这条发出去了没效果 ——
+     * 返回的 written 台数原样报给界面，不粉饰成"调好了"。
+     */
+    private val _screenVolume = MutableStateFlow(initialScreenVolume)
+    val screenVolume: StateFlow<Int> = _screenVolume
+
+    /**
+     * 调圆屏音量并广播。返回 broadcast 的 written（写进发送通道的台数）；
+     * null = pct 越界（不该发生，UI 档位锁死了）或没这条指令可发。
+     * **不回 ack**：固件收到、执行与否，只有屏侧真的变了音量才能证明 ——
+     * 和 wake 同一条纪律，界面文案别把"发出去了"说成"调好了"。
+     */
+    fun setScreenVolume(pct: Int): Int? {
+        val frame = ScreenCommands.volume(pct, System.currentTimeMillis()) ?: return null
+        _screenVolume.value = pct
+        val link = server() ?: return null
+        return link.broadcast(listOf(frame))
+    }
 
     /** 起头在手机、落点是不是这台手机（屏没连 / 没升到 v3 时也落回手机） */
     private fun answerHere(): Boolean {
@@ -1095,5 +1121,10 @@ class ScreenVoice(
         runCatching { tts?.stop(); tts?.shutdown() }
         tts = null
         worker.shutdownNow()
+    }
+
+    companion object {
+        /** 屏扬声器出厂默认（固件 muse 设置页同档），App 侧记住的是"用户想要多少" */
+        const val DEFAULT_SCREEN_VOLUME = 60
     }
 }
