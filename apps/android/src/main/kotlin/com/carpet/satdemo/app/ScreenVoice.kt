@@ -13,7 +13,6 @@ import com.carpet.satdemo.core.ai.TurnAudioLedger
 import com.carpet.satdemo.core.screen.ScreenLinkServer
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import java.io.File
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -53,8 +52,10 @@ data class VoiceFace(val name: String, val label: String)
  * 之前声音只在桌面彩排台那条 `--voice` 上：手机这边 `DialogBridge.onAnswer` 根本没人接，
  * 于是屏上有字、喇叭里一个字都没有，而代码里没有任何一行报错。真机反馈的"没声音"就是这一条。
  *
- * 链路：`TextToSpeech.synthesizeToFile`（WAV）→ [AudioChunks.wavToPcm16k] 收成 16k/单声道 →
+ * 链路（屏落点）：NetVoice（Azure/Edge 晓伊）→ [NetVoice.pcm16k] 解成 16k/单声道 →
  * [AudioChunks.commands] 切块 → `command{audio_chunk}` 经 WebSocket 推给屏。
+ * 本机引擎（系统 TTS）只是云端两趟都挂了时的兜底——兜底只在本机念，不推屏
+ * （#11 单音色收口，12-11）。
  * 声音是**文字的附加品**：合成失败、屏没升到 v3、连接断了，任何一步都只让这一句没声音，
  * 文字那条 `dialog` 帧照常发 —— 这个顺序由 [com.carpet.satdemo.core.ai.DialogBridge] 保证，
  * 这里只许失败、不许阻塞调用方。
@@ -234,6 +235,17 @@ class ScreenVoice(
      * 换号、贴线判定的算术在 core 的 [TurnAudioLedger]，那边有单测钉着。
      */
     private var ledger: TurnAudioLedger? = null
+
+    /** 单测可之间调（实例构造要走 TTS 引擎，测试里绕不起） */
+    internal fun ledgerBaseId(turnId: String): String = Companion.ledgerBaseId(turnId)
+
+    /**
+     * #11：账本轮号归一。早到句那轮（"$id-e"）和流式整段轮（"$id"）是同一人格、同一答案，
+     * 随后各自可能再起满轮换号（"-c{n}"），账本比对前全部剥掉。屏固件只认字面 turn_id，
+     * 所以推帧仍用真实 id——这一步只影响"要不要换新账本"，不影响上线帧。
+     */
+
+
 
     /**
      * 推完一句按播放时长停一拍的"节拍器"（屏路由专用）。
@@ -785,7 +797,11 @@ class ScreenVoice(
             return null
         }
         // 新一轮：换新账本（seq/bytes 全作废）。同一轮（含一句拆出的各段、试听后的追问）接着数
-        if (ledger?.baseId != turnId) ledger = TurnAudioLedger(turnId)
+        // #11 缝 A（12-11）：早到句自成一轮（"$id-e"）先推屏开讲，流式整段 "$id" 随后到。
+        // 按字面 turn_id 换账本的话，屏固件 feed() 见 turn_id 变化会 reset_locked 把 "$id-e"
+        // 还没放完的音频整段清掉——听感就是第一句刚起头就被掐（「只讲一个字就断」的最大实锤）。
+        // 早到句与流式句是一个回答的两条腿，账本认同一个轮：去掉 "-e"/"-e-c{n}" 后缀再比。
+        if (ledger?.baseId != ledgerBaseId(turnId)) ledger = TurnAudioLedger(ledgerBaseId(turnId))
         val book = ledger ?: return null
 
         val link = server()
@@ -896,94 +912,27 @@ class ScreenVoice(
             return 0
         }
 
-        // 换过引擎之后旧实例上的音高会丢，这里每句都重设一次（开销可忽略）
+        // 换过引擎之后旧实例上的音高会丢，这里重设一次（开销可忽略）
         applyTone()
 
-        val id = "v-${seq++}"
-        val file = File(host.cacheDir, "tts-${turnId.filter { it.isLetterOrDigit() }.take(24)}-$id.wav")
-        val done = CountDownLatch(1)
-        engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { done.countDown() }
-            @Deprecated("老 API 仍会回调这一支") override fun onError(utteranceId: String?) { done.countDown() }
-            override fun onError(utteranceId: String?, errorCode: Int) {
-                log("屏幕语音：TTS 合成失败（错误码 $errorCode）")
-                done.countDown()
-            }
-        })
-        try {
-            val ret = engine.synthesizeToFile(text, Bundle(), file, id)
-            if (ret != TextToSpeech.SUCCESS) {
-                val spoke = speakHere(engine, text)
-                gate("这句没能交给圆屏去念，先在手机上念了")
-                // 念成了就报 0 让故事接着念（12-10：原来一律 null，整轮停）
-                return if (spoke) 0 else null
-            }
-            if (!done.await(20, TimeUnit.SECONDS)) {
-                val spoke = speakHere(engine, text)
-                gate("这句念得太慢，先在手机上念了")
-                return if (spoke) 0 else null
-            }
-            if (!file.exists() || file.length() == 0L) {
-                val spoke = speakHere(engine, text)
-                gate("这句没合成出来，先在手机上念了")
-                return if (spoke) 0 else null
-            }
-            // 合成占的那一两秒里屏可能起轮了：先作废，再往下就走"退回本机"的坑
-            if (gen != speechGen.get()) {
-                log("屏幕语音：这句合成完发现新一轮已开始，不放了")
-                return null
-            }
-            val pcm = AudioChunks.wavToPcm16k(file.readBytes())
-            if (pcm == null) {
-                val spoke = speakHere(engine, text)
-                gate("这句的音频圆屏用不了，先在手机上念了")
-                return if (spoke) 0 else null
-            }
-            // 合成期间屏可能刚断：执行器排了一两秒，这一步必须重新读一次连接
-            val live = server()
-            if (live == null || !live.audioReady) {
-                val spoke = speakHere(engine, text)
-                gate("圆屏刚刚断开了，这句先在手机上念了")
-                return if (spoke) 0 else null
-            }
-            // 系统引擎这条路同样量一次峰值：TTS 合成出零和网络那条是两种病因，日志要认得出来
-            val amp = AudioChunks.peakAmp(pcm)
-            log("屏幕语音：解码 PCM ${pcm.size} B，peak=${peakOf(pcm)}（源 system）")
-            // #76 收口：peak=0 就是合成器交回来一段静音，推给屏只会换来"屏不出声"。
-            // 本机接住、把原因摆在设置页 —— 静音从"要现场猜"变成"当场可查可听"
-            if (amp == 0) {
-                log("answer_peak=0.00 dest=本机（system 合成给了静音）")
-                val spoke = speakHere(engine, text)
-                gate("这句合成出来是一段静音，屏收不到声音，先在手机上念了")
-                return if (spoke) 0 else null
-            }
-            _source.value = "system"
-            // 满轮换号同样适用（系统引擎这条路也是按句推屏）：贴线就把这句整句落在新轮上
-            val effId = book.beginSentence(pcm.size)
-            if (book.rolledOver) {
-                pacer(AudioChunks.ROLLOVER_GAP_MS)
-                log("屏幕语音：整轮音频到保守线，换新轮 $effId 接着讲")
-            }
-            val frames = AudioChunks.commands(effId, pcm, System.currentTimeMillis(), book.seqStart, book.bytesBefore + pcm.size)
-            if (frames.isEmpty()) {
-                val spoke = speakHere(engine, text)
-                gate("这句有点长，圆屏一次放不下，先在手机上念了")
-                return if (spoke) 0 else null
-            }
-            live.broadcast(frames)
-            noteFirstAudio(effId)
-            book.account(frames.size, pcm.size)
-            // 节拍：同网络那条，推完停一拍别把屏的缓冲积穿
-            pacer(AudioChunks.millisOf(pcm.size))
-            // 这一句真送出去了：清掉上一次的原因，设置页上那行红字跟着消失
-            _issue.value = null
-            lastGate = null
-            log("屏幕语音：${AudioChunks.secondsOf(pcm.size)} 秒语音已推给屏，${frames.size} 块。answer_peak=${peakOf(pcm)} dest=屏")
-            return pcm.size
-        } finally {
-            file.delete()
+        // #11 双音色收口（12-11）：云端两趟都没成的句子，本机引擎（小艺）兜底时
+        // **只在手机念，不再推给屏**。原来这条路会把小艺的 PCM 推给屏——故事十几句连讲，
+        // Edge 突发限流只挂住个别句子时，同一块屏上前一句还是晓伊、这一句变小艺，
+        // 现场听感就是「两种音色、两句不同的话」。落点在屏的轮次屏上只有一种音色：
+        // 这句改在手机念（worker 串行，不会和屏同时出声），报 0 让故事接着讲，
+        // 屏上留一个该句的空拍而不是换音色。也省掉了 synthesizeToFile→wavToPcm 整套
+        // （那套只为推屏存在），本机直接 speak()。
+        log("屏幕语音：云端没成、本机引擎兜底。落点在屏不推（保单音色），这句在手机念")
+        val ok = speakHere(engine, text)
+        if (!ok) {
+            gate("这句没念出来，这台手机里的语音引擎没接住。换一个引擎再试一次")
+            return null
         }
+        // 念成了也未必听得见：媒体音量为 0 时现场和"没声"一模一样
+        _issue.value = silentPhone()
+        if (_issue.value == null) lastGate = null
+        else if (lastGate != _issue.value) { lastGate = _issue.value; log("屏幕语音：${_issue.value}") }
+        return 0
     }
 
     private enum class NetResult { ScreenOnly, PhoneOnly, Nothing }
@@ -1126,5 +1075,20 @@ class ScreenVoice(
     companion object {
         /** 屏扬声器出厂默认（固件 muse 设置页同档），App 侧记住的是"用户想要多少" */
         const val DEFAULT_SCREEN_VOLUME = 60
+
+        /**
+         * #11：账本轮号归一。早到句那轮（"$id-e"）和流式整段轮（"$id"）是同一人格、同一答案，
+         * 随后各自可能再起满轮换号（"-c{n}"），账本比对前全部剥掉。屏固件只认字面 turn_id，
+         * 所以推帧仍用真实 id——这一步只影响"要不要换新账本"，不影响上线帧。
+         */
+        internal fun ledgerBaseId(turnId: String): String {
+            var t = turnId
+            val c = Regex("-c\\d+$")
+            while (true) {
+                val m = c.find(t) ?: break
+                t = t.removeSuffix(m.value)
+            }
+            return t.removeSuffix("-e")
+        }
     }
 }
