@@ -9,10 +9,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +41,7 @@ import com.carpet.satdemo.app.BuildConfig
 import com.carpet.satdemo.app.ChatSceneId
 import com.carpet.satdemo.core.ai.PermissionTier
 import com.carpet.satdemo.core.protocol.ScreenPage
+import com.carpet.satdemo.core.protocol.UiEmotion
 import com.carpet.satdemo.core.runtime.DemoRuntime
 import com.carpet.satdemo.app.ui.viewmodel.MeAssistantUi
 import com.carpet.satdemo.app.ui.viewmodel.MeUiState
@@ -67,9 +71,18 @@ private fun Page(
             .padding(bottom = Grid.x24),
         verticalArrangement = Arrangement.spacedBy(Grid.x12),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(Grid.x4)) {
-            Text(title, style = Type.Hero)
-            Text(subtitle, style = Type.Caption)
+        // 评审 #5（12-11）：这一页看的人是家长，光秃秃的标题没有家的感觉 ——
+        // 小羊头像（笑）坐进标题行，全家页第一眼先见到它
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(Grid.x4)) {
+                Text(title, style = Type.Hero)
+                Text(subtitle, style = Type.Caption)
+            }
+            if (title == "家人") PixelAvatar(UiEmotion.happy, diameter = 56.dp, live = false)
         }
         content()
     }
@@ -93,17 +106,29 @@ fun VehicleTab(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier =
     val scope = CardScope(app, status)
     val vm = vehicleVm(app)
     val cards by vm.cards.collectAsState()
+    val askState by vm.ask.collectAsState()
     Page("车辆", "用车养车 · 卫星兜底", modifier = modifier) {
-        // 问句入口统一走对话页场景体系（12-07 修订版 #14）：这里不再各养一根不走场景提示词的
-        // 发问条（同一句话两个入口答案口径会分叉），一键带场景跳过去 —— 养车场景的人格与提示词
-        // 在对话页生效，记录还是同一份
+        // 问句入口统一走对话页场景体系（12-07 修订版 #14）：**评审 #2 12-11 改**：
+        // 原来这里只有一句跳转说明，owner 原话"还得点击跳转到其他页面才能对话，有点麻烦" ——
+        // 现在输入框直接放进来，问完当场出答案，对话记录仍是那一份（`TurnScene` 同源）；
+        // "到对话页问、按顾问口吻答"这些旁观者视角的说明收进右上角问号浮窗，卡面上不再常驻
         InkCard(icon = MIcons.voice, tone = Tone.Sat) {
-            CardTitle("问车的事")
-            Text("到对话页的「养车」场景问：保养灯、胎压、油耗这些，它按顾问的口吻答。", style = Type.Caption, color = Ink.TextLow)
-            GhostAction("去对话 · 养车场景") {
-                app.setChatScene(ChatSceneId.CAR_CARE)
-                app.setTab(AppRuntime.Tab.Home)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                CardTitle("问车的事")
+                HelpTip(
+                    "问车的事",
+                    "保养灯、胎压、油耗这些车的事直接在这里问，它按养车顾问的口吻答。" +
+                        "想接着往下聊、或看看之前的问答，去对话页的「养车」场景 —— 记录是同一份。",
+                )
             }
+            SceneAsk(
+                app,
+                askState,
+                screenOnThisPage = vm.isScreenOnPage(status.screenPage),
+                placeholder = "问一句车的事",
+                prompts = listOf("该保养了吗", "胎压正常吗", "怎么省油"),
+                onAsk = vm::ask,
+            )
         }
         CardStream(cards, scope, grouped = true)
         SceneActions(app.scene.value.profile.actions, app)
@@ -139,26 +164,59 @@ fun FamilyTab(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = 
             ask,
             screenOnThisPage = vm.isScreenOnPage(status.screenPage),
             placeholder = "问一句家里",
-            prompts = listOf("娃在屏上说了啥", "额度还剩几条", "圆屏怎么连"),
+            // 评审 #4（12-11）：原来这排快捷问句混着"额度还剩几条/圆屏怎么连"两条和家这一页
+            // 无关的操作问题（owner 原话"和家人这个场景有什么相关性呢"）。现在只留家里的事，
+            // 顺带把"娃在屏上说了啥"说成人话 —— 那一问读的就是圆屏在亲子页说过的话
+            prompts = listOf("娃在屏上说了啥", "今天娃出门了吗", "娃的健康怎么样"),
             onAsk = vm::ask,
         )
-        // 亲子互动区（12-07 修订版 #19）：练英语和讲故事做进家人页。点击切到对话页对应场景
-        // （ChatSceneId 同源，提示词/历史分道跟着走），不在这里另搭一套对话
+        // 亲子互动区（12-07 修订版 #19；评审 #6 重构 12-11）：练英语和讲故事从两张灰字 Ghost
+        // 升成两颗带图标的大功能按键 —— 它们是这一页的主要功能，要一眼看得到、好点。
+        // 点开切到对话页对应场景（ChatSceneId 同源，提示词/历史分道跟着走），不在这里另搭一套对话
         InkCard(icon = MIcons.voice, tone = Tone.Sat) {
-            CardTitle("亲子互动")
-            Text("两张入口给孩子的：点开就到对话页的对应场景，孩子开口说就行。", style = Type.Caption, color = Ink.TextLow)
-            Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
-                GhostAction("练英语") {
+            // 评审 #6 12-11：卡面上那行"点一下就到对应场景"的说明收进问号浮窗，
+            // 两颗功能按键才是这张卡的主角
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                CardTitle("亲子互动")
+                HelpTip(
+                    "亲子互动",
+                    "两颗按键直接进对应场景：练英语是轻聊天不纠错，讲故事一次一个完整的小故事。" +
+                        "孩子的问答和故事都记在对话页，想回看去那里翻。",
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(Grid.x12)) {
+                KidFeatureButton("练英语", MIcons.speech, "陪娃开口说") {
                     app.setChatScene(ChatSceneId.ENGLISH)
                     app.setTab(AppRuntime.Tab.Home)
                 }
-                GhostAction("讲故事") {
+                KidFeatureButton("讲故事", MIcons.kid, "睡前来一个") {
                     app.setChatScene(ChatSceneId.STORY)
                     app.setTab(AppRuntime.Tab.Home)
                 }
             }
         }
         CardStream(keys, scope, grouped = true)
+    }
+}
+
+/** 家人页的两颗亲子功能按键（评审 #6）：图标 + 大字 + 一句说明，占半张卡宽，孩子也点得中 */
+@Composable
+private fun RowScope.KidFeatureButton(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector, hint: String, onClick: () -> Unit) {
+    val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .pressScale(src, LocalReduceMotion.current)
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .pressRipple(src)
+            .background(Ink.Track, RoundedCornerShape(Round.Card))
+            .padding(Grid.x12),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(Grid.x4),
+    ) {
+        Icon(icon, contentDescription = title, tint = Ink.Sat, modifier = Modifier.size(28.dp))
+        Text(title, style = Type.Body.copy(fontWeight = FontWeight.SemiBold), color = Ink.TextHigh)
+        Text(hint, style = Type.Caption, color = Ink.TextLow)
     }
 }
 
@@ -191,9 +249,8 @@ fun MeTab(
             ToggleRow("允许圆屏接入", ready.flags.acceptScreens, "关掉后，新的圆屏配不上来") {
                 vm.setAcceptScreens(it)
             }
-            ToggleRow("演示模式", ready.flags.demoMode, "把卫星等待缩到几分钟，一次演示看得完") {
-                vm.setDemoMode(it)
-            }
+            // 评审 #10（12-11 00:07）：演示模式是彩排工具，不该占普通用户的「我的」页 ——
+            // 收进开发者模式（EngineerScreen 彩排开关组），行为与状态流不变
         }
         InkCard(icon = MIcons.guard) {
             CardTitle("守护开关")

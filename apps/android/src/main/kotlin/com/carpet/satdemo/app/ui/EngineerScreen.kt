@@ -144,6 +144,9 @@ fun EngineerScreen(app: AppRuntime, onBack: () -> Unit) {
             }
             EngRow("模拟卫星未过顶", flags.noPassWindow) { app.setFlag(flags.copy(noPassWindow = it)) }
             EngRow("模拟 GT1005 掉线", flags.gt1005Offline) { app.setFlag(flags.copy(gt1005Offline = it)) }
+            // 评审 #10（12-11）：演示模式从「我的」页收进工程模式 —— 它是彩排工具，
+            // 普通用户用不上。开关本身语义不变（把卫星等待缩到几分钟）
+            EngRow("演示模式（卫星等待缩到几分钟）", flags.demoMode) { app.setFlag(flags.copy(demoMode = it)) }
             EngRow("星历：用厂商 SDK（重启生效）", app.vendorEph) { app.setVendorEph(it) }
         }
 

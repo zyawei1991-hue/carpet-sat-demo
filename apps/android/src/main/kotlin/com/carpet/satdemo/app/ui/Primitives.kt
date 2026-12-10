@@ -50,8 +50,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -904,6 +907,34 @@ fun MockChip() {
         Text(
             "示意数据 · 未接真源",
             style = Type.Overline.copy(color = Ink.Wait, letterSpacing = 0.2.sp, lineHeight = 14.sp),
+        )
+    }
+}
+
+/**
+ * 右上角问号浮窗（评审 #2 12-11：像"这个功能是啥意思"这类**旁观者视角的说明文字**
+ * 不许再常驻卡里，全部收进浮窗 —— 用户想知道的时候点一下才看）。
+ * 用法：[CardTitle] 的 trailing 槽里放它，或标题行旁任意位置。点开后弹一层对话框，
+ * 关闭路径只有"点外面/点知道了"，不引入新页面。
+ */
+@Composable
+fun HelpTip(title: String, body: String) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val src = remember { MutableInteractionSource() }
+    IconButton(onClick = { open = true }, modifier = Modifier.size(28.dp)) {
+        Icon(
+            MIcons.help,            contentDescription = "什么是$title",
+            tint = Ink.TextLow,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(title, color = Ink.TextHigh) },
+            text = { Text(body, color = Ink.TextMid) },
+            confirmButton = { TextButton(onClick = { open = false }) { Text("知道了", color = Ink.Sat) } },
+            containerColor = Ink.Card,
         )
     }
 }

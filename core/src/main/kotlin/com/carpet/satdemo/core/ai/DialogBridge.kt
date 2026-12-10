@@ -98,7 +98,7 @@ class DialogBridge(
         ) ?: return
         mirror(asked)
         if (_thinking.value) {
-            say(gateway.recordProactive("我在想上一条，这句先不算。", skill = null), via, id, to)
+            say(gateway.recordProactive("上一条还在想，等它说完再问吧。", skill = null), via, id, to)
             return
         }
         _thinking.value = true

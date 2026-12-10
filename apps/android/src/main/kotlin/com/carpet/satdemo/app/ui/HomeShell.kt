@@ -294,7 +294,7 @@ private fun PetCard(
                 when {
                     st.serverError != null -> "服务没启动：重启 App 再试"
                     st.attempts > 0 -> "$called 连过 ${st.attempts} 次没成功，去设备中心查编号和开关"
-                    else -> "还没连上$called：去「我的 → 设备与底座」配对"
+                    else -> "还没连上$called：去「我的 → 我的设备」配对"
                 },
                 style = Type.Body,
                 color = Ink.TextMid,
@@ -717,7 +717,9 @@ internal fun ThinkingBubble(modifier: Modifier = Modifier) {
 internal fun Bubble(app: AppRuntime, line: Turn, modelConfigured: Boolean) {
     val mine = line.from == TurnFrom.Me
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        // 评审 #4（12-11）：气泡原来直接顶到卡片边（widthIn 上限一到就贴边），观感很丑；
+        // 两端留一档呼吸位，气泡与卡片边永远有一线间隙
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.x4),
         horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
     ) {
         Column(
@@ -739,6 +741,11 @@ internal fun Bubble(app: AppRuntime, line: Turn, modelConfigured: Boolean) {
                 }
             }
             Text(line.text, style = Type.Body)
+            // 评审 #1（12-11）：回答涉及位置/天气时在气泡里跟一张小卡 ——
+            // owner 原话"用户问附近哪里能换轮胎……把商户的位置以卡片的形式展示出来，
+            // 点击该位置可以一键导航"。点卡开全屏地图页（那才是能点能拖的导航），
+            // 气泡里这张只负责"看见了、点得动"。天气同理收进同一格
+            if (!mine && BubbleCard.isPlaceLike(line.text)) BubblePlaceCard(app, line.text)
             if (!mine) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(Grid.x8),
@@ -790,6 +797,42 @@ private fun sourceLabel(line: Turn, modelConfigured: Boolean): String = when {
     line.source == ReplySource.LocalFallback ->
         if (modelConfigured) "手机按规则答的（模型没连上）" else "手机按规则答的"
     else -> "本机技能答的"
+}
+
+/**
+ * 评审 #1 的回答气泡小卡：回答里谈到了**位置/天气**就跟着这张。里面没有新数据 ——
+ * 点「在地图里看」开全屏地图页（车辆页地图卡同一个入口，页里才是能拖能点的）；
+ * 天气那半句没有独立数据源，卡上只复述回答已说过的那部分，不另编一个温度。
+ * 触发词收在这里一处，误触发就只改这张表。
+ */
+internal object BubbleCard {
+    private val triggers = listOf("附近", "哪里能", "门店", "换胎", "加油站", "充电站", "修车", "4S", "天气", "温度", "下雨", "下雪")
+    fun isPlaceLike(text: String): Boolean = triggers.any { text.contains(it) }
+}
+
+@Composable
+private fun BubblePlaceCard(app: AppRuntime, answer: String) {
+    val mapConfigured = app.amapConfigured
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Ink.Card, RoundedCornerShape(Round.Card))
+            .padding(Grid.x8),
+        horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(MIcons.position, contentDescription = null, tint = Ink.Sat, modifier = Modifier.size(18.dp))
+        Text(
+            "和位置有关 · 点开地图查看",
+            style = Type.Caption,
+            color = Ink.TextHigh,
+            modifier = Modifier.weight(1f),
+        )
+        GhostAction(
+            text = if (mapConfigured) "去地图" else "地图没配置",
+            onClick = { if (mapConfigured) app.openMapStage() },
+        )
+    }
 }
 
 /**

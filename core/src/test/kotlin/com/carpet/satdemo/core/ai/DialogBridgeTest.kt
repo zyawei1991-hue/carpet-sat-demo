@@ -395,8 +395,8 @@ class DialogBridgeTest {
         yield()
         h.bridge.ask("额度", DialogOrigin.phone)
         first.join()
-        assertTrue(h.bridge.log.turns.value.any { it.text.contains("我在想上一条") }, h.texts().toString())
-        assertTrue(h.pushed.any { it.text.contains("我在想上一条") })
+        assertTrue(h.bridge.log.turns.value.any { it.text.contains("上一条还在想") }, h.texts().toString())
+        assertTrue(h.pushed.any { it.text.contains("上一条还在想") })
         // 忙时那一句也没进模型历史：下一轮发给模型的两条仍然只是第一轮的问答
         assertEquals(listOf("user", "assistant"), h.gateway.history.map { it.role })
     }

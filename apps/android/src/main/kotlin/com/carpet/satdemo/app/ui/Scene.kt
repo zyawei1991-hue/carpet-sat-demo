@@ -83,7 +83,10 @@ enum class Scene(val label: String, val subtitle: String, val profile: SceneProf
             // nav.map 提到寻车之后、第 6 张（12-03）：owner 连着三句「在地图中查看位置」「没有在地图中显示路线」
             // 「地图也没有」——第 9 张意味着不翻到页尾就永远看不见它，那张卡等于没做。导航副屏紧跟其后，
             // 一张给图、一张给逐段指引，是同一件事的两半，不该被 service/energy 隔开
-            cards = listOf("sos", "link", "vehicle.status", "vehicle.key", "vehicle.find", "nav.map", "nav.demo", "vehicle.service", "vehicle.energy", "fence", "pass", "terminal", "queue", "preset"),
+            // vehicle.status 挪到寻车后面（评审 #3 12-11）：它整卡是释义数据（owner 原话
+            // "整车状态卡片可以放到下面，因为这个是释义数据嘛"），动作卡（钥匙/寻车/地图）
+            // 先走，读数卡垫在它们后面
+            cards = listOf("sos", "link", "vehicle.key", "vehicle.find", "nav.map", "nav.demo", "vehicle.status", "vehicle.service", "vehicle.energy", "fence", "pass", "terminal", "queue", "preset"),
             actions = listOf("寻车", "报一下车况"),  // 远程熄火随 12-07 范围收敛移除（只留车辆信息/围栏报警/锁与解锁）
             input = InputMode.TouchAndVoice,
             basePrivacy = PrivacyTier.Guarded,

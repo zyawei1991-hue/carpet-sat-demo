@@ -1,6 +1,7 @@
 package com.carpet.satdemo.app.ui
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Adb
@@ -102,6 +103,8 @@ object MIcons {
     /** 页尾那三颗动作：Bolt 是"能按一下"，不是"求救"（Sos 已经被真求救占了） */
     val action = Icons.Outlined.Bolt
     val settings = Icons.Outlined.Settings
+    /** 问号浮窗（评审 #2 12-11）：功能说明文字收进浮窗，入口就是这颗问号 */
+    val help = Icons.AutoMirrored.Outlined.HelpOutline
     val speech = Icons.AutoMirrored.Outlined.Chat
 
     /**

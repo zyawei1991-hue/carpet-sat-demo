@@ -80,7 +80,12 @@ fun VehicleStatusCard(s: CardScope) {
     val keys = listOf(ReadingKey.RangeKm, ReadingKey.FuelFraction, ReadingKey.OdometerKm) + TIRE_KEYS
     // 打不打标由这一组读数的来源决定：掺了桩就标，全真就自己把标摘掉
     InkCard(icon = MIcons.vehicle, mock = b.badge(keys) != null) {
-        CardTitle("整车状态", trailing = if (parked) "哨兵布防中" else "熄火停车")
+        // 评审 #3：标题行原来挂着「示意」说明（旧文案"示意数据 · 未接真源"嫌长），
+        // 现在按 owner 原话收成两个字 —— 是示意数据就直说"示意数据"，来源细节留在 MockChip 顶部说明里
+        CardTitle(
+            "整车状态",
+            trailing = if (parked) "哨兵布防中" else if (b.badge(keys) != null) "示意数据" else "熄火停车",
+        )
         ValueRow("剩余续航", b.text(ReadingKey.RangeKm, "%.0f km"))
         val fuel = b.of(ReadingKey.FuelFraction)
         ValueRow("油量", fuel?.value?.let { fuelLine(it) })
@@ -94,6 +99,29 @@ fun VehicleStatusCard(s: CardScope) {
         // `%.0f` 不是笔误：读数是 Double，`%,d` 会在运行时抛 IllegalFormatConversionException，
         // 而这一行只在**有数**的时候才走到 —— 空态截图永远拍不到它
         ValueRow("累计里程", b.text(ReadingKey.OdometerKm, "%,.0f km"))
+        // 评审 #3：状态下面跟一条以小羊身份说的养车提示。话由数据来，不另编：
+        // 有到期建议就念第一条的 headline（"该做的事"卡里那条），没有就按"清洁、
+        // 有没有堵"这类万年有效的提醒说一句 —— 不写"该换机油了"这种没有数据撑着的具体判断
+        val hint = carHint(s, b)
+        if (hint != null) {
+            Text(
+                "小羊说：$hint",
+                style = Type.Caption,
+                color = Ink.TextLow,
+                modifier = Modifier.padding(top = Grid.x4),
+            )
+        }
+    }
+}
+
+/** 评审 #3 的那句话：取一条真的到期建议说事，一条都没有就给一句通用但不编数的叮嘱 */
+private fun carHint(s: CardScope, b: ReadingBoard): String? {
+    val due = s.app.maint.suggest(b).minByOrNull { it.severity.ordinal }
+    if (due != null) return due.headline
+    val fuel = b.of(ReadingKey.FuelFraction)?.value
+    return when {
+        fuel != null && fuel < 0.15 -> "油快见底了，路过加油站顺路加满，别等亮灯。"
+        else -> "这周记得看一眼胎压再出门，轮胎合适了油也省。"
     }
 }
 
@@ -732,7 +760,10 @@ fun DeviceManagerCard(s: CardScope) {
     val acceptScreens by s.flags.collectAsState()
     var draft by rememberSaveable { mutableStateOf("") }
     InkCard(icon = MIcons.terminal) {
-        CardTitle("设备与底座", trailing = if (st.running) "守护运行中" else "守护已停", trailingLive = st.running)
+        // 评审 #8（12-11 00:00）：「设备与底座」现在是"手机是中心、可以接不同硬件"的产品概念，
+        // 卡上只留普通用户要的两件事 —— 手机的守护/常驻状态、配对新圆屏入口。
+        // 配对细节、接入点、白名单这些"装好之后基本不再碰"的配置整体收进下方高级折叠。
+        CardTitle("我的设备", trailing = if (st.running) "守护运行中" else "守护已停", trailingLive = st.running)
         // 这一行必须是"钉住了没"，不是"守护开着没"：权限没批的时候 1Hz 照跑，
         // 但锁屏久了会被系统冻住，报"运行中"就是假话
         ValueRow(
@@ -742,6 +773,14 @@ fun DeviceManagerCard(s: CardScope) {
                 s.app.guardPinned -> "后台常驻，锁屏也不断"
                 else -> "只在 App 开着时跑：定位权限没批，锁屏会停"
             },
+        )
+        // 评审 #9（12-11 00:01）：守护服务到底是啥，一句话说清 —— 它就是断联提醒的底座；
+        // 断联了怎么提醒也明说（App 内红条 + 通知栏），不让人对着开关猜。
+        Text(
+            "守护服务是断联提醒的底座：车走远了、手机和车上设备断了联系，就提醒你。" +
+                "提醒走 App 通知栏；关掉守护断联提醒一起停",
+            style = Type.Caption,
+            color = Ink.TextMid,
         )
         if (list.isEmpty()) {
             Text("还没有设备。开启守护后会自动登记", style = Type.Caption)
@@ -794,9 +833,10 @@ fun DeviceManagerCard(s: CardScope) {
                 "② 同一个路由器：手机和圆屏连同一个 Wi-Fi 也行，第一次要在屏上「设置→WI-FI→接入点」把高级折叠里的接入点地址原样打进去（之后屏自己记住，不用再填）。\n" +
                 "拨不通先看两点：路由器有没有开「AP 隔离」（开了两台设备互相看不见，换 ① 或关掉它）；手机上是不是同时开着热点。",
         )
-        // ── 高级折叠：接入开关 / 接入点 / 白名单。普通用户连接只走上面那三件 ──
+        // ── 高级折叠（评审 #8）：接入开关 / 接入点 / 白名单 / 配对细节整包收进来。
+        // 普通用户连接只走上面「配对新圆屏」一格，这一折叠默认不开 ──
         MaintFold(
-            "高级 · 接入开关与白名单",
+            "高级 · 配对细节与白名单",
             if (acceptScreens.acceptScreens) "允许接入已开" else "允许接入已关",
         ) {
             Row(
