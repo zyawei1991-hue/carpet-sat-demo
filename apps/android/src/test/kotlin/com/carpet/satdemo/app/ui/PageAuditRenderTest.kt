@@ -7,6 +7,7 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -131,6 +132,25 @@ class PageAuditRenderTest {
         compose.onNodeWithContentDescription("它的设置").performClick()
         compose.waitForIdle()
         shoot("audit-chat-settings")
+        app.release()
+    }
+
+    /**
+     * 圆屏音量控件补拍（12-10 评审文档）：1.29.51 在设置面板里加的「圆屏音量」三步档。
+     * 点「100%」档走真实下发路径（broadcast 没连上 written=0，界面如实报"固件不支持"提示），
+     * 拍两帧：档位选中态 + 提示文案出现后的面板全貌。
+     */
+    @Test
+    @Config(qualifiers = "w384dp-h836dp-xhdpi")
+    fun chatSettingsScreenVolume() {
+        val app = boot()
+        setContent(app)
+        compose.onNodeWithContentDescription("它的设置").performClick()
+        compose.waitForIdle()
+        shoot("audit-chat-settings-volume-default")
+        compose.onNodeWithText("100%").performClick()
+        compose.waitForIdle()
+        shoot("audit-chat-settings-volume-100")
         app.release()
     }
 
