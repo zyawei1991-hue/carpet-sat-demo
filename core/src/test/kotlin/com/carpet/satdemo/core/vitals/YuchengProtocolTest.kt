@@ -122,11 +122,56 @@ class YuchengProtocolTest {
     }
 
     @Test
-    fun `type3 血压暂不产出不塞错单位`() {
+    fun `type3 血压拆收缩舒张两条且共用同一测量时刻`() {
+        // 12-10 拍板：拆两个单值 Kind，一条记录出两条读数、takenAtMs 相等
         val out = YuchengProtocol.parse(
-            rec(YuchengProtocol.TYPE_BLOOD_PRESSURE, "systolicBloodPressure" to 120, "startTimeStamp" to 1_700_000_000L),
+            rec(
+                YuchengProtocol.TYPE_BLOOD_PRESSURE,
+                "systolicBloodPressure" to 120,
+                "diastolicBloodPressure" to 80,
+                "startTimeStamp" to 1_700_000_000L,
+            ),
         )
-        assertTrue(out.isEmpty()) // 等 VitalKind 扩血压字段再接
+        assertEquals(2, out.size)
+        assertEquals(VitalKind.SystolicPressure, out[0].kind)
+        assertEquals(120.0, out[0].value)
+        assertEquals("mmHg", out[0].kind.unit) // unit 挂在 Kind 上，不跟读数走
+        assertEquals(VitalKind.DiastolicPressure, out[1].kind)
+        assertEquals(80.0, out[1].value)
+        assertTrue(out.all { it.source == VitalSource.Device })
+        assertEquals(out[0].takenAtMs, out[1].takenAtMs) // 共用同一时刻
+        assertEquals(1_700_000_000_000L, out[0].takenAtMs)
+    }
+
+    @Test
+    fun `type3 血压兼容别名回退与缺一压`() {
+        // 别名回退：SBPValue/DBPValue + bloodStartTime
+        val viaAlias = YuchengProtocol.parse(
+            rec(
+                YuchengProtocol.TYPE_BLOOD_PRESSURE,
+                "SBPValue" to 118,
+                "DBPValue" to 76,
+                "bloodStartTime" to 1_700_000_100L,
+            ),
+        )
+        assertEquals(2, viaAlias.size)
+        assertEquals(118.0, viaAlias[0].value)
+        assertEquals(76.0, viaAlias[1].value)
+
+        // 只给一压：只出一条，不臆造另一条
+        val onlySys = YuchengProtocol.parse(
+            rec(YuchengProtocol.TYPE_BLOOD_PRESSURE, "systolicBloodPressure" to 130, "startTimeStamp" to 1_700_000_200L),
+        )
+        assertEquals(1, onlySys.size)
+        assertEquals(VitalKind.SystolicPressure, onlySys[0].kind)
+    }
+
+    @Test
+    fun `type3 血压无可靠时刻整条丢弃不补now`() {
+        val out = YuchengProtocol.parse(
+            rec(YuchengProtocol.TYPE_BLOOD_PRESSURE, "systolicBloodPressure" to 120, "diastolicBloodPressure" to 80),
+        )
+        assertTrue(out.isEmpty())
     }
 
     @Test

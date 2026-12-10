@@ -21,7 +21,7 @@ object YuchengProtocol {
     const val TYPE_STEP = 0            // 步数（步数/距离/卡路里）
     const val TYPE_SLEEP = 1           // 睡眠
     const val TYPE_HEART_RATE = 2      // 心率
-    const val TYPE_BLOOD_PRESSURE = 3  // 血压（收缩/舒张，第一批 VitalKind 未收，见下）
+    const val TYPE_BLOOD_PRESSURE = 3  // 血压（收缩/舒张，12-10 拍板已收：拆两个单值 Kind）
     const val TYPE_COMBINED = 4        // 组合数据（体温、血氧、呼吸率、血糖等）
 
     /** SDK 一条原始记录：type 是 §3.1 的常量，fields 是回调 HashMap */
@@ -34,15 +34,35 @@ object YuchengProtocol {
      * **不用 currentTimeMillis 现场补**：没有可靠测量时刻的读数宁可不要，
      * 也不拿"现在"冒充"测的时候"（那会让昨晚的静息心率被说成现在心率）。
      *
-     * 血压（type 3）暂不产出：第一批 [VitalKind] 只收了心率/血氧/步数/睡眠/皮温五类，
-     * 收缩压/舒张压要等 VitalKind 扩字段再接 —— 不往已有槽里塞单位不符的值。
+     * 血压（type 3）按 owner 12-10 拍板接：收缩压/舒张压拆成两个单值 [VitalKind]，
+     * 一条记录出两条读数、共用同一测量时刻（见 [parseBloodPressure]）。
      */
     fun parse(rec: RawRecord): List<VitalReading> = when (rec.type) {
         TYPE_STEP -> metric(rec, VitalKind.Steps, "step", "sportStep", "stepValue")
         TYPE_SLEEP -> parseSleep(rec)
         TYPE_HEART_RATE -> metric(rec, VitalKind.HeartRate, "heartRate", "heartValue")
+        TYPE_BLOOD_PRESSURE -> parseBloodPressure(rec)
         TYPE_COMBINED -> parseCombined(rec)
-        else -> emptyList() // type 3 血压及 5/6/7 等未收类型：不产出，不猜测
+        else -> emptyList() // 5/6/7 等未收类型：不产出，不猜测
+    }
+
+    /**
+     * 血压：一条记录拆成收缩压+舒张压两条读数，**共用同一个测量时刻**。
+     *
+     * 字段别名照 `YuchengRingPlugin.appendHealthRecords` case 3：
+     * 收缩 `systolicBloodPressure|bloodSBP|SBPValue`、舒张 `diastolicBloodPressure|bloodDBP|DBPValue`，
+     * 时刻 `startTimeStamp|startTime|bloodStartTime`。两压各自 >0 才产出，缺一压就只出另一条，
+     * 无可靠时刻则整条丢弃 —— 不把两压写成不同时刻，也不现场补 now。
+     */
+    private fun parseBloodPressure(rec: RawRecord): List<VitalReading> {
+        val at = resolvedTime(rec, "startTimeStamp", "startTime", "bloodStartTime")
+        if (at <= 0) return emptyList()
+        val out = ArrayList<VitalReading>(2)
+        metricOf(rec, VitalKind.SystolicPressure, at, "systolicBloodPressure", "bloodSBP", "SBPValue")
+            ?.let { out += it }
+        metricOf(rec, VitalKind.DiastolicPressure, at, "diastolicBloodPressure", "bloodDBP", "DBPValue")
+            ?.let { out += it }
+        return out
     }
 
     /** 组合数据：一次回调里同时给血氧 + 皮温，整批一起交出去 */

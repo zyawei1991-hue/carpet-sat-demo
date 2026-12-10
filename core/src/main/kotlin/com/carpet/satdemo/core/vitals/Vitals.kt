@@ -33,6 +33,13 @@ enum class VitalKind(val label: String, val unit: String, val rcs: String) {
     Steps("步数", "步", "steps"),
     SleepMinutes("睡眠", "分钟", "sleep"),
     SkinTemperature("皮温", "℃", "temp"),
+    /**
+     * 血压（YCBT type3/type4）：收缩压与舒张压按 owner 12-10 拍板拆成两个**单值** Kind，
+     * 共用同一条记录里的测量时刻。不做复合值：`VitalReading.value` 是单值 Double，
+     * 塞一对值会连带改序列化、事实表、RCS 记法和卡片契约；拆开则整条链路一行不动。
+     */
+    SystolicPressure("收缩压", "mmHg", "sbp"),
+    DiastolicPressure("舒张压", "mmHg", "dbp"),
 }
 
 /**
