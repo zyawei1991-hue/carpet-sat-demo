@@ -938,6 +938,30 @@ CST9217 触摸、ES8311+NS4150B、16MB flash + 8MB octal PSRAM）。
     **49 文件 / 12,706+ / 164- / 20,262 行 / 1,103,076 字节**，`verify_carpet_patch.py`
     `git apply: OK (49 sections)` / **`byte-compare: 49/49 identical`**，
     SHA-256 `e73580d226393887ff3f505421212d618d271c41847a30be68e6cb22babaff3c`。
+  - 2026-12-11 **评审 #11「只讲一个字就断」根因修复 + 双音色判定**（APP 1.29.51 长故事现场：
+    除小艺外另一声音同讲、故事只念一句即断）——根因链闭环：故事按句推流（同 turn_id 跨句续
+    seq、total 换整轮累计），句间空档走「停嘴留账」；此时任何**非打断开麦**（VAD 窗口空档误判
+    /唤醒词，汇到 `carpet_mic_begin` → `carpet_audio_begin_uplink`）的无条件 `reset_locked()`
+    把故事账清零，APP 按整轮续发的下一句 seq≠0 被 `feed()` 判「seq 不连续」整段丢——故事
+    永久哑，听感即「只讲一个字就断」（muse_voice.c:466 作者注释早知此坑）。修复：
+    `begin_uplink` 改**条件化** `if (interrupt) reset_locked();`——非打断进到的必然是空档
+    （live 已拒），账留着等续号；换 turn_id 由 feed 换轮 reset 兜、断链由 carpet_link 的
+    abort 兜。复核发现「无条件删 reset」有坑：播放中按键/点脸 barge-in（interrupt=true）
+    松手后 `end_uplink` 的 `wrote>played → s_live=true` 会**续播被打断的句子**，与 APP 新
+    turn 撞成真双声——打断位保留清账原语义。台架新 `>audgapmic [turn_id]`（第一句 25 块→
+    等放完进空档→照 `carpet_mic_begin` 账面姿势开麦 300ms→续号第二句，自带判定行）：
+    修前固件（B1 存档 bin）复现「第二句被拒（seq 不连续）」drops=2、账清 turn=-；`>audgap`
+    基线（空档不开麦）接上 played≈112000——对照锁定根因在开麦不在空档。修复固件（B2）：
+    `>audgapmic` 第二句接上放完 112000 字节 drops=0、`>audgap` 回归 drops=0、播放中 barge-in
+    （`>audtest 3` 播放中 `>mictest 2`）旧账取消+松手不续播 drops=0——验证五连全绿。
+    双音色判定：设备侧 `muse_audio_write` 单路无混音，写方全枚举=故事/探测音/孵蛋回话/Muse
+    实时云通话（本构建 sdkconfig `# CONFIG_MUSE_REALTIME_VOICE is not set` 未编译）/MP3 台架，
+    设备内持续双声组合只有 故事×孵蛋回话；头号嫌疑=APP 侧双流推叠（现场判定实验：故事播放中
+    定期 `>carpet` 看 @audio turn= 是否翻转）。编译两轮 IDF_RC=0（B1 bin 存档
+    D:/dev/tmp/muse-gadget_b1_benchonly.bin、B2 4,132,864B 余 1.46% 不变）、刷机 Hash verified。
+    重打 patch：**49 文件 / 12,809+ / 164- / 20,365 行 / 1,109,292 字节**，`verify_carpet_patch.py`
+    `git apply: OK (49 sections)` / **`byte-compare: 49/49 identical`**，
+    SHA-256 `067c25921b9b4645d782a5d19a54e3f18cbaa8e8a8e99d04bb8613e3ad3e13b6`。
 
 `CONFIG_MUSE_CARPET_CARDS=n` 时行为与上游逐条等价（圆点偏移公式、`settings` 判定都逐式对过），
 所以这一版可以随时退回"就是官方固件"。
