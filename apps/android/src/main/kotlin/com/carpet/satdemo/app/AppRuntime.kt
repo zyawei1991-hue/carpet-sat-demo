@@ -278,6 +278,17 @@ class AppRuntime(
     val routePlan: StateFlow<RoutePlan> = _routePlan
 
     /**
+     * 目的地候选列表（高德输入提示）。12-11「金茂大厦导到大西北」那一跳的修复：
+     * 搜关键词只把候选摊出来，不自动把第一条当目的地 —— 车主点哪条才走 [planRoute]。
+     */
+    private val _destCandidates = MutableStateFlow<List<AMapInputTips.Tip>>(emptyList())
+    val destCandidates: StateFlow<List<AMapInputTips.Tip>> = _destCandidates
+
+    /** 候选这一格要说的话：按没按本市排、查没查到。空列表配这句话，卡片不留白让人猜 */
+    private val _destCandidatesNote = MutableStateFlow<String?>(null)
+    val destCandidatesNote: StateFlow<String?> = _destCandidatesNote
+
+    /**
      * 手机自己这一颗定位（12-05 P0：交互地图要能看到「我现在在哪」）。
      * [currentPosition] 是拉式读引擎快照，SDK 地图要的是**推式**——
      * LocationMonitor 每 2s 一颗 fix 直接推这儿，MapLive 观察它画 M 徽标、首颗自动居中。
@@ -661,45 +672,79 @@ class AppRuntime(
     }
 
     /**
-     * 地址 → 坐标 → [planRoute] 同一条真路线管线。导航卡上那颗「去这里」走的就是它。
+     * 关键词 → 候选地址列表（导航卡上「去这里」那颗键走这一条）。
      *
-     * 补这一条是因为 owner 12-02 那句「导航功能没看明白，怎么输入我的目的地呢？」——
-     * 此前卡上只有「开始一段演示」（写死折线）和「算路去车位」（目的地只能来自熄火记录），
-     * 也就是**没有目的地入口**。查不到地址和算不出路线分开报，两种病的下一步不一样。
+     * 补这一条是因为 owner 12-02「怎么输入我的目的地呢？」；12-11 改成 inputtips 候选，
+     * 是因为 geocode 只取 `geocodes[0]`、不传 city 时按全国匹配，「金茂大厦」会被导到大西北。
+     * 现在**只出候选、不算路**：带当前定位让高德按本市倾斜，回来再按距离本地重排。
+     * 车主点哪条，才由 [selectDestination] 拿那条的坐标去算路。
+     * 查不到候选和算不出路线分开报，两种病的下一步不一样。
      */
-    fun planRouteToAddress(address: String) {
-        val a = address.trim()
-        if (a.isEmpty()) {
-            routeFailed("先写个目的地再按：城市 + 路名 / 小区名 / 门店名")
+    fun searchDestinations(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) {
+            routeFailed("先写个关键词再搜：路名 / 小区 / 门店都行")
             return
         }
         if (!amapConfigured) {
             failRoute(AMapRoute.Reason.NO_KEY)
             return
         }
+        _destCandidates.value = emptyList()
+        _destCandidatesNote.value = null
         _routePlan.value = RoutePlan.Planning
-        say("在查「${a.take(20)}」这个地址…")
+        say("在查「${q.take(20)}」有哪些地方…")
+        val origin = currentPosition()
         scope.launch(Dispatchers.IO) {
             val outcome = try {
-                val url = AMapGeocode.requestUrl(amapKey, a)
+                val url = AMapInputTips.requestUrl(amapKey, q, originWgs = origin)
                 val raw: String? = routeFetcher?.invoke(url) ?: runCatching {
                     val client = routeClient ?: okhttp3.OkHttpClient().also { routeClient = it }
                     client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r ->
                         if (r.isSuccessful) r.body?.string() else null
                     }
                 }.getOrNull()
-                if (raw == null) AMapGeocode.Outcome.Failed(AMapGeocode.Reason.NETWORK, "请求没出去")
-                else AMapGeocode.parse(raw)
+                if (raw == null) AMapInputTips.Outcome.Failed(AMapGeocode.Reason.NETWORK, "请求没出去")
+                else AMapInputTips.parse(raw)
             } catch (_: Exception) {
-                AMapGeocode.Outcome.Failed(AMapGeocode.Reason.NETWORK, "请求没出去")
+                AMapInputTips.Outcome.Failed(AMapGeocode.Reason.NETWORK, "请求没出去")
             }
             withContext(Dispatchers.Main) {
                 when (outcome) {
-                    is AMapGeocode.Outcome.Ok -> planRoute(outcome.position, outcome.display)
-                    is AMapGeocode.Outcome.Failed -> routeFailed(outcome.reason.line(outcome.info, outcome.code))
+                    is AMapInputTips.Outcome.Ok -> {
+                        if (outcome.tips.isEmpty()) {
+                            _routePlan.value = RoutePlan.Idle
+                            val note = "没找到叫「${q.take(16)}」的地方：换个词，或把城市写上"
+                            _destCandidatesNote.value = note
+                            say(note)
+                        } else {
+                            val ranked = AMapInputTips.rankNearest(outcome.tips, origin)
+                            _destCandidates.value = ranked
+                            _destCandidatesNote.value = if (origin == null)
+                                "这台机没定位，只能按高德给的顺序，没法按本市优先——点一条再算路"
+                            else
+                                "按离你最近排，第 1 条最近；点一条才去，不会自作主张挑第一条"
+                            _routePlan.value = RoutePlan.Idle
+                            say("找到 ${ranked.size} 个地方，点一条再去")
+                        }
+                    }
+                    is AMapInputTips.Outcome.Failed -> {
+                        _destCandidates.value = emptyList()
+                        _routePlan.value = RoutePlan.Idle
+                        val line = outcome.reason.line(outcome.info, outcome.code)
+                        _destCandidatesNote.value = line
+                        say(line)
+                    }
                 }
             }
         }
+    }
+
+    /** 候选列表里点了一条：这时才拿那条的坐标算路，列表随即收起 */
+    fun selectDestination(tip: AMapInputTips.Tip) {
+        _destCandidates.value = emptyList()
+        _destCandidatesNote.value = null
+        planRoute(tip.position, tip.display)
     }
 
     /**
@@ -762,7 +807,46 @@ class AppRuntime(
         }
         pendingAmapLaunch = true
         _amapNav.value = "在查「${a.take(20)}」的坐标…"
-        planRouteToAddress(a)
+        // 同一条 inputtips 口径：按本市优先挑最近的一条再拉起，不让全国重名把人带去大西北。
+        resolveAddressThenRoute(a)
+    }
+
+    /**
+     * 「用高德导航去这儿」专用：拉起第三方是单发动作、没处摆候选列表，
+     * 所以走同一套 inputtips + 本市优先，直接取最近一条。算完路 [planRoute] 会顺手 fireAmap。
+     */
+    private fun resolveAddressThenRoute(query: String) {
+        val origin = currentPosition()
+        _routePlan.value = RoutePlan.Planning
+        scope.launch(Dispatchers.IO) {
+            val outcome = try {
+                val url = AMapInputTips.requestUrl(amapKey, query, originWgs = origin)
+                val raw: String? = routeFetcher?.invoke(url) ?: runCatching {
+                    val client = routeClient ?: okhttp3.OkHttpClient().also { routeClient = it }
+                    client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { r ->
+                        if (r.isSuccessful) r.body?.string() else null
+                    }
+                }.getOrNull()
+                if (raw == null) AMapInputTips.Outcome.Failed(AMapGeocode.Reason.NETWORK, "请求没出去")
+                else AMapInputTips.parse(raw)
+            } catch (_: Exception) {
+                AMapInputTips.Outcome.Failed(AMapGeocode.Reason.NETWORK, "请求没出去")
+            }
+            withContext(Dispatchers.Main) {
+                when (outcome) {
+                    is AMapInputTips.Outcome.Ok -> {
+                        val pick = AMapInputTips.rankNearest(outcome.tips, origin).firstOrNull()
+                        if (pick == null) {
+                            routeFailed("没找到叫「${query.take(16)}」的地方：换个词，或把城市写上")
+                        } else {
+                            planRoute(pick.position, pick.display)
+                        }
+                    }
+                    is AMapInputTips.Outcome.Failed ->
+                        routeFailed(outcome.reason.line(outcome.info, outcome.code))
+                }
+            }
+        }
     }
 
     private fun fireAmap(dest: GeodeticPosition, label: String) {
