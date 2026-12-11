@@ -985,6 +985,33 @@ CST9217 触摸、ES8311+NS4150B、16MB flash + 8MB octal PSRAM）。
     1,111,512 字节**，`verify_carpet_patch.py` `git apply: OK (49 sections)` /
     **`byte-compare: 49/49 identical`**，
     SHA-256 `96d6195d072bf1a6dfb54b74698f4ddd364e0ec95e078b11d9e9990e5eb675d3`。
+  - 2026-12-11 晚 **第三条根因（K5 auto-VAD 自听误触发）修复**（K4 修复固件现场复测
+    「就听到一句话，后面都变成一个字一个字说了」——症状从彻底哑变碎音，账本坐实）：
+    读 RAM 账本 `drops=45`（现场 44 次 underrun）+ `@mic turns=4 peak=689 send_ms=1018`
+    （peak=689≈满幅 2%=-34dBFS 处的哨声级，真人说话几千，静音 13——是**屏自己外放的声**，
+    用户根本没说话）。链：故事句间空档/underrun 停嘴（audio_live=false）→ muse_voice
+    回话窗转 gap 被动听态 → `window_gap_heard()` 自适应门限=floor_db+8.0f（**外放声就是
+    floor，自己过自己的门限**）→ 命中 → `talk_to_phone` 开麦上行 ~1s → APP 按 barge-in
+    停推故事 → 空料 underrun pause（drops++）→ 恢复放一小截（一个字）→ 又进空档 →
+    循环＝「一个字一个字说」；K5 叠 K4（开麦清账）时的旧表现＝整轮哑。修复两件套：
+    ① `carpet_audio.c` 新增 `carpet_audio_busy()` ＝ `s_live || (s_turn[0] && s_wrote <
+    s_total)`（live 或账没放完＝节目还在：含停嘴留账等续号/上行攒账/断流未收满）；
+    ② `muse_voice.c` gap heard 命中后、开麦前查 busy，busy=true 打
+    `@window gap speech ignored (program busy)` 清掉本次 VAD 命中不开麦。真插话走
+    显式路径（点脸/按键/唤醒词，talk_to_phone 不经此闸）、正常接话（回话 complete 后
+    busy=false）不受影响。`window_gap_heard` 全文仅此一处调用，gate 覆盖完整 auto-VAD 面。
+    `>audabort` 尾部 busy 三态打印（abort 清账后=0 / 第二句喂完=1 / 留账态保持 1——本台架
+    只喂 48000/112000 永不 complete，正是 K5 要保护的状态）、`>audgapmic` 尾部加第四态
+    （整轮喂满放完 complete 后回 0）。B5 台架四态实测：audabort「busy=0 → busy=1 →
+    续号接上了 played=29440/112000 live=1 → 留账态 busy=1」；audgapmic「第二句接上了
+    played=93440/112000 live=1（#11 修复保持）→ busy=0（complete 回 0，auto-VAD 恢复
+    可接话）」；audgap 基线放完 112000/112000——三连全绿。编译两轮 IDF_RC=0（B4=K5
+    代码落地，B5=bench 文案修正+第四态打印；B5 bin 存档
+    D:/dev/tmp/muse-gadget_b5_audbusy.bin 4,132,864B 余 1.46% 不变）、刷机 Hash verified。
+    重打 patch：**49 文件 / 12,966+ / 164- / 20,522 行 / 1,119,203 字节**，
+    `verify_carpet_patch.py` `git apply: OK (49 sections)` / **`byte-compare: 49/49
+    identical`**，SHA-256
+    `e8b4fa14e9782d3b420d8c8342cfac8fa36ccaab390e6f4fd7acf939e6e34449`。
 
 `CONFIG_MUSE_CARPET_CARDS=n` 时行为与上游逐条等价（圆点偏移公式、`settings` 判定都逐式对过），
 所以这一版可以随时退回"就是官方固件"。
