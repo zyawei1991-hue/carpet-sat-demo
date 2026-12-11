@@ -83,10 +83,12 @@ enum class Scene(val label: String, val subtitle: String, val profile: SceneProf
             // nav.map 提到寻车之后、第 6 张（12-03）：owner 连着三句「在地图中查看位置」「没有在地图中显示路线」
             // 「地图也没有」——第 9 张意味着不翻到页尾就永远看不见它，那张卡等于没做。导航副屏紧跟其后，
             // 一张给图、一张给逐段指引，是同一件事的两半，不该被 service/energy 隔开
-            // vehicle.status 挪到寻车后面（评审 #3 12-11）：它整卡是释义数据（owner 原话
-            // "整车状态卡片可以放到下面，因为这个是释义数据嘛"），动作卡（钥匙/寻车/地图）
+            // vehicle.find 并入 vehicle.key（评审 #5 12-11）：寻车要用的两样（合作方定位、手机记的车位）
+            // 和钥匙自检同源，单独一张卡等于把一件事拆两处看。1.29.55 起寻车段长在数字钥匙卡里
+            // vehicle.status 挪到寻车段后（评审 #3 12-11）：它整卡是释义数据（owner 原话
+            // "整车状态卡片可以放到下面，因为这个是释义数据嘛"），动作卡（钥匙/地图）
             // 先走，读数卡垫在它们后面
-            cards = listOf("sos", "link", "vehicle.key", "vehicle.find", "nav.map", "nav.demo", "vehicle.status", "vehicle.service", "vehicle.energy", "fence", "pass", "terminal", "queue", "preset"),
+            cards = listOf("sos", "link", "vehicle.key", "nav.map", "nav.demo", "vehicle.status", "fence", "pass", "terminal", "queue", "preset"),
             actions = listOf("寻车", "报一下车况"),  // 远程熄火随 12-07 范围收敛移除（只留车辆信息/围栏报警/锁与解锁）
             input = InputMode.TouchAndVoice,
             basePrivacy = PrivacyTier.Guarded,
@@ -113,8 +115,9 @@ enum class Scene(val label: String, val subtitle: String, val profile: SceneProf
         SceneProfile(
             headline = "fence",
             // vehicle.service 在这一页只出挂着孩子那一条（滤芯）。同一张卡、同一份规则，
-            // 换一页换一个视图 —— 见 docs/DECISIONS.md D11，卡片不认场景，只认自己那条 sceneKey
-            cards = listOf("fence", "kids.control", "kids.growth", "vehicle.service", "kids.ai", "position", "dock", "sos"),
+            // 换一页换一个视图 —— 见 docs/DECISIONS.md D11，卡片不认场景，只认自己那条 sceneKey。
+            // 1.29.55 #6 起它随三卡合一长在整车状态卡里，Kids 页直接放 vehicle.status
+            cards = listOf("fence", "kids.control", "kids.growth", "vehicle.status", "kids.ai", "position", "dock", "sos"),
             actions = listOf("设围栏", "限时", "呼叫家长"),
             input = InputMode.DockSideKey,
             basePrivacy = PrivacyTier.Strict,

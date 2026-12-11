@@ -224,7 +224,7 @@ class DoorCommandTest {
         }
     }
 
-    /** 接入后这三颗必须在卡上看得见 —— 顺手把它画成 png，owner 问的那句「APP长啥样你不能自己看到吗」，答案就是这张图 */
+    /** 接入后这两颗真动作按钮必须在卡上看得见 —— 顺手把它画成 png，owner 问的那句「APP长啥样你不能自己看到吗」，答案就是这张图 */
     @Test
     fun cardShowsDoorButtonsWhenConfigured() {
         configFile.writeText(validConfig)
@@ -232,11 +232,11 @@ class DoorCommandTest {
         try {
             compose.setContent { CarpetTheme { DigitalKeyCard(CardScope(app, app.status.value)) } }
             compose.waitForIdle()
-            compose.onNodeWithText("换一份配置").assertExists()
-            compose.onNodeWithText("解锁 · UNLOCK DOOR").assertExists()
-            compose.onNodeWithText("锁门 · LOCK DOOR").assertExists()
-            compose.onNodeWithText("换锁门写法").assertExists()
-            compose.onNodeWithText("换解锁写法").assertExists()
+            // 评审 #4（1.29.55）：按钮简化成 解锁/锁门 两颗（带图标），写法原文挪到下方一行
+            compose.onNodeWithText("解锁").assertExists()
+            compose.onNodeWithText("锁门").assertExists()
+            compose.onNodeWithText("解锁写法：UNLOCK DOOR").assertExists()
+            compose.onNodeWithText("锁门写法：LOCK DOOR").assertExists()
             shoot("door-buttons-384")
         } finally {
             app.release()

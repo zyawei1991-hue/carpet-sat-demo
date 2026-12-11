@@ -688,24 +688,41 @@ private fun sourceLabel(src: GnssSource): String = when (src) {
     GnssSource.fused -> "手机+终端融合"
 }
 
-/** 电子围栏卡。开关是真的，越界距离由调用方喂（core 不引地理库），没喂就不画数 */
+/** 电子围栏卡。开关是真的，越界距离由调用方喂（core 不引地理库），没喂就不画数。
+ *  评审 #8（1.29.55）引导优化：没开围栏时不再只有一句干巴巴的"还没开"，
+ *  分两步把"在哪设、设了会怎样"说清楚；「卫星不接围栏」这条边界收进问号浮窗，
+ *  卡面只讲车主能做的动作。 */
 @Composable
 fun FenceCard(s: CardScope) {
     val f = s.snap?.fence
     val d = f?.distM
     val breached = f != null && f.active && !f.inside
     InkCard(icon = MIcons.fence, tone = if (breached) Tone.Alert else Tone.Neutral) {
-        CardTitle("电子围栏", trailing = f?.name ?: "未命名")
-        Text(
-            when {
-                f == null || !f.active -> "围栏还没开。开了以后车一出范围，就用卫星通知你"
-                d == null -> if (f.inside) "已在围栏内" else "已越界"
-                f.inside -> "在围栏内，离边界 %.0f 米".format(d)
-                else -> "已越界 %.0f 米".format(-d)
-            },
-            style = Type.Body,
-            color = if (breached) Ink.Alert else Ink.TextHigh,
-        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            CardTitle("电子围栏", trailing = f?.name ?: "未命名")
+            HelpTip(
+                "电子围栏",
+                "在圆屏的亲子页上画一块范围，车一出范围就用卫星通知你。" +
+                    "围栏的范围和开关在圆屏上设，手机这一侧看状态、收通知；" +
+                    "围栏通知走的是卫星通道，不走手机流量。",
+            )
+        }
+        if (f == null || !f.active) {
+            // 引导分两步：第一步去哪设，第二步设完这里会出现什么 —— 现场演示照着这两句就能走通
+            Text("围栏还没开。", style = Type.Body)
+            Text("第 1 步：到圆屏「亲子陪伴」页，点「电子围栏」卡设一块范围并打开。", style = Type.Caption, color = Ink.TextMid)
+            Text("第 2 步：开好后这张卡会显示围栏名字和离边界的距离；车一出范围，卫星会主动通知你。", style = Type.Caption, color = Ink.TextMid)
+        } else {
+            Text(
+                when {
+                    d == null -> if (f.inside) "已在围栏内" else "已越界"
+                    f.inside -> "在围栏内，离边界 %.0f 米".format(d)
+                    else -> "已越界 %.0f 米".format(-d)
+                },
+                style = Type.Body,
+                color = if (breached) Ink.Alert else Ink.TextHigh,
+            )
+        }
     }
 }
 

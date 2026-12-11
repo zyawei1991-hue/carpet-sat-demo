@@ -1358,12 +1358,22 @@ class AppRuntime(
     private var digitalKeyClient: XinyeDigitalKeyClient? = null
     private var digitalKeyJob: Job? = null
 
-    /** 记下的车位（手动「记一次车位」；此前的「熄火即记」随 12-07 范围收敛一起移除）。真记才显示真点 */
+    /** 记下的车位（手动「标记当前手机定位」；此前的「熄火即记」随 12-07 范围收敛一起移除）。真记才显示真点 */
     private val _parkingSpot = MutableStateFlow(ParkingSpot.decode(prefs.getString(KEY_PARKING_SPOT, null)))
     val parkingSpot: StateFlow<ParkingSpot?> = _parkingSpot
 
+    /** 车位备注（评审 #5，1.29.55）：标记时顺手写的那句（"B2 电梯口左转"），随车位一起落盘、一起展示。
+     *  坐标只能指到约百米，备注才是能对上具体车位的那行字。删车位时跟着清 */
+    private val _parkingSpotNote = MutableStateFlow(prefs.getString(KEY_PARKING_SPOT_NOTE, null).orEmpty())
+    val parkingSpotNote: StateFlow<String> = _parkingSpotNote
+
+    fun saveParkingSpotNote(note: String) {
+        _parkingSpotNote.value = note
+        prefs.edit().putString(KEY_PARKING_SPOT_NOTE, note.ifBlank { null }).commit()
+    }
+
     /**
-     * 用手机 GNSS 记一次车位（手动「记一次车位」唯一入口）。
+     * 用手机 GNSS 记一次车位（1.29.55 起唯一 UI 入口在数字钥匙卡寻车段的标记弹窗）。
      * 坐标口径见 [ParkingRecorder]：太旧/零值都不算。记上了返回 true；
      * 没有效定位返回 false，调用方须照实说「没记上」（红线：不假造、失败可分辨）。
      */
@@ -1380,7 +1390,8 @@ class AppRuntime(
         return true
     }
 
-    /** 手动「记一次车位」：记没记上都回一句能分辨原因的话 */
+    /** 手动记位（1.29.55 起入口在数字钥匙卡寻车段的「标记当前手机定位」弹窗，那边自己组织话术）。
+     *  这条留作语音/兜底入口：记没记上都回一句能分辨原因的话 */
     fun recordParkingSpotManually() {
         val ok = recordParkingSpot()
         val spot = _parkingSpot.value
@@ -1393,12 +1404,14 @@ class AppRuntime(
      */
     fun findCar() {
         val spot = _parkingSpot.value
+        val note = _parkingSpotNote.value.ifBlank { null }
         val cloud = _dk.value.parkAddress?.takeIf { it.isNotBlank() }
         say(when {
             // 合作方定位优先：那是"车现在在哪"，手机记的车位只是"最后一次停车时我在哪"
             cloud != null -> "合作方定位：$cloud（数字钥匙自检拿的）。车机闪灯鸣笛还没接，按这个位置过去"
-            spot != null -> "车停在 ${spot.describe()}。车机闪灯鸣笛还没接，按这个点过去就能找到"
-            else -> "还没记过车位：点「记一次车位」可以手动记；接入合作方数字钥匙的话，「数字钥匙」卡自检会带定位"
+            spot != null -> "车停在 ${spot.describe()}" +
+                (note?.let { "，备注：$it" } ?: "") + "。车机闪灯鸣笛还没接，按这个点过去就能找到"
+            else -> "还没标记过车位：在数字钥匙卡点「标记当前手机定位」可以手动记；接入合作方数字钥匙的话，自检会带定位"
         })
     }
 
@@ -3006,6 +3019,7 @@ class AppRuntime(
         private const val AI_SEED = "1.20"
         private const val KEY_AI_TIER = "ai_tier"
         private const val KEY_PARKING_SPOT = "parking_spot_v1"
+        private const val KEY_PARKING_SPOT_NOTE = "parking_spot_note_v1"
         private const val KEY_LOCK_DOOR_WIRE = "lock_door_wire"
 
         /**

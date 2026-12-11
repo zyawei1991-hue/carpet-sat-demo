@@ -1,5 +1,7 @@
 package com.carpet.satdemo.app.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -182,6 +184,23 @@ fun EngineerScreen(app: AppRuntime, onBack: () -> Unit) {
                 colors = ButtonDefaults.buttonColors(containerColor = Ink.Alert, contentColor = Color.White),
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("SOS", style = Type.Hero) }
+        }
+
+        InkGroup("数字钥匙配置") {
+            // 评审 #4（1.29.55）：换/导配置从数字钥匙卡降级到这里 —— 它是装机配置动作，
+            // 车主在卡上只需要「重新自检」和真动作。导入逻辑与卡上原来完全同一条（importDigitalKey）
+            val dkPick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                if (uri != null) app.importDigitalKey(uri) { ok ->
+                    app.say(if (ok) "配置已导入，去数字钥匙卡点「重新自检」" else "这份文件没读出来，配置没换（原来那份还在）")
+                }
+            }
+            EngButton("导入/换一份配置文件（appid / key / imei）", Ink.Track) { dkPick.launch("*/*") }
+            val dkConfigured by app.digitalKeyConfiguredFlow.collectAsState()
+            Text(
+                if (dkConfigured) "已接入。换配置：新文件读不到会保留原来那份"
+                else "还没接入：选合作方给的配置文本文件",
+                style = Type.Caption, color = Ink.TextMid,
+            )
         }
 
         InkGroup("服务") {

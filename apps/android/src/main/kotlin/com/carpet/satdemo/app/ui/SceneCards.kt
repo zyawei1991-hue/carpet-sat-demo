@@ -111,7 +111,111 @@ fun VehicleStatusCard(s: CardScope) {
                 modifier = Modifier.padding(top = Grid.x4),
             )
         }
+        // —— 养车待办段（评审 #6，1.29.55 三卡合一：整车状态+该做的事+能耗不再各占一张卡）——
+        // 同一帧读数、同一张卡的三个视角，拆开读要上下翻三次。该做的事的完整勾选交互保留，
+        // 能耗画在最后（纯示意，垫底）。
+        VehicleServiceSection(s)
+        VehicleEnergySection(s)
     }
+}
+
+/** 「该做的事」段（评审 #6 从 VehicleServiceCard 整段并入整车状态卡）。
+ *  不是推荐流：每一条都说得出自己是哪两条读数算出来的、判据是谁定的。
+ *  免责声明整段一条置底：去重后每种出处一行（保持原文整句），「示意」语义由整车状态卡的 mock 标承担 */
+@Composable
+private fun VehicleServiceSection(s: CardScope) {
+    val maint = s.app.maint
+    val scene by s.scene.collectAsState()
+    val selected by maint.selected.collectAsState()
+    val mine = run {
+        val all = maint.suggest(s.board())
+        // 视图按页（D11）：车辆页是全集，亲子页只留挂着孩子那一条
+        if (scene == Scene.Kids) all.filter { it.sceneKey == "kids" } else all
+    }
+    val picked = mine.filter { selected.contains(it.code) }
+    val tone = when (mine.firstOrNull()?.severity) {
+        Severity.Due -> Tone.Alert
+        Severity.Soon -> Tone.Wait
+        else -> Tone.Neutral
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = Grid.x8),
+        horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(MIcons.task, contentDescription = null, tint = tone.color, modifier = Modifier.size(18.dp))
+        Text("该做的事", style = Type.Title, modifier = Modifier.weight(1f))
+        if (mine.isNotEmpty()) Text("${mine.size} 项", style = Type.Caption, color = Ink.TextLow)
+    }
+    if (mine.isEmpty()) {
+        Text(
+            if (scene == Scene.Kids) "还没有孩子那几条。打开「车上有孩子」，滤芯会提前提醒"
+            else "现在没有到期的项目（保养手册还没接入，只按读数判断）",
+            style = Type.Caption,
+            color = Ink.TextLow,
+        )
+        return
+    }
+    mine.forEach { sg ->
+        SuggestionRow(sg, selected.contains(sg.code)) { maint.toggle(sg.code) }
+    }
+    mine.map { listOfNotNull(it.badge, it.judgement.source.badge) }.flatten().distinct().forEach { mark ->
+        Text(mark, style = Type.Overline, color = Ink.Wait, modifier = Modifier.padding(top = Grid.x4))
+    }
+    MaintFold(
+        "生成保养单",
+        if (picked.isEmpty()) "勾中的才进保养单" else "已勾 ${picked.size} 项",
+    ) { OrderSection(s, maint, picked) }
+    MaintFold("这些提醒是按什么算的", maint.criteria.badge ?: "已按保养手册算") {
+        TextInputRow(
+            placeholder = "上次保养时里程 · 现在 %,d km".format(maint.lastServiceKm()),
+        ) { v -> maint.setLastServiceKm(v); s.app.say("记下了：上次保养在 %,d km".format(v)) }
+        TextInputRow(
+            placeholder = "上次保养距今 · 现在 %d 天".format(maint.lastServiceDays()),
+        ) { v -> maint.setLastServiceDays(v); s.app.say("记下了：上次保养是 $v 天前") }
+        TextInputRow(
+            placeholder = "上次换空调滤芯 · 现在 %d 天".format(maint.filterDays()),
+        ) { v -> maint.setFilterDays(v); s.app.say("记下了：滤芯是 $v 天前换的") }
+        ToggleBoolRow("车上有急救包", maint.hasKit()) {
+            maint.setHasKit(it)
+            s.app.say(if (it) "记下了：车上有应急包" else "记下了：车上没有应急包")
+        }
+        ToggleBoolRow("车上有孩子", maint.hasChild()) {
+            maint.setHasChild(it)
+            s.app.say(if (it) "记下了：车上有孩子，滤芯那条会提前提醒" else "记下了：车里不带孩子")
+        }
+        Text(
+            "保养间隔和标准胎压还没拿到手册，现在按 10,000 km / 12 个月、2.5 bar 算，所以这几条带着「示意」标",
+            style = Type.Caption,
+            color = Ink.Wait,
+        )
+    }
+}
+
+/** 能耗段（评审 #6 从 VehicleEnergyCard 整段并入）。三段合一根条，纯示意垫底 */
+@Composable
+private fun VehicleEnergySection(s: CardScope) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = Grid.x8),
+        horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(MIcons.battery, contentDescription = null, tint = Ink.TextMid, modifier = Modifier.size(18.dp))
+        Text("能耗", style = Type.Title, modifier = Modifier.weight(1f))
+        Text("近 30 天", style = Type.Caption, color = Ink.TextLow)
+    }
+    // 这三项加起来是 100%，所以是一根条的三段。原来画成三根独立进度条，
+    // 第二第三根在截图里看着像画坏了的空槽
+    StackedBar(listOf(78 to Ink.Ok, 14 to Ink.Wait, 8 to Ink.Track))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Grid.x12),
+    ) {
+        LegendDot(Ink.Ok, "驱动", "78%")
+        LegendDot(Ink.Wait, "空调", "14%")
+        LegendDot(Ink.Track, "待机", "8%")
+    }
+    ValueRow("平均电耗", "15.8 kWh/100km")
 }
 
 /** 评审 #3 的那句话：取一条真的到期建议说事，一条都没有就给一句通用但不编数的叮嘱 */
@@ -188,119 +292,10 @@ private fun ReadingBoard.tireLine(): String? {
 private fun ReadingBoard.text(key: ReadingKey, fmt: String): String? =
     of(key)?.let { fmt.format(it.value) }
 
-/** 寻车：车位是真数据（「记一次车位」记下的那一次手机 GNSS），B2-073 那枚桩随 #5 一起拆了 */
-@Composable
-fun VehicleFindCard(s: CardScope) {
-    val fix = s.snap?.gnss?.takeIf { !(it.lat == 0.0 && it.lon == 0.0 && it.fixAgeS == null) }
-    val spot by s.app.parkingSpot.collectAsState()
-    // 图标走 CardTitle 的内联那一只：标题行右边有个 48dp 的动作，标题被撑到垂直居中，
-    // 左边栏里那枚小图标就会比标题高半行（截图里"寻车"正是这个毛病）。内联的这只和标题同一条基线带
-    InkCard(mock = false) {
-        CardTitle(
-            "寻车",
-            icon = MIcons.parking,
-            trailing = "记一次车位",
-            trailingAction = { s.app.recordParkingSpotManually() },
-        )
-        // **没定位就不摆两行 `--`**：那两行说的和下面那句"还没有定位"是同一件事，
-        // 说三遍不只啰嗦，还会让卡片看着像填不满的表（真机照片里"终端电量 --"是同一条 bug）
-        if (spot != null) {
-            ValueRow("车位", spot!!.describe())
-            val ageS = ((System.currentTimeMillis() - spot!!.atMs) / 1000).coerceAtLeast(0)
-            ValueRow("记于", if (ageS >= 3600) "%.1f 小时前".format(ageS / 3600.0)
-                else if (ageS >= 60) "%.0f 分钟前".format(ageS / 60.0) else "刚刚")
-        } else {
-            Text("还没记过车位：可点「记一次车位」手动记；接入数字钥匙的话自检会带定位", style = Type.Caption, color = Ink.TextLow)
-        }
-        if (fix == null) {
-            Text("当前没有定位，寻车只能靠记下的车位", style = Type.Caption, color = Ink.TextLow)
-        }
-    }
-}
+// 寻车卡（vehicle.find）随 1.29.55 #5 并入数字钥匙卡（KeyCards.kt ParkingSection）：
+// 「记一次车位」改口「标记当前手机定位」并加了备注弹窗。这里不再保留旧卡 ——
+// 同一件事长两张卡，改一处漏一处。
 
-/**
- * 「该做的事」。**这不是推荐流**：每一条都说得出自己是哪两条读数算出来的、判据是谁定的。
- *
- * 三行一行都不能少，因为它们各回答一个不同的问题：
- *  第一行 = 做什么；第二行 = 为什么现在（读数 + 判据）；第三行 = 这两样各是真是假。
- * 少第二行它退回成一句广告，少第三行就等于我们把桩数据摆成实测。
- *
- * **缺读数的规则整条不出现**（[ReadingBoard] 那条），所以这里没有「数据不足」那种占位行：
- * 一条说不准的建议会把同屏真建议的信任一起拉下去，而少一行只是少一行。
- */
-@Composable
-fun VehicleServiceCard(s: CardScope) {
-    val maint = s.app.maint
-    val scene by s.scene.collectAsState()
-    val selected by maint.selected.collectAsState()
-    val mine = run {
-        val all = maint.suggest(s.board())
-        // 视图按页（D11）：车辆页是全集，亲子页只留挂着孩子那一条
-        if (scene == Scene.Kids) all.filter { it.sceneKey == "kids" } else all
-    }
-    val picked = mine.filter { selected.contains(it.code) }
-    val tone = when (mine.firstOrNull()?.severity) {
-        Severity.Due -> Tone.Alert
-        Severity.Soon -> Tone.Wait
-        else -> Tone.Neutral
-    }
-
-    InkCard(icon = MIcons.task, tone = tone, mock = mine.any { it.badge != null }) {
-        CardTitle("该做的事", trailing = if (mine.isEmpty()) null else "${mine.size} 项")
-        if (mine.isEmpty()) {
-            Text(
-                if (scene == Scene.Kids) "还没有孩子那几条。打开「车上有孩子」，滤芯会提前提醒"
-                else "现在没有到期的项目（保养手册还没接入，只按读数判断）",
-                style = Type.Caption,
-                color = Ink.TextLow,
-            )
-        }
-        mine.forEach { sg ->
-            SuggestionRow(sg, selected.contains(sg.code)) { maint.toggle(sg.code) }
-        }
-
-        // 免责声明整卡一条置底（12-07 修订版 #13）：原来每个条目各挂两行灰标，5 项就是 10 行重复；
-        // 去重后每种出处一行放在卡尾（保持原文整句，不做拼接），「示意」标照旧打在卡头（InkCard.mock）
-        mine.map { listOfNotNull(it.badge, it.judgement.source.badge) }.flatten().distinct().forEachIndexed { i, mark ->
-            Text(
-                mark,
-                style = Type.Overline,
-                color = Ink.Wait,
-                modifier = Modifier.padding(top = if (i == 0) Grid.x4 else Grid.x4),
-            )
-        }
-
-        MaintFold(
-            "生成保养单",
-            if (picked.isEmpty()) "勾中的才进保养单" else "已勾 ${picked.size} 项",
-        ) { OrderSection(s, maint, picked) }
-
-        MaintFold("这些提醒是按什么算的", maint.criteria.badge ?: "已按保养手册算") {
-            TextInputRow(
-                placeholder = "上次保养时里程 · 现在 %,d km".format(maint.lastServiceKm()),
-            ) { v -> maint.setLastServiceKm(v); s.app.say("记下了：上次保养在 %,d km".format(v)) }
-            TextInputRow(
-                placeholder = "上次保养距今 · 现在 %d 天".format(maint.lastServiceDays()),
-            ) { v -> maint.setLastServiceDays(v); s.app.say("记下了：上次保养是 $v 天前") }
-            TextInputRow(
-                placeholder = "上次换空调滤芯 · 现在 %d 天".format(maint.filterDays()),
-            ) { v -> maint.setFilterDays(v); s.app.say("记下了：滤芯是 $v 天前换的") }
-            ToggleBoolRow("车上有急救包", maint.hasKit()) {
-                maint.setHasKit(it)
-                s.app.say(if (it) "记下了：车上有应急包" else "记下了：车上没有应急包")
-            }
-            ToggleBoolRow("车上有孩子", maint.hasChild()) {
-                maint.setHasChild(it)
-                s.app.say(if (it) "记下了：车上有孩子，滤芯那条会提前提醒" else "记下了：车里不带孩子")
-            }
-            Text(
-                "保养间隔和标准胎压还没拿到手册，现在按 10,000 km / 12 个月、2.5 bar 算，所以这几条带着「示意」标",
-                style = Type.Caption,
-                color = Ink.Wait,
-            )
-        }
-    }
-}
 
 /**
  * 「复制全文」的成与不成。**不能靠"我调用了写剪贴板"就说复制好了**（owner 12-02 那条
@@ -490,24 +485,6 @@ private fun ToggleBoolRow(title: String, checked: Boolean, onChange: (Boolean) -
     }
 }
 
-@Composable
-fun VehicleEnergyCard(s: CardScope) {
-    InkCard(icon = MIcons.battery, mock = s.mock(Capability.VehicleBus)) {
-        CardTitle("能耗", trailing = "近 30 天")
-        // 这三项加起来是 100%，所以是一根条的三段。原来画成三根独立进度条，
-        // 第二第三根在截图里看着像画坏了的空槽
-        StackedBar(listOf(78 to Ink.Ok, 14 to Ink.Wait, 8 to Ink.Track))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(Grid.x12),
-        ) {
-            LegendDot(Ink.Ok, "驱动", "78%")
-            LegendDot(Ink.Wait, "空调", "14%")
-            LegendDot(Ink.Track, "待机", "8%")
-        }
-        ValueRow("平均电耗", "15.8 kWh/100km")
-    }
-}
 
 /**
  * 亲子三张卡（owner 2026-11-19「产品自己说话」）：**只展示手机此刻真的知道的东西** ——

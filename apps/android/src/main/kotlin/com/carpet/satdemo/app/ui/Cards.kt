@@ -53,13 +53,13 @@ object Cards {
             CardDescriptor("dock", "它", CardGroup.Inline, setOf(Capability.Dock)) { DockCard(it) },
 
             // 用车养车。12-07 修订版 #14：有实际动作的卡放前面，纯示意的（能耗）垫底
+            // 1.29.55 #5/#6：寻车并入数字钥匙卡（ParkingSection）；该做的事+能耗并入整车状态卡
+            // （VehicleServiceSection/VehicleEnergySection）。亲子页 vehicle.service 视图
+            // （挂孩子那条滤芯）由整车状态卡在 Kids 场景下过滤承担
             CardDescriptor("vehicle.status", "整车状态", CardGroup.Vehicle, setOf(Capability.VehicleBus), hero = true) { VehicleStatusCard(it) },
             // 未接入时**更要**渲染：这张卡是"配置去哪拿"这个答案唯一的出口，
             // 按能力把它藏掉，用户就只剩一记会弹系统文件选择器的按钮（owner 11-30 的原话是"不知道怎么用"）
             CardDescriptor("vehicle.key", "数字钥匙", CardGroup.Vehicle, emptySet()) { DigitalKeyCard(it) },
-            CardDescriptor("vehicle.find", "寻车", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleFindCard(it) },
-            CardDescriptor("vehicle.service", "该做的事", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleServiceCard(it) },
-            CardDescriptor("vehicle.energy", "能耗", CardGroup.Vehicle, setOf(Capability.VehicleBus)) { VehicleEnergyCard(it) },
             CardDescriptor("nav.demo", "导航副屏", CardGroup.Nav, emptySet()) { NavDemoCard(it) },
             // 地图：位置与路线共用这一张（owner 12-02「地图查看位置」「没有在地图中显示路线」两句同一个缺）
             CardDescriptor("nav.map", "地图", CardGroup.Nav, emptySet()) { MapCard(it) },

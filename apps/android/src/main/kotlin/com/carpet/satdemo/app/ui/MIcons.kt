@@ -22,6 +22,9 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.HourglassBottom
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.MonitorHeart
 import androidx.compose.material.icons.outlined.MyLocation
@@ -135,6 +138,12 @@ object MIcons {
 
     /** 数字钥匙。钥匙形就直接是这件事的名字，不需要再配一行解释图标含义的字 */
     val key = Icons.Outlined.VpnKey
+    /** 评审 #4（1.29.55）：解锁/锁门按钮配的动作图标。LockOpen=解锁、Lock=锁门，
+     *  都在 material-icons-core 里（extended 里只有 LockClock/LockPerson 这类复合形）。
+     *  数字钥匙卡的「卡内地图」入口用 Map —— 与 PinDrop（寻车的桩）语义分开 */
+    val lockOpen = Icons.Outlined.LockOpen
+    val lockClosed = Icons.Outlined.Lock
+    val map = Icons.Outlined.Map
 
     /** 展开/收起。箭头朝向就是"内容往哪走"：向下=还有东西要出来，向上=收回去 */
     val expand = Icons.Outlined.ExpandMore

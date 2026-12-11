@@ -1,7 +1,6 @@
 package com.carpet.satdemo.app.ui
 
 import android.app.Application
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
@@ -21,7 +20,6 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -67,15 +65,12 @@ class DigitalKeyCardTest {
             }
             compose.waitForIdle()
             compose.onNodeWithText("未接入").assertExists()
-            // "哪里去搞配置文件"的答案必须在卡上，而不是等人来问评论区
-            compose.onNodeWithText(DK_SOURCE_NOTE).assertExists()
-            compose.onNodeWithText("导入配置").performClick()
-            val picker = shadowOf(compose.activity).nextStartedActivity
-            assertNotNull("「导入配置」没打开文件选择器", picker)
-            assertEquals(Intent.ACTION_GET_CONTENT, picker.action)
-            assertEquals("*/*", picker.type)
+            // 评审 #4（1.29.55）：导入动作移进工程模式，卡上只剩引导句 + 问号浮窗（配置说明收进去）
+            // 配置从哪来的答案仍在 —— 从常驻两行收进 HelpTip 弹层，点开才出现
+            compose.onNodeWithText("还没接入：需要一份合作方配置").assertExists()
             // 12-07 范围收敛后这张卡不再有「远程熄火（不可逆）」按钮
             compose.onNodeWithText("远程熄火（不可逆）").assertDoesNotExist()
+            compose.onNodeWithText("导入配置").assertDoesNotExist()
         } finally {
             app.release()
         }
@@ -97,7 +92,9 @@ class DigitalKeyCardTest {
             }
             compose.waitForIdle()
             compose.onNodeWithText("已接入").assertExists()
-            compose.onNodeWithText("换一份配置").assertExists()
+            // 换配置按钮已移工程模式（评审 #4），卡上不再出现导入/换配置入口
+            compose.onNodeWithText("换一份配置").assertDoesNotExist()
+            compose.onNodeWithText("导入配置").assertDoesNotExist()
             assertTrue(app.snack.value.orEmpty().isEmpty() || !app.snack.value!!.contains("test-key"))
         } finally {
             app.release()
@@ -117,7 +114,7 @@ class DigitalKeyCardTest {
             compose.onNodeWithText("解锁待配置").assertExists()
             compose.onNodeWithText("寻车").performClick()
             compose.runOnIdle {
-                assertTrue(app.snack.value.orEmpty().contains("还没记过车位"))
+                assertTrue(app.snack.value.orEmpty().contains("还没标记过车位"))
             }
             assertNull(shadowOf(compose.activity).nextStartedActivity)
         } finally {
@@ -133,7 +130,7 @@ class DigitalKeyCardTest {
             compose.setContent { CarpetTheme { androidx.compose.material3.Text("ready") } }
             compose.runOnIdle { app.findCar() }
             compose.runOnIdle {
-                assertTrue(app.snack.value.orEmpty().contains("还没记过车位"))
+                assertTrue(app.snack.value.orEmpty().contains("还没标记过车位"))
             }
         } finally {
             app.release()

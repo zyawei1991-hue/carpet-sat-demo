@@ -4,21 +4,39 @@ import com.carpet.satdemo.app.AppRuntime
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 
 /**
@@ -122,9 +140,6 @@ fun DigitalKeyCard(s: CardScope) {
     val app = s.app
     val configured by app.digitalKeyConfiguredFlow.collectAsState()
     val dk by app.digitalKey.collectAsState()
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) app.importDigitalKey(uri) { }
-    }
     val tone = when {
         dk.probing -> Tone.Wait
         !configured -> Tone.Neutral
@@ -144,18 +159,24 @@ fun DigitalKeyCard(s: CardScope) {
             },
         )
         Text(dkAccessLine(configured, dk.probing), style = Type.Caption, color = Ink.TextLow)
-        if (!configured) Text(DK_SOURCE_NOTE, style = Type.Caption, color = Ink.TextMid)
-        else Text("凭证来源：" + s.app.digitalKeySourceLabel(), style = Type.Caption, color = Ink.TextMid)
+        if (!configured) {
+            // 评审 #4（1.29.55）：配置从哪来、凭证为什么在这里，这类"旁观者说明"收进问号浮窗，
+            // 不再常驻两行占卡 —— 想知道的人点一下才看，不知道的人少读两行
+            Row(horizontalArrangement = Arrangement.spacedBy(Grid.x4), verticalAlignment = Alignment.CenterVertically) {
+                Text("还没接入：需要一份合作方配置", style = Type.Caption, color = Ink.TextMid)
+                HelpTip("配置文件从哪来", DK_SOURCE_NOTE)
+            }
+        } else {
+            Text("凭证来源：" + s.app.digitalKeySourceLabel(), style = Type.Caption, color = Ink.TextMid)
+        }
         // **配置类动作不给框**。上一版这张卡上六枚一模一样的描边按钮，把"改这台手机上的配置"
         // 和"动那辆车"画成了同一件事，而后者才是唯一该被强调的；红也只剩给车真动作。
         // 触摸下限仍在（GhostAction 自己撑到 48dp），只是不再每枚都戴一圈边框。
+        // 评审 #4（1.29.55）：换配置降级为工程模式动作 —— 换一份配置是彩排工具不是车主动作，
+        // 卡上只留「重新自检」；配置导入入口在工程模式「模型与声音」组旁的「数字钥匙配置」组。
         Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
-            GhostAction(if (configured) "换一份配置" else "导入配置") {
-                app.say(if (configured) "换配置：新文件读不到会保留原来那份" else "选择合作方给的配置文本文件（appid / key / imei）")
-                pick.launch("*/*")
-            }
             GhostAction("重新自检") {
-                if (!configured) app.say("先导入配置，自检才有东西可查") else app.probeDigitalKey()
+                if (!configured) app.say("先在工程模式导入配置，自检才有东西可查") else app.probeDigitalKey()
             }
         }
         if (configured) {
@@ -195,19 +216,31 @@ fun DigitalKeyCard(s: CardScope) {
                 CollapsableNote("为什么不换算进整车状态", "云端里程是区间值、油量没有油箱容量标定，所以不换算进「整车状态」那一张卡。")
             }
         }
+        // —— 寻车段（评审 #5，1.29.55：寻车并入数字钥匙卡）——
+        // 原「寻车」卡整卡搬进来：找车要用的两样东西（车现在在哪=合作方定位、上次停哪=记的车位）
+        // 本来就和钥匙自检同源，单独一张卡等于把一件事拆两处看。
+        // 「记一次车位」改口为「标记当前手机定位」—— 原话让车主以为记的是车的位置，实际记的是手机 GNSS。
+        ParkingSection(s, dk.parkAddress)
         if (configured) {
             // owner 12-03 评论追问「开锁、解锁…我看还没实现」。接口文档确实有这两项，但没给正式枚举写法；
             // 12-07 实测锁门换写法后通了、解锁还不行 —— 现在两颗按钮都把**要发出去的那串原文**写出来，
             // 发送时先按这套，不通自动换另一套再试一次，通了记住并亮「上次成功」。
+            // 评审 #4（1.29.55）：按钮简化成 解锁/锁门 两颗 + 图标；写法切换收进「换写法」一行 GhostAction，
+            // 原文照旧完整展示（owner 截图里写法名被挤没的账还挂着，不能回退）。
             val lockDoor by app.lockDoorWire.collectAsState()
             val unlockDoor by app.unlockDoorWire.collectAsState()
             val lastSuccess by app.doorLastSuccess.collectAsState()
-            // 纵向铺满不再并排：owner 截图里「锁门 ·」后面的写法名被同行挤没了 —— 写法原文必须完整可见
-            KeyAction("解锁 · ${unlockDoor.wire}", alert = true, fill = true) { app.doorCommand(AppRuntime.DoorAction.Unlock) }
-            KeyAction("锁门 · ${lockDoor.wire}", alert = true, fill = true) { app.doorCommand(AppRuntime.DoorAction.Lock) }
-            Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
-                GhostAction("换解锁写法") { app.toggleUnlockDoorWire() }
-                GhostAction("换锁门写法") { app.toggleLockDoorWire() }
+            Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8), modifier = Modifier.fillMaxWidth()) {
+                KeyAction("解锁", alert = true, fill = true, icon = MIcons.lockOpen) {
+                    app.doorCommand(AppRuntime.DoorAction.Unlock)
+                }
+                KeyAction("锁门", alert = true, fill = true, icon = MIcons.lockClosed) {
+                    app.doorCommand(AppRuntime.DoorAction.Lock)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8), verticalAlignment = Alignment.CenterVertically) {
+                GhostAction("解锁写法：" + unlockDoor.wire) { app.toggleUnlockDoorWire() }
+                GhostAction("锁门写法：" + lockDoor.wire) { app.toggleLockDoorWire() }
             }
             lastSuccess?.let {
                 Text(it, style = Type.Caption, color = Ink.TextLow)
@@ -226,11 +259,102 @@ fun DigitalKeyCard(s: CardScope) {
 }
 
 /**
+ * 寻车段（评审 #5，1.29.55，从「寻车」卡整段并入数字钥匙卡）。
+ * - trailing 改口「标记当前手机定位」：原话「记一次车位」让车主以为记的是车的位置，
+ *   实际记的是手机此刻 GNSS —— 名字说真话，这是产品自己的责任。
+ * - 「备注」：标记时弹一层对话框可顺手填一句（"B2 电梯口第三根柱子"），
+ *   找车时和坐标一起念 —— 111m 内的三位小数指不到具体车位，备注才是真正能对上的那行字。
+ * - 没定位就不摆两行 `--`：那两行说的和"还没有定位"是同一件事。
+ */
+@Composable
+private fun ParkingSection(s: CardScope, cloudParkAddress: String?) {
+    val app = s.app
+    val spot by app.parkingSpot.collectAsState()
+    val spotNote by app.parkingSpotNote.collectAsState()
+    var noteDraftOpen by rememberSaveable { mutableStateOf(false) }
+    var noteDraft by rememberSaveable { mutableStateOf("") }
+
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8), verticalAlignment = Alignment.CenterVertically) {
+            Icon(MIcons.parking, contentDescription = null, tint = Ink.TextMid, modifier = Modifier.size(18.dp))
+            Text("寻车", style = Type.Title)
+            HelpTip("车位是怎么记的", "标记的是**手机此刻的定位**（车机定位还没接），所以在车位上、站在车边点它才准。备注帮你记住车位号，坐标只能指到大约百米。")
+        }
+        Text(if (spot != null) "重标一次" else "标记当前手机定位", style = Type.Caption, color = Ink.Sat,
+            modifier = Modifier
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { noteDraft = spotNote ?: ""; noteDraftOpen = true }
+                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                .padding(horizontal = Grid.x4),
+        )
+    }
+    val spotV = spot
+    if (spotV != null) {
+        ValueRow("车位", spotV.describe())
+        if (spotNote.isNotBlank()) ValueRow("备注", spotNote)
+        val ageS = ((System.currentTimeMillis() - spotV.atMs) / 1000).coerceAtLeast(0)
+        ValueRow("记于", if (ageS >= 3600) "%.1f 小时前".format(ageS / 3600.0)
+            else if (ageS >= 60) "%.0f 分钟前".format(ageS / 60.0) else "刚刚")
+    } else {
+        Text("还没标记过车位：站在车边点「标记当前手机定位」；接入数字钥匙的话自检会带车的定位", style = Type.Caption, color = Ink.TextLow)
+    }
+    // 合作方定位优先：那是"车现在在哪"，手机记的车位只是"最后一次停车时我在哪"
+    if (!cloudParkAddress.isNullOrBlank()) {
+        Text("车现在的定位（数字钥匙自检）：$cloudParkAddress", style = Type.Caption, color = Ink.TextMid)
+    }
+
+    if (noteDraftOpen) {
+        AlertDialog(
+            onDismissRequest = { noteDraftOpen = false },
+            title = { Text("标记车位", color = Ink.TextHigh) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(Grid.x8)) {
+                    Text("用手机此刻的定位标记车的位置；可以顺手写一句备注（车位号、柱子、电梯口）。", color = Ink.TextMid, style = Type.Caption)
+                    BasicTextField(
+                        value = noteDraft,
+                        onValueChange = { noteDraft = it.take(40) },
+                        singleLine = true,
+                        textStyle = Type.Body.copy(color = Ink.TextHigh),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Ink.Sunk, RoundedCornerShape(Round.Chip))
+                            .padding(horizontal = Grid.x12, vertical = Grid.x8),
+                        decorationBox = { inner ->
+                            if (noteDraft.isEmpty()) Text("备注：B2 电梯口左转（可不填)", style = Type.Body, color = Ink.TextLow)
+                            inner()
+                        },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val ok = app.recordParkingSpot()
+                    if (ok) {
+                        app.saveParkingSpotNote(noteDraft.trim())
+                        val sp = app.parkingSpot.value
+                        app.say(if (noteDraft.isBlank()) "车位记下了 ${sp?.describe()}" else "车位记下了 ${sp?.describe()}，备注：${noteDraft.trim()}")
+                    } else {
+                        app.say("这次没记上：手机定位无效（到开阔处等一下再点）")
+                    }
+                    noteDraftOpen = false
+                }) { Text("标记", color = Ink.Sat) }
+            },
+            dismissButton = {
+                TextButton(onClick = { noteDraftOpen = false }) { Text("算了", color = Ink.TextMid) }
+            },
+            containerColor = Ink.Card,
+        )
+    }
+}
+
+/**
  * 带框的动作按钮。在数字钥匙这张卡上它只剩**车辆真动作**在用：同一张卡里"改配置"和"开车门"
  * 不能长一样，而该被强调的是后者。[fill] 给单独占一行的（解锁/锁门），其余并排的不撑满。
  */
 @Composable
-internal fun KeyAction(label: String, alert: Boolean = false, fill: Boolean = false, onClick: () -> Unit) {
+internal fun KeyAction(label: String, alert: Boolean = false, fill: Boolean = false, icon: ImageVector? = null, onClick: () -> Unit) {
     OutlinedButton(
         onClick = onClick,
         modifier = Modifier.then(if (fill) Modifier.fillMaxWidth() else Modifier).defaultMinSize(minHeight = 48.dp),
@@ -248,6 +372,12 @@ internal fun KeyAction(label: String, alert: Boolean = false, fill: Boolean = fa
         // 颜色写在 Text 上，不指望按钮的 contentColor：[Type.Body] 自带 `color = TextHigh`，
         // 显式字色会盖掉 contentColor —— 实拍截图里 alert 按钮的字色一直被盖成白的，
         // 那枚 alert 参数从来没生效过。真动作看着和普通按钮一样，是这一版要修的第 0 条
+        // 评审 #4（1.29.55）：动作按钮先给一枚语义图标，字跟着图标走——
+        // 解锁/锁门这两颗字样长得太像（只差一个字），图标先行才扫得出哪颗是哪颗
+        icon?.let {
+            Icon(it, contentDescription = null, tint = if (alert) Ink.Alert else Ink.Sat, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(Grid.x4))
+        }
         Text(label, style = Type.Body.copy(color = if (alert) Ink.Alert else Ink.Sat), maxLines = 1)
     }
 }

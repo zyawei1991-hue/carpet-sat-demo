@@ -130,9 +130,43 @@ fun VehicleTab(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier =
                 onAsk = vm::ask,
             )
         }
-        CardStream(cards, scope, grouped = true)
+        // 评审 #7（1.29.55）：车载页改横向标签 —— 车况 / 出行 / 守护 三段不再一路纵排到底，
+        // 一段一个标签，默认停在「车况」（车主打开这一页先要看的是车现在怎么样）。
+        // 卡片顺序仍来自 orderedCards（用户排的那串），标签只是把既有分组横向切换，不新造顺序。
+        VehicleSectionTabs(cards, scope)
         SceneActions(app.scene.value.profile.actions, app)
     }
+}
+
+/**
+ * 车载页横向标签（评审 #7，1.29.55）。三段映射：
+ *  - 车况 = CardGroup.Vehicle（整车状态大卡，含该做的事+能耗+寻车段）
+ *  - 出行 = CardGroup.Nav（地图 + 导航副屏；1.29.55 后只留这两张）
+ *  - 守护 = Guard + Satellite（sos/link/围栏/过顶/终端/队列/预设 —— 都是"出事了怎么办"那一族）
+ * 标签上带各段实际卡数；全 App 只有这里用横向标签，别的页仍是纵排分段（CarStream grouped）。
+ */
+@Composable
+private fun VehicleSectionTabs(cards: List<String>, scope: CardScope) {
+    var section by rememberSaveable { mutableStateOf(0) }
+    val sections: List<Pair<String, (List<String>) -> List<String>>> = listOf(
+        "车况" to { keys -> keys.filter { Cards.registry.resolve(it, scope)?.group == CardGroup.Vehicle } },
+        "出行" to { keys -> keys.filter { Cards.registry.resolve(it, scope)?.group == CardGroup.Nav } },
+        "守护" to { keys -> keys.filter {
+            val g = Cards.registry.resolve(it, scope)?.group
+            g == CardGroup.Guard || g == CardGroup.Satellite
+        } },
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+    ) {
+        sections.forEachIndexed { i, (label, keysFn) ->
+            val n = keysFn(cards).count { Cards.registry.resolve(it, scope) != null }
+            Chip(label = if (n > 0) "$label $n" else label, selected = section == i, onClick = { section = i })
+        }
+    }
+    val keys = sections[section].second(cards)
+    CardStream(keys, scope, grouped = false)
 }
 
 /**
