@@ -8,6 +8,7 @@ import androidx.exifinterface.media.ExifInterface
 import com.carpet.satdemo.core.ai.PhotoChunks
 import com.carpet.satdemo.core.screen.ScreenLinkServer
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -67,17 +68,26 @@ data class PhotoReport(
  * 按 [PhotoChunks.commands] 切成 `photo_chunk` 推给圆屏。
  *
  * **照片不打包进 APK**：每一张都是推的那一刻从相册 URI 现读现压，包里一张图都没有。
- * 推成功的最近三张会在内存里留一份（屏断电相册就空了，要能重推）—— 进程一死就没有，不落盘。
+ * 推成功的最近三张落一份 JPEG 到应用私有目录（filesDir/recent-photos）——
+ * 进程死了、重装覆盖都不丢，「重推最近这几张」才一直有用（#13，12-12：
+ * 原来只留内存，进程一死 3 张就没了，按钮跟着变灰）。
  *
  * 压到 472×472 的理由：屏是 472×472 的圆屏（星轨底图那一条的口径），
- * 原图 4000×3000 直推一帧都放不下，白占链路。
+ * 原图 4000×3000 直推一帧都放不下，白占链路。屏显示时按圆裁，方图即圆形比例。
  */
 class PhotoPush(
     private val server: () -> ScreenLinkServer?,
     private val log: (String) -> Unit,
+    /** 最近照片的落盘目录。null = 不落盘（单测/彩排台没有 Context 的时候） */
+    private val recentDir: File? = null,
 ) {
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "photo-push").apply { isDaemon = true }
+    }
+
+    init {
+        // 上一次进程推成的那几张接回来（#13 落盘）：没有这一步，落盘只是占地方
+        restoreRecent()
     }
 
     /** 最近一次推图的结果，相册卡直接读它 —— 失败原因必须在页面上分得出来，不许只剩"没反应" */
@@ -91,20 +101,54 @@ class PhotoPush(
     }
 
     /**
-     * 最近**真推成功**的几张，只在这一个进程里（≤3 张、每张 ≤1 MB）。
+     * 最近**真推成功**的几张（≤3 张、每张 ≤1 MB）。内存一份管本进程，落盘一份管进程死亡。
      *
-     * 留这一份的理由很具体：owner 这次说「相册功能看到了但是没看到历史图片」—— 屏那一侧到底把图
+     * 留这一份的理由很具体：owner 说「相册功能看到了但是没看到历史图片」—— 屏那一侧到底把图
      * 留多久、掉电还留不留，我没称过（屏侧文档里没这一句），但**手机这侧此前一张都不留**，
      * 所以屏只要清了就无从补回去，只能重新选一遍照片。这颗按钮补的是手机这一半。
-     * 不做落盘：PhotoPicker 给的是临时 URI，进程一死就读不回来了，落一份 JPEG 到应用目录
-     * 又是「敏感信息只在本机」那条口径上多开一处要解释的东西。
+     *
+     * 12-12 改落盘（#13）：PhotoPicker 的临时 URI 进程一死就读不回来，内存那份也一起没 ——
+     * 落一份 JPEG 到应用私有目录（filesDir/recent-photos，其他应用读不到），
+     * 「敏感信息只在本机」的口径不变：它没出本机，只是换了个地方待。
      */
     private val recent = ArrayDeque<ByteArray>()
     val recentCount: Int get() = recent.size
 
     private fun remember(jpeg: ByteArray) {
-        recent.addLast(jpeg)
-        while (recent.size > 3) recent.removeFirst()
+        synchronized(recent) {
+            recent.addLast(jpeg)
+            while (recent.size > 3) recent.removeFirst()
+        }
+        persistRecent()
+    }
+
+    /** 内存那份写回磁盘。worker 线程串行调，不加第二把锁；坏了只记日志，不响推图主流程 */
+    private fun persistRecent() {
+        val dir = recentDir ?: return
+        runCatching {
+            dir.listFiles()?.forEach { it.delete() }
+            synchronized(recent) {
+                recent.forEachIndexed { i, jpeg ->
+                    File(dir, "recent-$i.jpg").writeBytes(jpeg)
+                }
+            }
+        }.onFailure { log("最近照片落盘失败：${it.message ?: it.javaClass.simpleName}（重推按钮在进程死后不可用）") }
+    }
+
+    /** 启动时把上一次进程留下的三张接回来，重推按钮不断档 */
+    private fun restoreRecent() {
+        val dir = recentDir ?: return
+        runCatching {
+            val files = dir.listFiles { f -> f.isFile && f.extension == "jpg" }
+                ?.sortedBy { it.name } ?: return
+            synchronized(recent) { recent.clear() }
+            files.forEach { f ->
+                runCatching { f.readBytes() }.getOrNull()?.let { jpeg ->
+                    synchronized(recent) { recent.addLast(jpeg) }
+                }
+            }
+            while (recent.size > 3) synchronized(recent) { recent.removeFirst() }
+        }
     }
 
     /**

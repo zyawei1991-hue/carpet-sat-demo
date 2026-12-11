@@ -110,7 +110,11 @@ fun CarpetRoot(app: AppRuntime) {
                 }
             },
         ) { insets ->
-            Box(modifier = Modifier.padding(insets)) {
+            Column(modifier = Modifier.padding(insets)) {
+                // 断联告警条（#14，12-12）：布防出事时钉在**每个 Tab 顶部** —— 它不是某张卡的事，
+                // 是"人离开了、设备没跟上"这一刻的全局状态。通知被系统丢（权限没批）时，
+                // 屏幕上这条是用户唯一看得见的提醒面。设备重连由 AppRuntime 自动撤
+                LeaveBehindAlarmBar(app)
                 AnimatedContent(
                     targetState = tab,
                     transitionSpec = { Motion.tabChange(reduce) },
@@ -309,6 +313,52 @@ private fun TabCell(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             ),
         )
+    }
+}
+
+/**
+ * 断联告警条（#14，12-12）。[AppRuntime.leaveBehindAlarm] 非空就钉在这里。
+ *
+ * 形状取自紧急词那条红横幅（ChatShell 内）—— 同是"出事了"的语义，不另造第三种红条。
+ * 用 Column 而不是叠 Box：条出现时把内容往下推而不是盖住，告警不该遮住用户正在看的卡。
+ */
+@Composable
+private fun LeaveBehindAlarmBar(app: AppRuntime) {
+    val alarm by app.leaveBehindAlarm.collectAsState()
+    androidx.compose.animation.AnimatedVisibility(
+        visible = alarm != null,
+        enter = Motion.expandIn(LocalReduceMotion.current),
+        exit = Motion.expandOut(LocalReduceMotion.current),
+    ) {
+        val a = alarm ?: return@AnimatedVisibility
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Grid.Page, vertical = Grid.x4)
+                .background(Ink.Alert.copy(alpha = 0.18f), RoundedCornerShape(Round.Chip))
+                .padding(horizontal = Grid.x12, vertical = Grid.x8)
+                .testTag("leave-behind-alarm"),
+            horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                MIcons.warning,
+                contentDescription = "断联告警",
+                tint = Ink.Alert,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "断联提醒：${a.device} 没跟着你走",
+                    style = Type.Body.copy(fontWeight = FontWeight.SemiBold, color = Ink.Alert),
+                )
+                Text(
+                    "你已离开停车点 ${a.awayM} 米，它 ${a.heldMs / 1000} 秒前就断了。" +
+                        "车里若留了孩子或宠物，请回去确认",
+                    style = Type.Caption.copy(color = Ink.Alert),
+                )
+            }
+        }
     }
 }
 

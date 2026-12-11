@@ -5,6 +5,7 @@ import com.carpet.satdemo.app.AppRuntime
 import com.carpet.satdemo.app.DemoNavFeed
 import com.carpet.satdemo.app.PhotoOutcome
 import com.carpet.satdemo.app.PhotoReport
+import com.carpet.satdemo.app.ui.Scene
 import com.carpet.satdemo.core.protocol.GeodeticPosition
 import com.carpet.satdemo.core.protocol.NavFlags
 import com.carpet.satdemo.core.protocol.NavManeuver
@@ -24,6 +25,16 @@ class NavAndPhotoLabelsTest {
     @Test
     fun `导航页标签与镜像页名一致`() {
         assertEquals("导航", screenPageLabel(ScreenPage.nav))
+    }
+
+    /**
+     * 评审 #11（12-12）：对话场景改「分身」。App 切换器（Scene.Social.label）、
+     * 镜像页名、镜像格子三处必须同一个词 —— 同一场景两端用同一套话（Scene.kt 的口径）。
+     */
+    @Test
+    fun `分身场景两端同一个词`() {
+        assertEquals("分身", Scene.Social.label)
+        assertEquals("分身", screenPageLabel(ScreenPage.avatar))
     }
 
     @Test

@@ -442,6 +442,16 @@ fun MeTab(
                     }) {
                     confirmHaptic(); vm.setLeaveBehind(it)
                 }
+                // #14（12-12）：通知权限被拒时告警发不出声 —— 系统直接丢那条，用户还以为有人在看着。
+                // 这个状态必须摆出来（§6.1 红线一同款道理），别让开关画着勾、铃却哑着
+                if (ready.leaveBehind && !app.notificationsGranted) {
+                    Text(
+                        "系统通知权限没批：断联时通知栏弹不出来，App 内红条是唯一的提醒面。" +
+                            "去系统设置把本应用的通知打开才能听到响",
+                        style = Type.Caption,
+                        color = Ink.Wait,
+                    )
+                }
             }
         }
         AssistantSettings(vm, ready.assistant)

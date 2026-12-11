@@ -63,7 +63,7 @@ import com.carpet.satdemo.core.screen.ScreenLinkServer
 import kotlin.math.roundToInt
 
 /**
- * 用车养车 / 亲子 / 健康 / 数字分身 四个场景包的卡片。
+ * 用车养车 / 亲子 / 健康 / 分身 四个场景包的卡片。
  *
  * **这一整份文件里的数字都不是测出来的**，是场景壳的占位。之所以现在就画出来：
  * 前装车到底开放哪些数据还没定（§9 的外部依赖），而"卡片长什么样、要哪几个字段"
@@ -680,7 +680,7 @@ fun HealthAgentCard(s: CardScope) {
 @Composable
 fun AvatarCard(s: CardScope) {
     InkCard(icon = MIcons.model, mock = s.mock(Capability.AiAgent)) {
-        CardTitle("数字分身", trailing = "代答中")
+        CardTitle("分身", trailing = "代答中")
         ValueRow("今日代答", "9 条")
         ValueRow("转真人", "2 条")
         ValueRow("被否决", "1 条")

@@ -140,8 +140,10 @@ enum class Scene(val label: String, val subtitle: String, val profile: SceneProf
     ),
 
     /** 综合场景：数字分身和 A2A 社交。这一档现在只有壳 */
+    // 评审 #11（12-12）：对话场景改「分身」——切换器 4 字内口径，"数字分身"四个字念着像名词
+    // 解释不像场景名；屏上镜像格子本来就是单字"分"，两端用一个词更顺
     Social(
-        "数字分身",
+        "分身",
         "分身 · A2A 社交",
         SceneProfile(
             headline = "social.avatar",
@@ -161,7 +163,7 @@ enum class Scene(val label: String, val subtitle: String, val profile: SceneProf
          * 圆屏 picker 那一页格子 ↔ App 场景的对应（「变装统一」）。
          *
          * 圆屏的场景切换器（屏自己驱动的那棵页树，见 [ScreenPage.picker]）格子上挂的名字
-         * 和 App 切换器上的必须讲同一套话：同一场景两端用同一个词（车载/亲子/数字分身），
+         * 和 App 切换器上的必须讲同一套话：同一场景两端用同一个词（车载/亲子/分身），
          * 变装变的是脸和页面皮，**不变的是名字和它这个人** —— 起了名之后两端都用
          * [AppRuntime.petCalled] 称呼，情绪 [UiEmotion] 也由 App 统一下行。
          *

@@ -387,7 +387,7 @@ private fun PickerPage(scale: Float, live: Boolean) {
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             PickerCell("车载", "车", Ink.Sat, dim = false, scale = scale)
             PickerCell("亲子", "亲", Ink.Ok, dim = false, scale = scale)
-            PickerCell("数字分身", "分", Ink.Sat, dim = false, scale = scale)
+            PickerCell("分身", "分", Ink.Sat, dim = false, scale = scale)
         }
         Spacer(Modifier.height(gap))
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -502,7 +502,7 @@ private fun pageRows(page: ScreenPage): List<Pair<String, Field>> = when (page) 
 private fun pageTitle(page: ScreenPage): String = when (page) {
     ScreenPage.vehicle -> "车载"
     ScreenPage.kids -> "亲子"
-    ScreenPage.avatar -> "数字分身"
+    ScreenPage.avatar -> "分身"
     ScreenPage.clock -> "时钟"
     ScreenPage.gallery -> "图片播放"
     ScreenPage.photo -> "相册"
@@ -545,7 +545,7 @@ private fun dialogText(line: ScreenDialogLine?): String {
     return "手机在说 · ${dialogSrcCn(line.source)}"
 }
 
-/** 固件那张表里没有 muse_cloud → 落"未知"（`kv_lookup` 的兜底），这里照抄 */
+/** 固件那张表里没有 muse_cloud → 屏把它答的话当"外来云"报回来，这里给人话，不再念"未知" */
 private fun dialogSrcCn(src: DialogSource): String = when (src) {
     DialogSource.asr -> "你说的"
     DialogSource.local_rule -> "本地规则"
@@ -553,7 +553,7 @@ private fun dialogSrcCn(src: DialogSource): String = when (src) {
     DialogSource.local_fallback -> "兜底话术"
     DialogSource.denied -> "被拦住"
     DialogSource.xiaozhi_cloud -> "小智云"
-    DialogSource.muse_cloud -> "未知"
+    DialogSource.muse_cloud -> "屏上答的"
 }
 
 /** 固件的 SAT_PHASE；和 App 卡片正文那套措辞故意不是同一串 —— 屏上就印这几个字 */
@@ -641,8 +641,10 @@ private fun MirrorText(snap: StatePayload, moduleOff: Boolean, left: Int?, size:
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(Grid.x4),
     ) {
+        // 型号名（GT1005）是工程台账口径：车主在圆里认它没有意义，终端离线那一句已经说了状态。
+        // 评审 #11（12-12）：调试字段撤出圆面，第一行统一画卫星名/占位
         Text(
-            if (moduleOff) "GT1005" else (sat.satName ?: "—"),
+            sat.satName ?: "—",
             style = Type.Overline.copy(
                 color = when {
                     !live -> Ink.TextLow
@@ -666,7 +668,8 @@ private fun MirrorText(snap: StatePayload, moduleOff: Boolean, left: Int?, size:
         )
         Text(
             when {
-                moduleOff -> "${sat.queuePending}${sat.queueCapacity?.let { "/$it" } ?: ""} 条"
+                // 排队条数也是工程口径（账目在待发消息卡）；离线时圆里只说"等它回来"这件事
+                moduleOff -> "补发排队中"
                 left == null -> "—"
                 left <= 0 -> "能发"
                 else -> clockFace(left)
@@ -685,7 +688,7 @@ private fun MirrorText(snap: StatePayload, moduleOff: Boolean, left: Int?, size:
         )
         Text(
             when {
-                moduleOff -> "补发等终端回来"
+                moduleOff -> "等终端回来再补发"
                 // CNR 是工程口径；圆里留给车主的是强弱结论
                 cnr != null -> if (cnr >= 10f) "信号不错" else "信号偏弱"
                 else -> "未锁定"
@@ -754,7 +757,7 @@ fun screenPageLabel(page: ScreenPage): String = when (page) {
     ScreenPage.picker -> "选场景"
     ScreenPage.vehicle -> "车载"
     ScreenPage.kids -> "亲子"
-    ScreenPage.avatar -> "数字分身"
+    ScreenPage.avatar -> "分身"
     ScreenPage.clock -> "时钟"
     ScreenPage.gallery -> "图片"
     ScreenPage.photo -> "相册"

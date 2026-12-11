@@ -75,7 +75,7 @@ object Cards {
             CardDescriptor("health.agent", "健康主理人", CardGroup.Health, setOf(Capability.AiAgent)) { HealthAgentCard(it) },
 
             // 综合场景
-            CardDescriptor("social.avatar", "数字分身", CardGroup.Inline, setOf(Capability.AiAgent)) { AvatarCard(it) },
+            CardDescriptor("social.avatar", "分身", CardGroup.Inline, setOf(Capability.AiAgent)) { AvatarCard(it) },
             CardDescriptor("social.a2a", "A2A 社交", CardGroup.Inline, setOf(Capability.AiAgent)) { A2aCard(it) },
             CardDescriptor("share.objects", "共享对象", CardGroup.Share, setOf(Capability.Account)) { ShareObjectsCard(it) },
 

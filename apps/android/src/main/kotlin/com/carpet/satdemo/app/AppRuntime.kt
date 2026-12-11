@@ -1827,14 +1827,27 @@ class AppRuntime(
         runtime.onLeaveBehind = { note ->
             scope.launch {
                 when (note) {
-                    is LeaveBehindWatch.Note.Fire -> LeaveBehindNotifier.fire(
-                        host,
-                        "断联提醒：${note.device.title} 没跟着你走",
-                        "你已离开停车点 ${note.awayM} 米，那台设备 ${note.heldMs / 1000} 秒前就断了。" +
-                            "车里若留了孩子或宠物，请回去确认",
-                    )
-                    // 重新连上就把那条报警撤掉：留在通知栏里的一句过期结论，比不提醒更误导人
-                    is LeaveBehindWatch.Note.Back -> if (note.wasAlarmed) LeaveBehindNotifier.clear(host)
+                    is LeaveBehindWatch.Note.Fire -> {
+                        // App 内告警面（#14）：通知之外界面也钉一条红的。通知被系统丢的时候，
+                        // 屏幕上这条还在 —— 用户至少看得见"出事了"
+                        _leaveBehindAlarm.value = LeaveBehindAlarm(
+                            note.device.title, note.awayM, note.heldMs, System.currentTimeMillis(),
+                        )
+                        LeaveBehindNotifier.fire(
+                            host,
+                            "断联提醒：${note.device.title} 没跟着你走",
+                            "你已离开停车点 ${note.awayM} 米，那台设备 ${note.heldMs / 1000} 秒前就断了。" +
+                                "车里若留了孩子或宠物，请回去确认",
+                        )
+                        if (!notificationsGranted) {
+                            say("通知权限没批：刚才那条断联告警弹不出来，App 内红条是唯一的提醒面")
+                        }
+                    }
+                    // 重新连上就把那条报警撤掉：留在通知栏/界面里的一句过期结论，比不提醒更误导人
+                    is LeaveBehindWatch.Note.Back -> if (note.wasAlarmed) {
+                        _leaveBehindAlarm.value = null
+                        LeaveBehindNotifier.clear(host)
+                    }
                     // Lost / InPlace 只在工程日志里留痕，不值得为它响一次
                     else -> Unit
                 }
@@ -1935,10 +1948,12 @@ class AppRuntime(
     /**
      * 相册推图（11-11 清单 §8.3）：屏报 photo 页时自动推、设置页可手动选图推。
      * 照片从相册 URI 现读现压，不打包进 APK。
+     * 最近三张落盘 filesDir/recent-photos（#13，12-12）：进程死了重推按钮也不断档。
      */
     private val photoPush = PhotoPush(
         server = { runtimeRef?.server },
         log = { line -> runtimeRef?.log(line) },
+        recentDir = File(host.filesDir, "recent-photos").apply { mkdirs() },
     )
 
     /** 推一张相册照片。false = 屏不在线，调用方给可见反馈 */
@@ -2782,6 +2797,9 @@ class AppRuntime(
             // 等于让用户带着一个已经瞎掉的保险丝回家
             if (runtime.leaveBehindArmed) say("守护已停，断联提醒一起关掉了 —— 它靠守护那一圈判定")
             runtime.disarmLeaveBehind()
+            // 圈停了告警面一起收，理由同撤防
+            _leaveBehindAlarm.value = null
+            LeaveBehindNotifier.clear(host)
             DemoGuardService.stop(host)
             runtime.stop()
         }
@@ -2812,6 +2830,25 @@ class AppRuntime(
     val leaveBehindLine: StateFlow<String> = _leaveBehind
 
     /**
+     * 断联告警的 App 内出口（#14，12-12）：通知栏之外**界面自己也要响**。
+     *
+     * 为什么不只是通知：owner 实测「从没见过提醒」。查下来通知权限一被拒
+     * （Android 13 运行时权限，[MainActivity] 批权限时部分拒绝是静默的），系统直接丢
+     * [LeaveBehindNotifier] 那条 —— 界面上没有任何补偿面，用户连"该有提醒"这个认知都建立不起来。
+     * 这条 StateFlow 一变，四个 Tab 顶部的告警条就现出来；设备重连（Back+wasAlarmed）自动撤。
+     */
+    data class LeaveBehindAlarm(val device: String, val awayM: Long, val heldMs: Long, val tsMs: Long)
+
+    private val _leaveBehindAlarm = MutableStateFlow<LeaveBehindAlarm?>(null)
+    val leaveBehindAlarm: StateFlow<LeaveBehindAlarm?> = _leaveBehindAlarm
+
+    /** 通知权限有没有批。真值来自 [DemoGuardService] 同款 ContextCompat 判定；没批时开关旁要写明后果 */
+    val notificationsGranted: Boolean
+        get() = androidx.core.content.ContextCompat.checkSelfPermission(
+            host, android.Manifest.permission.POST_NOTIFICATIONS,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED || android.os.Build.VERSION.SDK_INT < 33
+
+    /**
      * 断联提醒开关。
      *
      * **开之前先把守护拉起来**：判定挂在 1Hz 那一圈上，守护没开着就没有那一圈。
@@ -2822,6 +2859,9 @@ class AppRuntime(
         if (!on) {
             runtime.disarmLeaveBehind()
             _leaveBehind.value = ""
+            // 撤防连告警面一起收：开关关了红条还钉在页顶，用户会以为还在报
+            _leaveBehindAlarm.value = null
+            LeaveBehindNotifier.clear(host)
             say("断联提醒已关")
             return
         }

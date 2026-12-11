@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.carpet.satdemo.app.AppRuntime
@@ -84,10 +85,40 @@ class ScreenMirrorRenderTest {
         sat = live().sat.copy(phase = SatPhase.tx_pending, nextPassInS = 0, queuePending = 0, queueCapacity = null),
     )
 
-    /** 终端掉线：圆里那句"补发等终端回来"和那个 3/50 条，必须一眼和"正常等过顶"分得开 */
+    /** 终端掉线：圆里那句"等终端回来再补发"，必须一眼和"正常等过顶"分得开 */
     private fun moduleOff(): StatePayload = live().copy(
         sat = live().sat.copy(moduleOk = false, phase = SatPhase.tx_fail, cnr = null, nextPassInS = null),
     )
+
+    /**
+     * 评审 #11（12-12）：调试字段撤出圆面 —— 型号名（GT1005）、排队条数（3/50 条）
+     * 都是工程台账口径，终端离线时圆里只许说人话。断言走语义树（不是只看桩字段）：
+     * 老版那两处字面量必须无影无踪，换上的是协议里的卫星名和两句人话。
+     */
+    @Test
+    @Config(qualifiers = "w384dp-h1600dp-xhdpi")
+    fun `终端离线圆里不再亮工程字段`() {
+        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        app.pairScreen("desk-01")
+        val status = DemoRuntime.Status(
+            running = true,
+            phase = LinkPhase.CELL,
+            snapshot = moduleOff(),
+            clients = 1,
+            localIp = "192.168.1.9",
+            screenPage = null,
+        )
+        compose.setContent { CarpetTheme { HomeShell(app, status) } }
+        compose.waitForIdle()
+        fun hasText(s: String) =
+            compose.onAllNodesWithText(s).fetchSemanticsNodes().isNotEmpty()
+        assertTrue("型号名还在圆里", !hasText("GT1005"))
+        assertTrue("排队条数还在圆里", !hasText("3/50 条"))
+        assertTrue("第一行该画协议里的卫星名，不是写死的型号", hasText("GW-03"))
+        assertTrue("离线第三行该是人话", hasText("补发排队中"))
+        assertTrue("离线第四行该是人话", hasText("等终端回来再补发"))
+        app.release()
+    }
 
     private fun shootHome(name: String, payload: StatePayload?, clients: Int, page: ScreenPage? = null) {
         val app = AppRuntime(ApplicationProvider.getApplicationContext())
