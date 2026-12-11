@@ -1,0 +1,7 @@
+[
+  {"type": 0, "fields": {"step": 8234, "startTimeStamp": 1796862600000}},
+  {"type": 1, "fields": {"startTimeStamp": 1796833800, "endTimeStamp": 1796862600}},
+  {"type": 2, "fields": {"heartRate": 72, "startTimeStamp": 1796862600000}},
+  {"type": 3, "fields": {"systolicBloodPressure": 118, "diastolicBloodPressure": 76, "startTimeStamp": 1796862600000}},
+  {"type": 4, "fields": {"bloodOxygen": 98, "temperature": 36.5, "startTimeStamp": 1796862600000}}
+]

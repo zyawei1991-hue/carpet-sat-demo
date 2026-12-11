@@ -203,6 +203,25 @@ fun EngineerScreen(app: AppRuntime, onBack: () -> Unit) {
             )
         }
 
+        InkGroup("TK8 戒指（体征联调）") {
+            // 评审 #10（1.29.56）：TK8 体征链路已接入（YCBT SDK → YuchengRingBridge → VitalStore）。
+            // 拉历史是**显式动作**（SDK 会加载 native BLE 库，不允许构造期自启），入口就放在这里：
+            // 没连戒指时按下会得到 code!=0 的回执，事件日志里能看到，台账不会因此编数。
+            // 类型映射 0=步数 1=睡眠 2=心率 3=血压 4=组合（血氧+皮温），与 core 协议层一致
+            val vitals = remember { app.vitalStore.current() }
+            Text(
+                "台账 ${vitals.size} 项（落盘 filesDir/vitals.json）",
+                style = Type.Caption, color = Ink.TextMid,
+            )
+            EngButton("拉一轮历史体征（0步数 1睡眠 2心率 3血压 4组合）", Ink.Track) {
+                app.syncRingVitals()
+            }
+            Text(
+                "真机未握手时这一下只会得到失败码 —— 台账保持原样，不补数（VitalBridge 约定）",
+                style = Type.Caption, color = Ink.TextLow,
+            )
+        }
+
         InkGroup("服务") {
             Button(
                 onClick = { if (!status.running) app.runtime.start() else app.runtime.stop() },

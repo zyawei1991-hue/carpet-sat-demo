@@ -5,18 +5,23 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -28,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,7 +41,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
+import androidx.compose.animation.AnimatedVisibility
 import com.carpet.satdemo.app.AppRuntime
 import com.carpet.satdemo.app.BuildConfig
 import com.carpet.satdemo.app.ChatSceneId
@@ -46,6 +56,8 @@ import com.carpet.satdemo.core.runtime.DemoRuntime
 import com.carpet.satdemo.app.ui.viewmodel.MeAssistantUi
 import com.carpet.satdemo.app.ui.viewmodel.MeUiState
 import com.carpet.satdemo.app.ui.viewmodel.MeViewModel
+import com.carpet.satdemo.app.ui.viewmodel.AskBarUiState
+import com.carpet.satdemo.app.ui.viewmodel.FamilyViewModel
 import com.carpet.satdemo.app.ui.viewmodel.familyVm
 import com.carpet.satdemo.app.ui.viewmodel.meVm
 import com.carpet.satdemo.app.ui.viewmodel.vehicleVm
@@ -184,53 +196,160 @@ fun FamilyTab(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = 
     val scope = CardScope(app, status)
     val vm = familyVm(app)
     val ask by vm.ask.collectAsState()
+    // 评审 #9（1.29.56）：守护/车载的卡（dock/fence/position/sos）从这一页删掉 ——
+    // 那些卡在车辆页和首页都有，家长翻到这一页要的是娃的事，不是第二张 SOS。
+    // 健康三卡与共享对象并入：看这一页的人是家长，孩子和健康是一件事的两半。
     val keys = listOf(
-        "dock",
-        "fence", "position", "sos",
         "kids.control", "kids.growth", "kids.ai",
         "health.vitals", "health.checkin", "health.agent",
         "share.objects",
     )
-    Page("家人", "亲子陪伴 · 健康助手 · 共享对象", modifier = modifier) {
-        // 「娃在屏上说了啥」这一问读的就是那份记录：圆屏在亲子页时说的话已经归到这一串里
-        SceneAsk(
+    // 悬浮球要钉在这一屏的右下角、**不跟着卡流滚走**（owner 原话"可移动悬浮按钮"）：
+    // 卡片流在滚动的 Page 里，球在外层这层 Box 的视口上 —— 页面滚到哪，球都停在拇指够得着的地方
+    Box(modifier = modifier.fillMaxWidth()) {
+        Page("家人", "亲子陪伴 · 健康助手 · 共享对象") {
+            // 亲子互动区（12-07 修订版 #19；评审 #6 重构 12-11）：练英语和讲故事从两张灰字 Ghost
+            // 升成两颗带图标的大功能按键 —— 它们是这一页的主要功能，要一眼看得到、好点。
+            // 点开切到对话页对应场景（ChatSceneId 同源，提示词/历史分道跟着走），不在这里另搭一套对话
+            InkCard(icon = MIcons.voice, tone = Tone.Sat) {
+                // 评审 #6 12-11：卡面上那行"点一下就到对应场景"的说明收进问号浮窗，
+                // 两颗功能按键才是这张卡的主角
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    CardTitle("亲子互动")
+                    HelpTip(
+                        "亲子互动",
+                        "两颗按键直接进对应场景：练英语是轻聊天不纠错，讲故事一次一个完整的小故事。" +
+                            "孩子的问答和故事都记在对话页，想回看去那里翻。",
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(Grid.x12)) {
+                    KidFeatureButton("练英语", MIcons.speech, "陪娃开口说") {
+                        app.setChatScene(ChatSceneId.ENGLISH)
+                        app.setTab(AppRuntime.Tab.Home)
+                    }
+                    KidFeatureButton("讲故事", MIcons.kid, "睡前来一个") {
+                        app.setChatScene(ChatSceneId.STORY)
+                        app.setTab(AppRuntime.Tab.Home)
+                    }
+                }
+            }
+            CardStream(keys, scope, grouped = true)
+        }
+        // 评审 #9：原来顶上那一大块「问一句家里」发问卡收成右下角一颗**可拖动的悬浮球** ——
+        // 对话输入是这一页的旁路动作，不该把亲子互动和娃的卡压到第二屏才见着。
+        // 点开就地弹输入；问答记录仍是那一份（TurnScene.family）。
+        FamilyChatFab(
             app,
+            vm,
             ask,
             screenOnThisPage = vm.isScreenOnPage(status.screenPage),
-            placeholder = "问一句家里",
-            // 评审 #4（12-11）：原来这排快捷问句混着"额度还剩几条/圆屏怎么连"两条和家这一页
-            // 无关的操作问题（owner 原话"和家人这个场景有什么相关性呢"）。现在只留家里的事，
-            // 顺带把"娃在屏上说了啥"说成人话 —— 那一问读的就是圆屏在亲子页说过的话
-            prompts = listOf("娃在屏上说了啥", "今天娃出门了吗", "娃的健康怎么样"),
-            onAsk = vm::ask,
+            modifier = Modifier.align(Alignment.BottomEnd),
         )
-        // 亲子互动区（12-07 修订版 #19；评审 #6 重构 12-11）：练英语和讲故事从两张灰字 Ghost
-        // 升成两颗带图标的大功能按键 —— 它们是这一页的主要功能，要一眼看得到、好点。
-        // 点开切到对话页对应场景（ChatSceneId 同源，提示词/历史分道跟着走），不在这里另搭一套对话
-        InkCard(icon = MIcons.voice, tone = Tone.Sat) {
-            // 评审 #6 12-11：卡面上那行"点一下就到对应场景"的说明收进问号浮窗，
-            // 两颗功能按键才是这张卡的主角
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                CardTitle("亲子互动")
-                HelpTip(
-                    "亲子互动",
-                    "两颗按键直接进对应场景：练英语是轻聊天不纠错，讲故事一次一个完整的小故事。" +
-                        "孩子的问答和故事都记在对话页，想回看去那里翻。",
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(Grid.x12)) {
-                KidFeatureButton("练英语", MIcons.speech, "陪娃开口说") {
-                    app.setChatScene(ChatSceneId.ENGLISH)
-                    app.setTab(AppRuntime.Tab.Home)
+    }
+}
+
+/**
+ * 家人页右下角的可拖动对话球（评审 #9）。**可移动**：owner 原话"AI 对话收可移动悬浮按钮"，
+ * 默认停在右下角（拇指位），拖到哪记到哪（rememberSaveable，本页生命周期内不重置）。
+ * 点一下展开就地输入条 —— 问完当场出答案，不再整卡常驻压住卡流。
+ * 球钉在视口（外层 Box）上而不是滚动列里，所以它始终悬浮在卡流之上；面板从球上方就地弹出。
+ * [modifier] 由调用方（BoxScope）给对齐位 —— 组件自己不该猜自己被摆在哪。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FamilyChatFab(
+    app: AppRuntime,
+    vm: FamilyViewModel,
+    s: AskBarUiState,
+    screenOnThisPage: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val reduce = LocalReduceMotion.current
+    var open by rememberSaveable { mutableStateOf(false) }
+    // 偏移用 px 存：拖到哪就停在哪，本页生命周期内不重置
+    var offsetX by rememberSaveable { mutableFloatStateOf(0f) }
+    var offsetY by rememberSaveable { mutableFloatStateOf(0f) }
+
+    Column(
+        modifier = modifier
+            .padding(Grid.x16)
+            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) },
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(Grid.x8),
+    ) {
+        // 输入面板就地展开在球上方：问完即收，面板不常驻
+        AnimatedVisibility(
+            visible = open,
+            enter = Motion.expandIn(reduce),
+            exit = Motion.expandOut(reduce),
+        ) {
+            InkCard(level = Level.Group, modifier = Modifier.width(300.dp)) {
+                s.turns.forEach { Bubble(app, it, s.modelConfigured) }
+                ThinkingSlot(visible = s.waiting)
+                if (screenOnThisPage) {
+                    Text("它正在亲子页 · 它说的话会出现在这里", style = Type.Caption, color = Ink.Ok)
                 }
-                KidFeatureButton("讲故事", MIcons.kid, "睡前来一个") {
-                    app.setChatScene(ChatSceneId.STORY)
-                    app.setTab(AppRuntime.Tab.Home)
+                AskInlineField(
+                    placeholder = "问一句家里",
+                    onAsk = { q -> vm.ask(q) },
+                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+                    verticalArrangement = Arrangement.spacedBy(Grid.x8),
+                ) {
+                    listOf("娃在屏上说了啥", "今天娃出门了吗", "娃的健康怎么样").forEach { q ->
+                        Chip(q, selected = false) { vm.ask(q) }
+                    }
                 }
             }
         }
-        CardStream(keys, scope, grouped = true)
+
+        val fabSrc = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .pressScale(fabSrc, reduce)
+                // 拖动：pointerInput 消费拖拽量；点击走同一枚 source（点=没拖的那一下）
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDrag = { change, drag ->
+                            change.consume()
+                            offsetX += drag.x
+                            offsetY += drag.y
+                        },
+                    )
+                }
+                .clickable(interactionSource = fabSrc, indication = null) { open = !open }
+                .pressRipple(fabSrc)
+                .background(if (open) Ink.Sat else Ink.Raise, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (open) MIcons.collapse else MIcons.chat,
+                contentDescription = if (open) "收起对话" else "问一句家里",
+                tint = Ink.TextHigh,
+                modifier = Modifier.size(22.dp),
+            )
+        }
     }
+}
+
+/** 悬浮球面板里那根输入框。提交后不收面板：连着问几句是常态，收放由点球那一下管 */
+@Composable
+private fun AskInlineField(placeholder: String, onAsk: (String) -> Unit) {
+    var draft by rememberSaveable { mutableStateOf("") }
+    InkField(
+        value = draft,
+        onValueChange = { draft = it },
+        placeholder = placeholder,
+        onSubmit = { if (draft.isNotBlank()) { onAsk(draft); draft = "" } },
+        trailing = {
+            IconButton(onClick = { if (draft.isNotBlank()) { onAsk(draft); draft = "" } }) {
+                Icon(MIcons.send, contentDescription = "发送", tint = Ink.Sat)
+            }
+        },
+    )
 }
 
 /** 家人页的两颗亲子功能按键（评审 #6）：图标 + 大字 + 一句说明，占半张卡宽，孩子也点得中 */

@@ -36,8 +36,8 @@ android {
         // 星历 SDK 要 26（基础通信 SDK 只要 24），装到 24/25 上是 native 库起不来，不是少个功能
         minSdk = 26
         targetSdk = 34
-        versionCode = 129550
-        versionName = "1.29.55"
+        versionCode = 129560
+        versionName = "1.29.56"
 
         // 星历 aar 只带 arm64-v8a 的 libdecodeutil.so。真机都是 arm64，
         // 但别在这里加 abiFilters 之外的假设：换了 SoC 就得回来改
@@ -204,10 +204,14 @@ android {
 dependencies {
     implementation(project(":core"))
 
-    // 厂商给的两个 aar：没有 maven 坐标，只能按文件依赖（E.2 那两个包名，`com.example.*` 是原样）
-    implementation(files("libs/protocollibrary_1.0.0.aar", "libs/ephemerislibrary-release.aar"))
+    // 厂商给的 aar：没有 maven 坐标，只能按文件依赖（E.2 那两个包名，`com.example.*` 是原样）
+    // ycbtsdk-release 是 TK8 宇宸戒指 SDK（owner 老工程 libs/ 同一份，331KB）：
+    // 蓝牙权限我们 manifest 已全有；它字节码里 new Gson()，所以下面必须显式声明 gson
+    implementation(files("libs/protocollibrary_1.0.0.aar", "libs/ephemerislibrary-release.aar", "libs/ycbtsdk-release.aar"))
     // aar 不传递依赖。protocollibrary 的 classes.jar 里全是 rxjava3，漏了它运行期才炸
     implementation("io.reactivex.rxjava3:rxjava:3.1.12")
+    // ycbtsdk 用 com.google.gson.Gson 序列化回调 HashMap（javap 核实），和 owner 老工程同版本
+    implementation("com.google.code.gson:gson:2.8.6")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 

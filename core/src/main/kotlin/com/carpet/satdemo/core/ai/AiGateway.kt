@@ -338,7 +338,19 @@ class AiGateway(
             // 屏上那几句原话必须一起给模型：不给的话"娃在屏上说了啥"到了真模型那一侧只能编，
             // 而编出来的那句会以"远端模型"的名义永久留在车主的对话记录里
             if (c.screenTalk.isNotEmpty()) append(" 屏上说过=").append(c.screenTalk.joinToString(" | "))
+            // 戒指体征：按 RCS 记法挂在事实表尾部。只认真源、只收新鲜的 ——
+            // 拿昨晚的静息心率说"你现在偏低"是误导，示意数字更不许冒充测出来的。
+            // 不开新 frame t：它和其余事实在同一条文本流里到模型。
+            val vitalPrefix = com.carpet.satdemo.core.vitals.VitalContextNotation.prefix(
+                c.vitals,
+                nowMs = nowMs,
+                maxAgeMs = VITAL_FRESH_MS,
+            )
+            if (vitalPrefix.isNotEmpty()) append(' ').append(vitalPrefix)
         }
+
+        /** 体征进事实表的新鲜度上限：超过这个数不进正文（调研 §事实来源闸） */
+        private const val VITAL_FRESH_MS = 30 * 60 * 1_000L
 
         /** 开关量说人话；整数量不带 `.0`（模型照念"412.0 公里"是台架味），小数留一位 */
         private fun readingText(r: Reading): String {

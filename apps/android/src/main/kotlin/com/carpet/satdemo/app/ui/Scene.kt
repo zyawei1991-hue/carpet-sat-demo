@@ -108,16 +108,17 @@ enum class Scene(val label: String, val subtitle: String, val profile: SceneProf
         ),
     ),
 
-    /** 亲子陪伴：围栏和管控是主卡，AI 育儿只做摘要不做判断 */
+    /** 亲子陪伴：管控/成长/AI 育儿 + 健康 + 共享对象（评审 #9 12-12 归并，守护车载板块删） */
     Kids(
         "亲子陪伴",
         "AI 育儿 · 安全围栏",
         SceneProfile(
-            headline = "fence",
-            // vehicle.service 在这一页只出挂着孩子那一条（滤芯）。同一张卡、同一份规则，
-            // 换一页换一个视图 —— 见 docs/DECISIONS.md D11，卡片不认场景，只认自己那条 sceneKey。
-            // 1.29.55 #6 起它随三卡合一长在整车状态卡里，Kids 页直接放 vehicle.status
-            cards = listOf("fence", "kids.control", "kids.growth", "vehicle.status", "kids.ai", "position", "dock", "sos"),
+            headline = "kids.control",
+            // 评审 #9（1.29.56）：家人页不再复述守护/车载的卡 —— fence/position/sos 这些
+            // 车辆页与首页已有，同一页两张同名重卡是最直接的"乱"（§5.2）。
+            // 健康三卡与共享对象并入这一页：看这一页的人是家长，孩子和健康是一件事的两半。
+            // vehicle.status 也不再放：它是车的释义数据，家长在亲子页要的是娃的事。
+            cards = listOf("kids.control", "kids.growth", "kids.ai", "health.vitals", "health.checkin", "health.agent", "share.objects"),
             actions = listOf("设围栏", "限时", "呼叫家长"),
             input = InputMode.DockSideKey,
             basePrivacy = PrivacyTier.Strict,
@@ -130,7 +131,8 @@ enum class Scene(val label: String, val subtitle: String, val profile: SceneProf
         "体征 · 打卡 · AI 助手",
         SceneProfile(
             headline = "health.vitals",
-            cards = listOf("health.vitals", "health.checkin", "health.agent", "position", "queue", "sos"),
+            // 评审 #9：守护重复项（position/queue/sos）从这一页删掉，健康页只讲健康。
+            cards = listOf("health.vitals", "health.checkin", "health.agent"),
             actions = listOf("测一次", "异常提醒", "呼叫家人"),
             input = InputMode.TouchAndVoice,
             basePrivacy = PrivacyTier.Strict,

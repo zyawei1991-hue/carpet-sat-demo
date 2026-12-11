@@ -81,6 +81,14 @@ data class SkillContext(
      */
     val vehicle: List<Reading> = emptyList(),
     /**
+     * 戒指体征读数。和 [vehicle] 同一条规矩：**不由宿主硬填**，由持有戒指的一方盖上来 ——
+     * 读数住在 App 的 VitalStore（彩排台没有戒指，就是空 list）。
+     *
+     * 只有 [com.carpet.satdemo.core.vitals.VitalSource.real] 的读数会被拼进事实表；
+     * 示意数字就算传进来也进不了发给模型的正文（RCS 记法那一道闸）。
+     */
+    val vitals: List<com.carpet.satdemo.core.vitals.VitalReading> = emptyList(),
+    /**
      * 这一轮用户问的原话。**不由宿主填**：宿主构造 [SkillContext] 时往往还没有问句
      * （[DialogBridge] 是先取数后问），由网关在路由前盖上去（[AiGateway.ask] 顶部 `copy`）。
      * 技能要用原话抽关键词的（周边搜索「附近哪修车」→「汽修」）从这里读。

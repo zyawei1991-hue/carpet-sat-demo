@@ -28,6 +28,9 @@ import com.carpet.satdemo.core.ai.Turn
 import com.carpet.satdemo.core.ai.TurnFrom
 import com.carpet.satdemo.core.ai.TurnScene
 import com.carpet.satdemo.core.ai.TurnTrace
+import com.carpet.satdemo.core.vitals.JsonFileVitalPersistence
+import com.carpet.satdemo.core.vitals.VitalStore
+import com.carpet.satdemo.core.vitals.YuchengVitalSource
 import com.carpet.satdemo.core.devices.Device
 import com.carpet.satdemo.core.engine.DemoEngine
 import com.carpet.satdemo.core.ephemeris.EphState
@@ -207,6 +210,26 @@ class AppRuntime(
     }
 
     private val prefs = host.getSharedPreferences("demo", 0)
+
+    /**
+     * TK8 体征台账（戒指）：本地落 APP 私有目录（PM 12-10 拍板体征落本地，不依赖网络）。
+     * 纯 JVM 代码，构造期不碰 aar —— Robolectric 单测构造 AppRuntime 也安全。
+     */
+    val vitalStore = VitalStore(JsonFileVitalPersistence(File(host.filesDir, "vitals.json").absolutePath))
+    val vitalSource = YuchengVitalSource()
+
+    /**
+     * YCBT SDK 桥。**lazy 且只在显式调用时才 initClient**：SDK 会加载 native BLE 库，
+     * 构造期碰它会在 JVM 单测里炸。真机 BLE 握手闭合后由 [syncRingVitals] 驱动拉取。
+     */
+    private val ringBridge by lazy {
+        YuchengRingBridge(host, vitalSource, vitalStore) { msg -> runtimeRef?.log(msg) }
+    }
+
+    /** 真机握手闭合后调用：初始化 SDK + 拉一轮历史体征落台账。没戒指时不会自动跑 */
+    fun syncRingVitals(types: List<Int> = listOf(0, 1, 2, 3, 4)) {
+        ringBridge.syncHistory(types)
+    }
 
     /** 车况养护推荐的那份状态。判据、勾选、录入都在这，规则本身在 `:core`。配置落盘走 DataStore */
     val maint = MaintStore(host.maintDataStore)
@@ -2651,6 +2674,7 @@ class AppRuntime(
         val u = usage()
         return runtime.skillContext(_scene.value.label, _endpoint.value.configured).copy(
             vehicle = maint.board(u.waiting, u.capacity.takeIf { it > 0 }, maint.quotaReal).all(),
+            vitals = vitalStore.current(),
         )
     }
 

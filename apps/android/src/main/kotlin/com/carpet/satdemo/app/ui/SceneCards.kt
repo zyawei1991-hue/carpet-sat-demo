@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.carpet.satdemo.app.AppRuntime
 import com.carpet.satdemo.app.MaintStore
 import com.carpet.satdemo.core.ai.TurnFrom
@@ -558,16 +559,90 @@ fun KidsAiCard(s: CardScope) {
 
 @Composable
 fun HealthVitalsCard(s: CardScope) {
-    InkCard(icon = MIcons.health, mock = s.mock(Capability.HealthBand)) {
-        CardTitle("体征", trailing = "心率带未接")
-        ValueRow("心率", "72 bpm")
-        ValueRow("体温", "36.5 ℃")
-        ValueRow("上次测量", "8 分钟前")
-        Text(
-            "指标异常会直接用卫星告诉家人，不用等手机信号",
-            style = Type.Caption,
-            color = Ink.Wait,
+    // 评审 #10（1.29.56）：TK8 戒指体征链路接进来了（新机2 出力，契约 docs/VITALS-DATA-CONTRACT.md）。
+    // 卡片只画 [VitalCardModel.rows] 给的投影 —— 判来源/补"—"全在 core 那一层，这里不再有写死的 72bpm。
+    // UI 不套 30 分钟新鲜闸（那是给模型正文的那条，历史同步来的睡眠/步数本来就"旧"）：
+    // 改用**测量时刻注脚** —— 卡尾写"测量于多久前"，过老的读数不会被误读成"现在"（§4 契约：展示口径 APP 自定）
+    val store = s.app.vitalStore.current()
+    val rows = com.carpet.satdemo.core.vitals.VitalCardModel.rows(store)
+    val readings = rows.filter { it.hasValue }
+    // 标题尾注和 mock 徽标由数据自己说：有 Stub 读数 → 示意；一条都没有 → 戒指链路的实况（不是缺卡）
+    val hasStub = readings.any { it.badge != null }
+    InkCard(icon = MIcons.health, mock = hasStub) {
+        CardTitle(
+            "体征",
+            trailing = when {
+                readings.isEmpty() -> com.carpet.satdemo.core.vitals.VitalCardModel.statusText(
+                    com.carpet.satdemo.core.devices.DeviceLink.Absent,
+                )
+                hasStub -> "示意数据"
+                else -> "戒指 ${readings.size} 项"
+            },
         )
+        // 血压拆两个单值 Kind 但共用测量时刻（owner 12-10 拍板）：相邻两行合成一行画，
+        // 收/舒各一格，缺一边就照实写缺的那边 —— 不拿一边冒充整条
+        val sbp = rows.first { it.kind == com.carpet.satdemo.core.vitals.VitalKind.SystolicPressure }
+        val dbp = rows.first { it.kind == com.carpet.satdemo.core.vitals.VitalKind.DiastolicPressure }
+        rows.filter { it.kind !in BP_PAIR }.forEach { r -> VitalRow(r) }
+        VitalRow(sbp, trailing = "/")
+        VitalRow(dbp, leading = true)
+        // 最近一次真测量的时刻。Stub 编的数不配拥有时刻 —— 只有 real 源才参与这一行
+        val latest = store.filter { it.source.real }.maxOfOrNull { it.takenAtMs }
+        val ageNote = latest?.let { "测量于 " + measuredAge(it, System.currentTimeMillis()) }
+        Text(
+            when {
+                readings.isEmpty() -> "还没读到体征。戒指接上并同步一轮之后，这里的格子里才有数 —— 不编数字"
+                ageNote != null -> "$ageNote · 异常会走卫星告诉家人"
+                else -> "数字带角标的是演示桩，未接真戒指 —— 不冒充实测"
+            },
+            style = Type.Caption,
+            color = if (readings.isEmpty()) Ink.TextLow else Ink.Wait,
+        )
+    }
+}
+
+/** 台账时刻 → 人话时差。和设备卡 [elapsed] 同一档口径，正负都收进"刚才" */
+private fun measuredAge(takenAtMs: Long, nowMs: Long): String {
+    val sec = ((nowMs - takenAtMs) / 1000).coerceAtLeast(0)
+    val m = sec / 60
+    return when {
+        m < 1 -> "刚刚"
+        m < 60 -> "$m 分钟前"
+        m < 60 * 24 -> "${m / 60} 小时前"
+        else -> "${m / 60 / 24} 天前"
+    }
+}
+
+/** 血压这一对（收缩/舒张）在 [HealthVitalsCard] 里按 owner 拍板合成一行，别处仍按两个 Kind 走 */
+private val BP_PAIR = setOf(
+    com.carpet.satdemo.core.vitals.VitalKind.SystolicPressure,
+    com.carpet.satdemo.core.vitals.VitalKind.DiastolicPressure,
+)
+
+/**
+ * 体征一行。**字段全来自 [com.carpet.satdemo.core.vitals.VitalCardModel.Row]**，这里只管排版：
+ * 没值画灰的 —（hasValue=false 的约定），Stub/User 的角标照字画，真源不带角。
+ */
+@Composable
+private fun VitalRow(
+    r: com.carpet.satdemo.core.vitals.VitalCardModel.Row,
+    leading: Boolean = false,
+    trailing: String? = null,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(r.kind.label, style = Type.Caption.copy(lineHeight = 21.sp), modifier = Modifier.padding(end = Grid.x12))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
+            r.badge?.let { Text(it, style = Type.Overline.copy(color = Ink.Wait, letterSpacing = 0.2.sp)) }
+            Text(
+                if (leading) (if (r.hasValue) r.value else com.carpet.satdemo.core.vitals.VitalCardModel.NO_VALUE)
+                else (if (trailing != null && r.hasValue) "${r.value} $trailing" else r.value),
+                style = if (r.hasValue) Type.Body else Type.Body.copy(color = Ink.TextLow),
+            )
+        }
     }
 }
 

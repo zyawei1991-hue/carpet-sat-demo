@@ -51,7 +51,9 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.Carpet"
         android:usesCleartextTraffic="false"
-        tools:replace="android:usesCleartextTraffic">
+        tools:replace="android:usesCleartextTraffic, android:label">
+        <!-- tools:replace 里的 android:label：ycbtsdk-release.aar（TK8 戒指 SDK）自带的
+             application@label 会和这里的应用名冲突 —— 我们的名字优先，SDK 清单的让位 -->
 
         <!--
           高德地图 SDK 的 key。**档位是「Android 平台」**，和 local.properties 里 `amap.key`（Web 服务）
