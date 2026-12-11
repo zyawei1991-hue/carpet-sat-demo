@@ -962,6 +962,29 @@ CST9217 触摸、ES8311+NS4150B、16MB flash + 8MB octal PSRAM）。
     重打 patch：**49 文件 / 12,809+ / 164- / 20,365 行 / 1,109,292 字节**，`verify_carpet_patch.py`
     `git apply: OK (49 sections)` / **`byte-compare: 49/49 identical`**，
     SHA-256 `067c25921b9b4645d782a5d19a54e3f18cbaa8e8a8e99d04bb8613e3ad3e13b6`。
+  - 2026-12-11 晚 **评审 #11 复测仍断的第二条根因（K4 断链清账）修复**（B2 修复固件现场复测
+    「圆屏音量开到最大，依旧没有语音，好像就讲了第一个字就断」；圆屏未换=台架 COM8 同一台）：
+    `carpet_link.c` 的 `on_disconnected`（ws 闪断/换网）**无条件** `carpet_audio_abort("链路断了")`
+    清账（注释明说是故意的：防重连后新答句撞旧缓冲——对对话合理、对跨句续号的长故事致命）；
+    台架 wifi 下 ws 常态 down（陈旧目标 ws://10.50.174.165:8443 不可达，live_watch.log 41 分钟
+    全程 hb 无音频），链路是最脆一环——首块播出 ~1s 内 ws 闪断 → abort 清账（s_wrote=0、
+    expect_seq=0）→ APP 重连按整轮续发同 turn 下一句 seq=25 撞 0 → `feed()` 判「seq 不连续」
+    整段丢 → 后续句全拒，故事永久哑。与 #11 句间隙开麦清账**同症状、不同触发口**。修复：
+    `feed()` seq 校验处加**空账容忍**——`s_wrote==0`（abort/drop 后，此时 expect_seq 必为 0）
+    容忍 seq 前跳，`s_expect_seq=seq` 当作重连续播起点（丢掉的头几句找不回，但这不是哑）；
+    账活着（s_wrote>0：正在放/停嘴留账/等续流）仍 strict 整段丢。覆盖 APP 重连续发/重启
+    seq=0/换新 turn（原有换轮 reset 兜）全部行为。台架新 `>audabort [turn_id]`（第一句 25 块
+    →等真开口一两拍（=「第一个字」的量）→ `carpet_audio_abort`（on_disconnected 原姿势）
+    →300ms 模拟重连→同 turn 续号第二句，自带判定行）：B3 修复固件「续号接上了
+    played=29440/112000 live=1 level=0.93」；`>audgapmic` 回归「第二句接上了
+    played=112000/112000 放完」、`>audgap` 基线放完——三连全绿（audhold/audpre 复核不受
+    影响：都是 abort 后从 seq=0 重喂走不到新分支）。dump 里 `drops=1 last=断了 1.5 秒没新块
+    （停嘴留账）` 是模拟喂完就停的产物（total=112000 永不 complete；现场 APP 会继续发下一句
+    不触发）。编译 IDF_RC=0（B3 bin 存档 D:/dev/tmp/muse-gadget_b3_audabort.bin 4,132,864B
+    余 1.46% 不变）、刷机 Hash verified。重打 patch：**49 文件 / 12,907+ / 164- / 20,463 行 /
+    1,111,512 字节**，`verify_carpet_patch.py` `git apply: OK (49 sections)` /
+    **`byte-compare: 49/49 identical`**，
+    SHA-256 `96d6195d072bf1a6dfb54b74698f4ddd364e0ec95e078b11d9e9990e5eb675d3`。
 
 `CONFIG_MUSE_CARPET_CARDS=n` 时行为与上游逐条等价（圆点偏移公式、`settings` 判定都逐式对过），
 所以这一版可以随时退回"就是官方固件"。

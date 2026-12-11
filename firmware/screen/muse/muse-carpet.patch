@@ -2386,10 +2386,10 @@ index 66a02a3..00a3b89 100644
      }
 diff --git a/esp32/components/muse/carpet/carpet_audio.c b/esp32/components/muse/carpet/carpet_audio.c
 new file mode 100644
-index 0000000..39cba28
+index 0000000..6576bc0
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_audio.c
-@@ -0,0 +1,795 @@
+@@ -0,0 +1,879 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -2544,9 +2544,19 @@ index 0000000..39cba28
 +        return false;
 +    }
 +    if (seq != s_expect_seq) {
-+        drop_locked("seq 不连续");
-+        xSemaphoreGive(s_lock);
-+        return false;
++        /* 断链清账（carpet_link 的 on_disconnected → carpet_audio_abort）后，APP 重连
++         * 按整轮续发同 turn 的下一句，seq 接着数 —— 而账已被清空（s_wrote==0，
++         * expect_seq 必为 0），seq=25 撞 0 被判"seq 不连续"整段丢，故事从此哑。
++         * 这是现场圆屏"只讲第一个字就断"的第二条根因（评审 #11 复测仍断），
++         * 与 #11 句间隙开麦清账同症状、不同触发口。账空时没有可撞的缓冲，
++         * 从哪块接就从哪块接：expect_seq 对齐到这一块的 seq。账活着
++         * （s_wrote>0：正在放 / 停嘴留账 / 等续流）仍然 strict —— 接不上就是坏号，整段丢。 */
++        if (s_wrote != 0) {
++            drop_locked("seq 不连续");
++            xSemaphoreGive(s_lock);
++            return false;
++        }
++        s_expect_seq = seq;
 +    }
 +    if (n > MAX_BLOCK_BYTES || s_wrote + n > AUDIO_CAP) {
 +        drop_locked("这一块装不下");
@@ -2997,6 +3007,80 @@ index 0000000..39cba28
 +    fflush(stdout);
 +}
 +
++/* 开发口 `>audabort [turn_id]`：**播放中模拟断链** —— K4（现场复测仍断）的完整姿势。
++ * carpet_link 的 on_disconnected（ws 闪断 / 换网）无条件 carpet_audio_abort("链路断了")
++ * 清账，APP 重连后按整轮续发同 turn 的下一句（seq 接着数）→ 账空 expect_seq=0，
++ * 撞"seq 不连续"整段丢 —— 故事从此哑，听感就是"讲第一个字就断"。
++ * 本命令在台架上走整条链：第一句喂 25 块 → 等真开口一两拍（正是"第一个字"的量）
++ * → carpet_audio_abort（on_disconnected 的原姿势）→ 300ms（模拟重连间隔）→
++ * 同 turn 续号喂第二句。修复前期望：第二句整段被拒，drops≥1 last=seq 不连续；
++ * 修复后期望：空账容忍前跳，第二句接着放。
++ * 只在串口任务里调；全程约 4 秒。 */
++void carpet_audio_bench_audabort(const char *turn)
++{
++    if (!turn || !*turn) turn = "audabort";
++    const size_t seg1 = 64000;              /* 第一句 2.0 秒 = 25 块整，同 audgapmic */
++    const size_t seg2 = 48000;              /* 第二句 1.5 秒 = 18 块整 + 1 块 1920 */
++    const size_t total1 = seg1, total2 = seg1 + seg2;
++    char *b64 = heap_caps_malloc(B64_BUF_BYTES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++    if (!b64) {
++        printf("@audabort PSRAM 里拿不到 %d B 的编码缓冲，这一条没称\n", B64_BUF_BYTES);
++        return;
++    }
++
++    unsigned seq = 0;
++    bool ok = true;
++    for (size_t at = 0; at < seg1 && ok; at += MAX_BLOCK_BYTES, seq++) {
++        size_t n = (seg1 - at) >= MAX_BLOCK_BYTES ? MAX_BLOCK_BYTES : (seg1 - at);
++        int16_t *s = (int16_t *)s_bench;
++        for (size_t i = 0; i < n / 2; i++) {
++            size_t g = at / 2 + i;
++            s[i] = (int16_t)(0.25f * 32767.0f * sinf(2.0f * (float)M_PI * 392.0f * (float)g / AUDIO_RATE));
++        }
++        ok = bench_send(b64, turn, seq, total1, s_bench, n);
++    }
++    if (!ok) {
++        printf("@audabort 第一句第 %u 块就被拒，这一条没称成\n", seq);
++        heap_caps_free(b64);
++        return;
++    }
++    printf("@audabort 第一句喂完（25 块），等真开口一两拍（=『第一个字』）……\n");
++    fflush(stdout);
++    int waited = 0;
++    while (!carpet_audio_live() && waited < 3000) {  /* 等播放任务真把音放出来 */
++        vTaskDelay(pdMS_TO_TICKS(50));
++        waited += 50;
++    }
++    vTaskDelay(pdMS_TO_TICKS(200));   /* 再放 200ms，凑成"讲了一个字"的量 */
++    carpet_audio_abort("audabort（模拟 ws 断链 → on_disconnected 清账）");
++    printf("@audabort 已 abort（断链清账姿势），300ms 后 APP 重连续发同轮 seq=%u……\n", seq);
++    fflush(stdout);
++    vTaskDelay(pdMS_TO_TICKS(300));
++    for (size_t at = 0; at < seg2 && ok; at += MAX_BLOCK_BYTES, seq++) {
++        size_t n = (seg2 - at) >= MAX_BLOCK_BYTES ? MAX_BLOCK_BYTES : (seg2 - at);
++        int16_t *s = (int16_t *)s_bench;
++        for (size_t i = 0; i < n / 2; i++) {
++            size_t g = (seg1 + at) / 2 + i;   /* 相位接在整轮后面 */
++            s[i] = (int16_t)(0.25f * 32767.0f * sinf(2.0f * (float)M_PI * 330.0f * (float)g / AUDIO_RATE));
++        }
++        ok = bench_send(b64, turn, seq, total2, s_bench, n);
++    }
++    heap_caps_free(b64);
++    vTaskDelay(pdMS_TO_TICKS(400));   /* 给播放任务一拍：接住了在走，被拒则 drop 已记账 */
++    float level = 0.0f;
++    size_t played = 0, total = 0;
++    bool live = false;
++    bool hit = carpet_audio_state(turn, &played, &total, &live, &level);
++    if (!hit)
++        printf("@audabort 判定：第二句**被拒**（断链清账后 expect=0，续号整段丢）—— K4 复现；>carpet 应见 drops≥1 last=seq 不连续\n");
++    else if (played > 0)
++        printf("@audabort 判定：续号接上了（played=%u/%u live=%d level=%.2f）—— 空账容忍生效，断链不再哑整轮\n",
++               (unsigned)played, (unsigned)total, live, level);
++    else
++        printf("@audabort 判定：账在（hit=1）但没往前走，回 >carpet 细看\n");
++    fflush(stdout);
++}
++
 +void carpet_audio_bench_hold(void)
 +{
 +    carpet_audio_abort("audhold");
@@ -3187,10 +3271,10 @@ index 0000000..39cba28
 +#endif /* CONFIG_MUSE_CARPET_CARDS */
 diff --git a/esp32/components/muse/carpet/carpet_audio.h b/esp32/components/muse/carpet/carpet_audio.h
 new file mode 100644
-index 0000000..ff29592
+index 0000000..7777d31
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_audio.h
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,86 @@
 +/*
 + * 契约 v3 的语音通道：`command{cmd:"audio_chunk"}` 进来的 PCM 字节 → 喇叭。
 + *
@@ -3263,6 +3347,11 @@ index 0000000..ff29592
 + * 再喂续号第二句 —— 评审 #11「只讲一个字就断」的台架复现。修复前判"被拒"、
 + * drops≥1；修复后 drops=0、played≈112000。只在串口任务里调，全程约 6 秒。 */
 +void carpet_audio_bench_gapmic(const char *turn);
++
++/* 开发口 `>audabort [turn_id]`：**播放中模拟断链** —— on_disconnected 无条件清账后
++ * APP 重连续发同 turn 续号第二句。修复前判"被拒"、drops≥1；修复后空账容忍前跳、
++ * 第二句接着放。只在串口任务里调，全程约 4 秒。 */
++void carpet_audio_bench_audabort(const char *turn);
 +
 +/* 开发口 `>audhold`：开麦期间喂一段下行，必须先 live=0/played=0，松手后再续播。 */
 +void carpet_audio_bench_hold(void);
@@ -16671,7 +16760,7 @@ index 677df36..0978684 100644
          strlcpy(out->detail, "Connects when you talk", sizeof(out->detail));
      }
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..2eb793e 100644
+index 7c579bb..74bc6b7 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -48,6 +48,29 @@
@@ -16911,7 +17000,7 @@ index 7c579bb..2eb793e 100644
  /*
   * Console-only commands; false for setup commands. Their buffers are taken
   * per command: without PSRAM, static ones would hold internal RAM for good.
-@@ -892,6 +1014,540 @@ static bool console_command(char *line, bool whole)
+@@ -892,6 +1014,549 @@ static bool console_command(char *line, bool whole)
          }
          return true;
      }
@@ -16991,6 +17080,15 @@ index 7c579bb..2eb793e 100644
 +        const char *turn = line + 9;
 +        while (*turn == ' ') turn++;
 +        carpet_audio_bench_gapmic(turn);
++        return true;
++    }
++    /* K4 的复现口（评审 #11 现场复测仍断）：audabort 在**播放中**走 on_disconnected
++     * 的清账姿势，再喂同 turn 续号第二句 —— 修复前整段被"seq 不连续"拒掉。
++     * 与 audgap/audgapmic/audhold/audpre 各认各的长度，互不吞。 */
++    if (!strncmp(line, "audabort", 8) && (line[8] == '\0' || line[8] == ' ')) {
++        const char *turn = line + 8;
++        while (*turn == ' ') turn++;
++        carpet_audio_bench_audabort(turn);
 +        return true;
 +    }
 +    if (!strcmp(line, "audhold")) {
@@ -17452,7 +17550,7 @@ index 7c579bb..2eb793e 100644
      bool reset = !strcmp(line, "power.reset");
      if (reset || !strcmp(line, "power")) {
          if (reset) {
-@@ -926,6 +1582,12 @@ static bool console_command(char *line, bool whole)
+@@ -926,6 +1591,12 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_page(!strcmp(line, "ui=settings"));
          return true;
      }
@@ -17465,7 +17563,7 @@ index 7c579bb..2eb793e 100644
      if (!strncmp(line, "ui.settings=", 12)) {
          if (muse_settings_ui_bench_open(line + 12)) {
              muse_ui_bench_page(true);
-@@ -935,6 +1597,10 @@ static bool console_command(char *line, bool whole)
+@@ -935,6 +1606,10 @@ static bool console_command(char *line, bool whole)
          }
          return true;
      }
@@ -17476,7 +17574,7 @@ index 7c579bb..2eb793e 100644
  #endif
      if (!strncmp(line, "face=", 5)) {
          set_face(line + 5);
-@@ -1020,7 +1686,7 @@ esp_err_t muse_input_start(QueueHandle_t queue)
+@@ -1020,7 +1695,7 @@ esp_err_t muse_input_start(QueueHandle_t queue)
          return ESP_FAIL;
      }
      /* Bench-test and setup console; the input still works if it can't start. */
@@ -17485,7 +17583,7 @@ index 7c579bb..2eb793e 100644
      return ESP_OK;
  }
  
-@@ -1028,3 +1694,8 @@ void muse_input_request_power_off(void)
+@@ -1028,3 +1703,8 @@ void muse_input_request_power_off(void)
  {
      s_power_off_requested = true;
  }
