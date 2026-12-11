@@ -93,14 +93,16 @@ class DialogBridge(
         // （owner 2026-11-16 两条：「答话全绕卫星」+「场景技能没体现」—— 屏常停在 face 页，
         // 每一轮都判给了守护人格）。入账归页照旧是 null：那句只在总时间线，不许假造页归属。
         val personaScene = if (via == DialogOrigin.screen) to ?: TurnScene.assistant else to
+        // P0 1.29.54 #1：忙时**静默取消**。原来回一句「上一条还在想，等它说完再问吧」——
+        // owner 评审 12-11 原话是「这句先不算是什么意思」，那句免责声明本身就是噪声：
+        // 用户看到的现象只是"我明明问了它没理我"，而等待感由「思考中」气泡承担（一直挂着），
+        // 第二句直接不进对话、不回复、不推屏。判断放在入账**之前**：入了账再取消
+        // 就得再插一条"作废"，时间线更乱
+        if (_thinking.value) return
         val asked = log.append(
             Turn(from = TurnFrom.Me, text = q, source = ReplySource.LocalRule, via = via, turnId = id, scene = to),
         ) ?: return
         mirror(asked)
-        if (_thinking.value) {
-            say(gateway.recordProactive("上一条还在想，等它说完再问吧。", skill = null), via, id, to)
-            return
-        }
         _thinking.value = true
         val t0 = nowMs()
         trace?.requestSent(id)

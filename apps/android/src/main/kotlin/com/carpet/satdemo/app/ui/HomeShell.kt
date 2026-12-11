@@ -317,9 +317,7 @@ private fun PetCard(
 
         val shown = if (historyOpen) a.chat else a.chat.takeLast(3)
         shown.forEach { line -> Bubble(app, line, a.endpoint.configured) }
-        AnimatedVisibility(visible = a.thinking, enter = Motion.expandIn(reduce), exit = Motion.expandOut(reduce)) {
-            ThinkingBubble()
-        }
+        ThinkingSlot(visible = a.thinking)
         if (a.chat.size > 3) {
             GhostAction(if (historyOpen) "只看最近几句" else "看更早的 ${a.chat.size - 3} 句") {
                 historyOpen = !historyOpen
@@ -448,7 +446,9 @@ internal fun VoiceSettingsBlock(vm: HomeViewModel, s: AssistantUiState) {
         GhostAction(if (s.previewing) "正在念…" else "试听一句") {
             if (!s.previewing) vm.previewVoice()
         }
-        GhostAction(if (voiceAdvanced) "收起换声音" else "换一个声音") { voiceAdvanced = !voiceAdvanced }
+        // 换一个声音入口（owner 12-11 拍板：不做音色切换，入口隐藏即可，代码保留不删）。
+        // voiceAdvanced 整段切换 UI 原样留着，方向定了把这行注释解开即可
+        // GhostAction(if (voiceAdvanced) "收起换声音" else "换一个声音") { voiceAdvanced = !voiceAdvanced }
         AnimatedVisibility(
             visible = voiceAdvanced,
             enter = Motion.expandIn(reduce),
@@ -522,9 +522,7 @@ internal fun SceneAsk(
         // **和首页那张同一个上下序**：先看见这一页已经说过的话，再看见输入框，最后一排快捷问句。
         // 之前把输入框摆在最上面，四个 Tab 之间"对话在上、输入在下"这一条就断了 —— 那是"乱"的一种
         s.turns.forEach { Bubble(app, it, s.modelConfigured) }
-        AnimatedVisibility(visible = s.waiting, enter = Motion.expandIn(reduce), exit = Motion.expandOut(reduce)) {
-            ThinkingBubble()
-        }
+        ThinkingSlot(visible = s.waiting)
         if (screenOnThisPage) {
             Text("它正在这一页 · 它说的话会出现在这里", style = Type.Caption, color = Ink.Ok)
         }
@@ -709,6 +707,39 @@ internal fun ThinkingBubble(modifier: Modifier = Modifier) {
                 SkeletonBar(width = 76.dp, color = Ink.TextLow)
             }
         }
+    }
+}
+
+/**
+ * 「思考中」的统一出入口（P0 1.29.54 #2）：**最短可见 800ms**。
+ * 回答快的时候气泡一闪就没了，评审看到的是"没看到思考中这个状态" ——
+ * 不是没有，是 <300ms 就被答案顶掉。这里记住第一次变 true 的时刻，最短挂 800ms 才退场；
+ * 减动效的机器同样受益（骨架条闪一下比看不见更让人困惑）。三处调用点共用这一条。
+ */
+@Composable
+internal fun ThinkingSlot(visible: Boolean, modifier: Modifier = Modifier) {
+    val reduce = LocalReduceMotion.current
+    var shownAt by rememberSaveable { mutableStateOf(0L) }
+    val clock = remember { System::currentTimeMillis }
+    // visible 翻 true 记时刻；翻 false 时如果挂得还不够短，先留在场上等满
+    var hold by remember { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            shownAt = clock()
+            hold = false
+        } else if (shownAt > 0 && clock() - shownAt < 800) {
+            hold = true
+            kotlinx.coroutines.delay(800 - (clock() - shownAt))
+            hold = false
+        }
+    }
+    AnimatedVisibility(
+        visible = visible || hold,
+        enter = Motion.expandIn(reduce),
+        exit = Motion.expandOut(reduce),
+        modifier = modifier,
+    ) {
+        ThinkingBubble()
     }
 }
 

@@ -205,9 +205,7 @@ fun ChatShell(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = 
                     displayTurns.forEach { line ->
                         if (line.divider) DividerLine(line.text) else Bubble(app, line, a.endpoint.configured)
                     }
-                    AnimatedVisibility(visible = a.thinking, enter = Motion.expandIn(LocalReduceMotion.current), exit = Motion.expandOut(LocalReduceMotion.current)) {
-                        ThinkingBubble()
-                    }
+                    ThinkingSlot(visible = a.thinking)
                 }
                 a.error?.let { err ->
                     Text(

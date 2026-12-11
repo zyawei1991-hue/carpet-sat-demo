@@ -372,9 +372,10 @@ class DialogBridgeTest {
     }
 
     @Test
-    fun `忙时那句仍然要入账和上屏`() = runBlocking {
-        // 不进模型历史（上一条），但对用户来说它还是一句话：屏上要看得见，
-        // 不然车主按第二次时屏幕一动不动，只能再按第三次
+    fun `忙时第二句静默取消不进账不上屏`() = runBlocking {
+        // P0 1.29.54 #1：忙时那句「上一条还在想，这句先不算」本来就是免责声明的噪声
+        // （owner 评审原话"这句先不算是什么意思"）。现在第二句在入账**之前**就取消：
+        // 不进对话、不回复、不推屏 —— 等待感由「思考中」气泡承担。
         val slow = object : AiProvider {
             override val label = "slow"
             override val live = true
@@ -395,9 +396,10 @@ class DialogBridgeTest {
         yield()
         h.bridge.ask("额度", DialogOrigin.phone)
         first.join()
-        assertTrue(h.bridge.log.turns.value.any { it.text.contains("上一条还在想") }, h.texts().toString())
-        assertTrue(h.pushed.any { it.text.contains("上一条还在想") })
-        // 忙时那一句也没进模型历史：下一轮发给模型的两条仍然只是第一轮的问答
+        // 时间线里只有第一轮的问与答，第二句哪儿都没去
+        assertEquals(listOf("车在哪", "答一"), h.texts())
+        assertTrue(h.pushed.none { it.text.contains("额度") }, "忙时第二句不许推屏")
+        // 也没进模型历史：下一轮发给模型的只是第一轮的问答
         assertEquals(listOf("user", "assistant"), h.gateway.history.map { it.role })
     }
 
