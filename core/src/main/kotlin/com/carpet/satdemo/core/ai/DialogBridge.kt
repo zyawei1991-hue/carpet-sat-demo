@@ -59,18 +59,32 @@ class DialogBridge(
      * 不给就是非流式，行为和原来一模一样。
      */
     private val onStreamSentence: (DialogPayload) -> Unit = {},
+    /**
+     * 家长端管控 B 项的开关（owner 2026-12-12 拍板：默认 21:30–06:30 静默）。
+     * 宿主喂"家长此刻开没开夜间静默"（App 侧读设置，core 不认识 SharedPreferences）；
+     * 默认 true = 开 —— 默认值必须是"拦"，默认值是"不拦"的话，忘了接线的宿主
+     * 就会静默失效，而静默失效在演示现场看不见（孩子半夜聊不聊没人盯着）。
+     */
+    private val quietEnabled: () -> Boolean = { true },
+    /**
+     * "此刻在不在静默窗里"。真钟走 [KidsQuietHours.isQuietNow]；彩排台/单测注入假钟 ——
+     * 时间判定不许在读死在 core 里，否则 21:30 的边界永远测不了。
+     */
+    private val quietNow: () -> Boolean = { KidsQuietHours.isQuietNow() },
 ) {
     private var turnSeq = 0
 
     /**
-     * 这句还在等回答。界面拿它画那条"想"的占位气泡 ——
+     * 这句还在等回答。界面拿它画那条"想"的占位气泡（手机），也画圆屏那张 THINKING 脸 ——
      * 没有它，按下发送之后屏幕上一动不动，用户只能再点一次（而这里明确不排队）。
      */
     private val _thinking = MutableStateFlow(false)
     val thinking: StateFlow<Boolean> = _thinking
 
     /**
-     * 一次问答。忙的时候回一句"我在想上一条"，不排队 —— 排队会让用户以为按了两次就发两遍。
+     * 一次问答。忙的时候**静默取消**（1.29.54 起）—— 排队会让用户以为按了两次就发两遍，
+     * 回一句"我在想上一条"又是免责声明的噪声，所以第二句不进账、不回镜、不推屏，
+     * 等待感由 `thinking` 那条状态（手机气泡 + 圆屏表情）承担。
      *
      * [scene] 只在手机起头时用（哪一页的输入框发出去的）；**屏起的那轮由 [screenScene] 定**，
      * 因为页是屏自己选的，手机传进来的那一串不算。
@@ -99,6 +113,21 @@ class DialogBridge(
         // 第二句直接不进对话、不回复、不推屏。判断放在入账**之前**：入了账再取消
         // 就得再插一条"作废"，时间线更乱
         if (_thinking.value) return
+        // 家长端管控 B 项（owner 2026-12-12 拍板：默认 21:30–06:30 静默）。
+        // 问句**照常入账**：家长在手机时间线看得到"孩子夜里说了话"，这是静默闸的记录价值；
+        // 被顶掉的只是模型那一段 —— 答句固定为一句晚安话术，走 [say] 的同一条路，
+        // 所以回镜、TTS、台账落盘全都是现成行为，不另开一条"静默专用"通道。
+        // 车载守护人格不受拦：车主半夜查车况被「睡觉时间」顶回来是事故（拍板原文只管孩子）。
+        KidsQuietHours.replyOrNull(quietEnabled(), quietNow(), Persona.of(personaScene))?.let { quiet ->
+            val askedQuiet = log.append(
+                Turn(from = TurnFrom.Me, text = q, source = ReplySource.LocalRule, via = via, turnId = id, scene = to),
+            ) ?: return
+            mirror(askedQuiet)
+            // 不进模型历史（record 是网关的私有账）：静默答句和主动播报同一性质，
+            // 是我们自己的话术，占模型历史只会把这一档人格的窗口挤掉
+            say(AiReply(text = quiet, skill = null, source = ReplySource.LocalRule), via, id, to)
+            return
+        }
         val asked = log.append(
             Turn(from = TurnFrom.Me, text = q, source = ReplySource.LocalRule, via = via, turnId = id, scene = to),
         ) ?: return

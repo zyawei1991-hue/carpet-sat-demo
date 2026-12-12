@@ -407,6 +407,21 @@ class DemoRuntime(
         screenTzMin = tzMin
     }
 
+    /**
+     * P0「思考中」表情上屏（台账 reczz28kGMyWhlSp）：问句出去到答句落地之间，
+     * 圆屏换 [UiEmotion.thinking] 那张脸 —— **只换脸不换卡**（CardPolicy 决定的卡面保留：
+     * SOS 倒计时、越界、时钟这些事还在原地，等待感不需要劫走它们的屏）。
+     * 返回"状态有没有翻变"：调用方据此决定要不要立刻 pushState（不等 1Hz 那一拍）。
+     * 车载 SOS 在进行（呼救没走完）时 thinking **不抢脸** —— 等待脸挤掉担心脸，
+     * 观众看到的就是"车都在呼救了它还在发呆"。手动钉的脸（[setScreenStyle]）优先级更高，
+     * 演示脚本摆好的脸不被等待感顶掉。
+     */
+    fun setThinking(on: Boolean): Boolean {
+        val changed = screenThinking != on
+        screenThinking = on
+        return changed
+    }
+
     fun armSentinel(on: Boolean) = engine.armSentinel(on)
 
     /** 围栏。给了圆就越界由引擎按定位算，见 [DemoEngine.setFence] 那段为什么 */
@@ -754,6 +769,8 @@ class DemoRuntime(
     private var lastDialogDownMs: Long? = null
     private var uiCardOverride: UiCard? = null
     private var uiEmotionOverride: UiEmotion? = null
+    /** P0 等待感：问句出去到答句落地之间圆屏画 THINKING 脚。只换脸不换卡，见 [setThinking] */
+    private var screenThinking: Boolean = false
     /** 最近一句答句自带的那张脸。只在对话卡还新鲜的那 30 秒里生效，过期就交还给策略 */
     private var dialogMood: UiEmotion? = null
     private var screenTzMin: Int? = null
@@ -976,8 +993,14 @@ class DemoRuntime(
             dialogMood = null
         }
         // 只有对话卡才吃答句那张脸：这句话说完 30 秒之后屏上换的是别的事，
-        // 让一句话的表情挂到下一张卡上，观众看到的是一句好消息配一张担心的脸
-        val mood = uiEmotionOverride ?: if (d.card == UiCard.dialog) dialogMood ?: d.emotion else d.emotion
+        // 让一句话的表情挂到下一张卡上，观众看到的是一句好消息配一张担心的脸。
+        // 等待感（thinking）插在手动钉脸之后、现行脸色之前：等的是模型，不抢
+        // SOS（呼救没走完）和越界 —— 那两张担心脸比等待脸要紧
+        val mood = uiEmotionOverride ?: run {
+            val base = if (d.card == UiCard.dialog) dialogMood ?: d.emotion else d.emotion
+            val sosBusy = snap.sos.level == SosLevel.armed || snap.sos.level == SosLevel.pending || snap.sos.level == SosLevel.sent
+            if (screenThinking && !sosBusy && !(snap.fence.active && !snap.fence.inside)) UiEmotion.thinking else base
+        }
         val ui = UiState(d.card, mood, screenTzMin, screenPage)
         engine.onUiChanged(ui)
         if (d.card != lastDecision?.card || d.why != lastDecision?.why) {

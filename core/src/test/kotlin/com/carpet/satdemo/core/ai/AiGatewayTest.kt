@@ -480,4 +480,66 @@ class AiGatewayTest {
         val obj: JsonObject = buildJsonObject { put("skill", "pass.window"); put("seconds", "180") }
         assertEquals("pass.window", (obj["skill"] as JsonPrimitive).content)
     }
+
+    // ---- 家长端管控 A 项（owner 2026-12-12 拍板：亲子对话分级，默认标准档） ----
+
+    /** 会故意踩儿童词表的假源：分级闸拦不拦它，一眼可见 */
+    private class ScaryProvider : AiProvider {
+        override val label = "scary"
+        override val live = true
+        override suspend fun complete(f: String, h: List<ChatTurn>, q: String, p: Persona): String =
+            "从前有一只鬼住在城堡里"
+        override suspend fun completeStream(
+            f: String, h: List<ChatTurn>, q: String, p: Persona, onSentence: (String) -> Unit,
+        ): String? {
+            onSentence("从前有一只鬼。")
+            onSentence("它住在城堡里。")
+            return "从前有一只鬼。它住在城堡里。"
+        }
+    }
+
+    @org.junit.jupiter.api.Test
+    fun `亲子人格模型输出踩线整句替换 Guardian 不替换`() = runBlocking {
+        val kids = AiGateway(provider = ScaryProvider())
+        val k = kids.ask("讲个睡前故事", base.copy(scene = "family"), scene = TurnScene.family)
+        assertEquals(KidsContentGate.REPLACEMENT, k.text, "亲子档踩线要整句替换：${k.text}")
+        // 流式早到句同样被替换：两只嘴（早到句+整段）都不能漏
+        val streamed = mutableListOf<String>()
+        val s = AiGateway(provider = ScaryProvider())
+        s.ask(
+            "讲个睡前故事", base.copy(scene = "family"), scene = TurnScene.family,
+            onSentence = { streamed += it },
+        )
+        assertTrue(streamed.isNotEmpty(), "早到句一条没来，替换闸没挂在流式路上")
+        // 逐句过闸：踩线的那句整句替换，本句干净的原样放行（第二句"它住在城堡里。"
+        // 单看没有词表字面 —— 分级是句级兜底，不是整段语义审查，KidsContentGate 的口径）
+        assertEquals(KidsContentGate.REPLACEMENT, streamed[0], "含「鬼」的那句要被替换：$streamed")
+        assertTrue(
+            streamed.all { it == KidsContentGate.REPLACEMENT || KidsContentGate.allow(it) },
+            "每句都要么是替换句要么过词表：$streamed",
+        )
+
+        val guardian = AiGateway(provider = ScaryProvider())
+        val g = guardian.ask("讲讲这台车", base)
+        // 守护人格不被儿童词表拦（车主问车况被拦是事故）
+        assertTrue(g.text.contains("鬼"), "守护人格不被儿童词表拦：${g.text}")
+    }
+
+    @org.junit.jupiter.api.Test
+    fun `分级开关关掉后亲子档放行`() = runBlocking {
+        val g = AiGateway(provider = ScaryProvider())
+        g.kidsFilter = false
+        val r = g.ask("讲个睡前故事", base.copy(scene = "family"), scene = TurnScene.family)
+        assertTrue(r.text.contains("鬼"), "家长关了分级就该放行：${r.text}")
+    }
+
+    @org.junit.jupiter.api.Test
+    fun `guard 的 kids 参数外部云代答那一路也走分级`() {
+        val g = AiGateway(provider = LocalRuleProvider())
+        assertEquals(KidsContentGate.REPLACEMENT, g.guard("讲个鬼故事", kids = true), "kids=true 命中要替换")
+        assertEquals("讲个鬼故事", g.guard("讲个鬼故事", kids = false), "kids=false 原样放行（词表之外）")
+        // 救援话术的红线在两档下都拦：BANNED 是底线，分级只加一层
+        val sosLine = com.carpet.satdemo.core.link.SosCopy.BANNED.first()
+        assertEquals(g.guard(sosLine, kids = false), g.guard(sosLine, kids = true), "救援红线不分档")
+    }
 }

@@ -38,6 +38,27 @@ class AiGateway(
     var granted: PermissionTier = initialGranted
         private set
 
+    /**
+     * 儿童内容分级的总开关（家长端管控 A 项，owner 2026-12-12 拍板：默认开=标准档）。
+     * 关掉 = 家长明确说"我家孩子不用分级"，亲子档也不再过 [KidsContentGate]。
+     * App 设置页读写它（AppRuntime.setKidsFilter），core 不认识 SharedPreferences。
+     */
+    @Volatile
+    var kidsFilter: Boolean = true
+
+    /** 话最终落进孩子耳朵的那几个人格。分级、静默两扇闸都按这张表判 —— 两处各写一份迟早判岔 */
+    val KIDS_PERSONAS: Set<Persona> = setOf(Persona.Family, Persona.StoryTeller, Persona.EnglishTutor)
+
+    /**
+     * 亲子档的逐句闸：流式那句马上要合成开口，等不到整段回来再把关。
+     * 非亲子档原样透传（函数不变），不给守护档的句子里硬塞一层判定。
+     */
+    private fun kidsGate(downstream: (String) -> Unit, kids: Boolean): (String) -> Unit =
+        if (!kids) downstream
+        else { s ->
+            downstream(if (KidsContentGate.allow(s)) s else KidsContentGate.REPLACEMENT)
+        }
+
     /** 人格各一条历史（§5.2）：亲子页陪聊的话不该接在车载守护的历史后面被喂给模型 */
     private class Track {
         val turns = ArrayDeque<ChatTurn>()
@@ -117,15 +138,18 @@ class AiGateway(
         }
         // 问句原话盖进事实上下文：技能要用原话抽搜索词（poi.nearby 的「附近哪修车」→「汽修」）
         val ctx = ctx0.copy(question = q)
+        // 儿童内容分级（家长端管控 A 项）跟着人格走：亲子三档（陪伴/故事/陪练）的话最终都落进孩子耳朵。
+        // 车载守护/助手档不分级 —— 家长拍板口径是"亲子对话分级"，车主问车况被儿童词表拦住是事故。
+        val kids = kidsFilter && persona in KIDS_PERSONAS
 
         val skill = skills.match(q)
         if (skill == null) {
             // 没命中关键词也要能答：走模型，但事实表里只有状态机给得出的东西。
             // 事实表按人格取材 —— 亲子/助手态不喂卫星，模型手里没卫星料就绕不回卫星
             val facts = summarize(ctx, persona, nowMs())
-            val out = model(facts + hintLine(hint), q, persona, onSentence = onSentence)
+            val out = model(facts + hintLine(hint), q, persona, onSentence = kidsGate(onSentence, kids))
             return record(
-                if (out != null) AiReply(guard(out), skill = null, source = ReplySource.Model)
+                if (out != null) AiReply(guard(out, kids), skill = null, source = ReplySource.Model)
                 else AiReply(noMatch(persona), skill = null, source = ReplySource.LocalFallback),
                 q,
                 persona,
@@ -165,13 +189,13 @@ class AiGateway(
         // 流式只要吐过一句就不抢嘴 —— 模型的话已经让屏幕开口了，再插一句本机话术是双嘴红线。
         val spokeAny = AtomicBoolean(false)
         val earlyFired = AtomicBoolean(false)
-        val streamGate: (String) -> Unit = { s -> spokeAny.set(true); onSentence(s) }
+        val streamGate: (String) -> Unit = { s -> spokeAny.set(true); kidsGate(onSentence, kids)(s) }
         val out: String? = coroutineScope {
             val job = if (result.line != null && provider.live && localFirstMs > 0) launch {
                 delay(localFirstMs)
                 if (!spokeAny.get()) {
                     earlyFired.set(true)
-                    onLocalFirst(AiReply(guard(result.line), skill = skill.id, source = ReplySource.LocalRule))
+                    onLocalFirst(AiReply(guard(result.line, kids), skill = skill.id, source = ReplySource.LocalRule))
                 }
             } else null
             val answer = model(
@@ -183,7 +207,7 @@ class AiGateway(
         }
         return record(
             AiReply(
-                text = out?.let { guard(it) } ?: result.line ?: "这条我现在说不了。",
+                text = out?.let { guard(it, kids) } ?: result.line ?: "这条我现在说不了。",
                 skill = skill.id,
                 source = if (out != null) ReplySource.Model else if (provider.live) ReplySource.LocalFallback else ReplySource.LocalRule,
                 mocked = result.mocked,
@@ -211,8 +235,8 @@ class AiGateway(
      *
      * 为什么分开：心跳最短的冷却 60 秒，一条提醒就是历史里的一轮，发给模型只取最后 6 条 ——
      * 连着几条「围栏越界」「额度快满」就把用户真正问过的那几轮挤出窗口，
-     * 模型接着答的时候前面没有来由，答非所问。忙时那句「我在想上一条」走的也是这条，
-     * 它更不该出现在下一轮的事实里。
+     * 模型接着答的时候前面没有来由，答非所问。夜间静默那句（[KidsQuietHours.QUIET_REPLY]）
+     * 同样不进历史：它是我们自己的晚安话术，占窗口只会把这一档人格真正的对话挤出去。
      */
     fun recordProactive(text: String, skill: String?): AiReply =
         AiReply(text, skill = skill, source = ReplySource.LocalRule, proactive = true)
@@ -278,8 +302,17 @@ class AiGateway(
      *
      * public 是有意的：[ConversationLog] 要拿它当入站那道闸。小智云那一路的话不是这个网关生成的，
      * 但它同样要上屏、同样会永久留在车主的记录里，所以同样得过这一道。
+     *
+     * [kids] = 这句话要落到孩子耳朵里（亲子人格的一轮，或屏报了亲子页的外部云代答）。
+     * 此时在 [SosCopy.BANNED] 之前先过 [KidsContentGate]：儿童内容分级（家长端管控 A 项，
+     * owner 2026-12-12 拍板，默认标准档）就长在这一个参数上 —— **不另起第二道闸**，
+     * 外部云代答照样被拦，因为它走的也是这一条 [ConversationLog.guard]。
      */
-    fun guard(text: String): String {
+    fun guard(text: String, kids: Boolean = false): String {
+        if (kids && !KidsContentGate.allow(text)) {
+            log("亲子档内容分级命中，已整句替换：${text.take(80)}")
+            return KidsContentGate.REPLACEMENT
+        }
         val hit = SosCopy.BANNED.firstOrNull { text.contains(it) }
         if (hit == null) return text
         log("模型输出踩线（$hit），已替换：${text.take(80)}")

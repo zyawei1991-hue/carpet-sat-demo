@@ -32,6 +32,10 @@ class DialogBridgeTest {
         provider: AiProvider = LocalRuleProvider(),
         /** 流式早到句的收集口（§5.1-1）。不给就是非流式宿主 */
         private val early: MutableList<DialogPayload> = mutableListOf(),
+        /** 家长端管控 B 项：静默开关（默认开）。测试用它拨"家长关了静默"那一档 */
+        quietEnabled: () -> Boolean = { true },
+        /** 家长端管控 B 项：此刻在不在静默窗。默认不在 —— 绝大多数测试不测静默 */
+        quietNow: () -> Boolean = { false },
     ) {
         val pushed = mutableListOf<DialogPayload>()
         val answered = mutableListOf<DialogPayload>()
@@ -53,6 +57,8 @@ class DialogBridgeTest {
             screenScene = screenScene,
             onAnswer = { answered += it },
             onStreamSentence = { early += it },
+            quietEnabled = quietEnabled,
+            quietNow = quietNow,
         )
         fun texts() = bridge.log.turns.value.map { it.text }
         fun frame(d: DialogPayload) = ScreenMessage(t = MsgType.dialog, seq = 1, ts = clock, dialog = d)
@@ -447,5 +453,72 @@ class DialogBridgeTest {
         assertTrue(h.answered.isEmpty(), "分隔线不出声：${h.answered}")
         // 记的那条带 divider 标记，界面据此画成居中一行，不进气泡
         assertTrue(h.bridge.log.turns.value.last().divider)
+    }
+
+    // ---- 家长端管控 B 项（owner 2026-12-12 拍板：默认 21:30–06:30 静默） ----
+
+    /** 一句话就答的假源，专供"该不该走到模型"的判定用 */
+    private class FixedProvider : AiProvider {
+        override val label = "fixed"
+        override val live = true
+        override suspend fun complete(f: String, h: List<ChatTurn>, q: String, p: Persona): String = "模型答的"
+        override suspend fun completeStream(
+            f: String, h: List<ChatTurn>, q: String, p: Persona, onSentence: (String) -> Unit,
+        ): String? {
+            onSentence("模型答的")
+            return "模型答的"
+        }
+    }
+
+    @Test
+    fun `静默窗里亲子页问话 问句照常入账 答句换成晚安 不走模型`() = runBlocking {
+        val h = Harness(provider = FixedProvider(), quietNow = { true })
+        h.bridge.ask("再讲一个故事吧", DialogOrigin.phone, scene = TurnScene.family)
+        val lines = h.bridge.log.turns.value
+        // 问句照常入账：家长在手机时间线看得到"孩子夜里说了话"——这是静默闸的记录价值
+        assertEquals(2, lines.size, "问句和晚安句都要入账：${lines.map { it.text }}")
+        assertEquals(TurnFrom.Me, lines[0].from)
+        assertEquals(TurnFrom.Ai, lines[1].from)
+        assertEquals(KidsQuietHours.QUIET_REPLY, lines[1].text)
+        // 模型一句没碰：FixedProvider 答的是"模型答的"，时间线里没有它
+        assertTrue(h.texts().none { it.contains("模型答的") }, "静默期不许走模型：${h.texts()}")
+        // 答句走 say 的同一条路：回镜、TTS（onAnswer）都照常
+        assertEquals(KidsQuietHours.QUIET_REPLY, h.pushed.last().text, "晚安句要回镜到屏")
+        assertEquals(KidsQuietHours.QUIET_REPLY, h.answered.last().text, "晚安句要出声")
+        // 晚安句也不进模型历史：record 是网关的私有账
+        assertEquals(0, h.gateway.history.size, "静默答句不许占人格窗口：${h.gateway.history}")
+    }
+
+    @Test
+    fun `静默窗里屏起的那轮亲子页也拦 车载页不拦`() = runBlocking {
+        // 屏起的那轮归页由 screenScene 定：屏报 family 页 → 拦
+        val kid = Harness(provider = FixedProvider(), screenScene = { TurnScene.family }, quietNow = { true })
+        kid.bridge.ask("小墨小墨", DialogOrigin.screen)
+        assertEquals(KidsQuietHours.QUIET_REPLY, kid.pushed.last().text, "屏上亲子页夜里也要晚安")
+        // 屏报 vehicle 页 → 守护人格，不拦（车主半夜查车况被顶回来是事故）
+        val guard = Harness(provider = FixedProvider(), screenScene = { TurnScene.vehicle }, quietNow = { true })
+        guard.bridge.ask("车还有电吗", DialogOrigin.screen)
+        assertEquals("模型答的", guard.pushed.last().text, "守护人格夜里照常答")
+    }
+
+    @Test
+    fun `静默窗外或开关关了 照常走模型`() = runBlocking {
+        // 窗外：白天问照样走模型
+        val day = Harness(provider = FixedProvider(), quietNow = { false })
+        day.bridge.ask("讲个故事", DialogOrigin.phone, scene = TurnScene.family)
+        assertEquals("模型答的", day.pushed.last().text)
+        // 家长把静默关了：夜里也不拦
+        val off = Harness(provider = FixedProvider(), quietEnabled = { false }, quietNow = { true })
+        off.bridge.ask("讲个故事", DialogOrigin.phone, scene = TurnScene.family)
+        assertEquals("模型答的", off.pushed.last().text)
+    }
+
+    @Test
+    fun `静默答句自己要过内容词表`() = runBlocking {
+        val h = Harness(provider = FixedProvider(), quietNow = { true })
+        h.bridge.ask("晚安", DialogOrigin.phone, scene = TurnScene.family)
+        // KidsQuietHours.QUIET_REPLY 在 KidsQuietHoursTest 钉过；这里钉的是链路上的兜底：
+        // say() 之前不再有旁路。时间线里的答句 == QUIET_REPLY 原文
+        assertEquals(KidsQuietHours.QUIET_REPLY, h.pushed.last().text)
     }
 }

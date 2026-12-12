@@ -1072,6 +1072,43 @@ class AppRuntime(
         runtime.log("家长隐私档 → ${tier.label}，生效档位取更严的那个")
     }
 
+    /**
+     * 家长端管控 A 项（owner 2026-12-12 拍板：亲子对话分级，默认标准档）。
+     * 开/关直接喂给网关的 `kidsFilter`（core 那边只认这一个布尔，不认识 SharedPreferences）。
+     * 关掉 = 家长自担内容风险，设置页文案要讲清楚这一点。
+     * UI 面走 StateFlow：隐私卡的开关文案跟着翻面靠重组，纯 getter 读 prefs 不触发重绘
+     * （测试钉过：点完开关提示行必须跟着换）。
+     */
+    private val _kidsFilter = MutableStateFlow(prefs.getBoolean(KEY_KIDS_FILTER, true))
+    val kidsFilter: Boolean get() = _kidsFilter.value
+
+    /** UI 面订阅入口：开关翻面时隐私卡靠它重组 */
+    val kidsFilterFlow: StateFlow<Boolean> = _kidsFilter
+
+    fun setKidsFilter(on: Boolean) {
+        _kidsFilter.value = on
+        prefs.edit().putBoolean(KEY_KIDS_FILTER, on).apply()
+        ai.kidsFilter = on
+        runtime.log(if (on) "儿童内容分级 → 标准档（亲子对话兜底词表生效）" else "儿童内容分级 → 关（亲子对话不再过词表，家长自担）")
+    }
+
+    /**
+     * 家长端管控 B 项（owner 2026-12-12 拍板：默认 21:30–06:30 静默）。
+     * 只存偏好；真正的拦截判定在 [DialogBridge]（core），构造时喂的就是这个开关。
+     * StateFlow 口径与 [kidsFilter] 相同：落盘 + UI 重组双轨。
+     */
+    private val _kidsQuiet = MutableStateFlow(prefs.getBoolean(KEY_KIDS_QUIET, true))
+    val kidsQuiet: Boolean get() = _kidsQuiet.value
+
+    /** UI 面订阅入口：开关翻面时隐私卡靠它重组 */
+    val kidsQuietFlow: StateFlow<Boolean> = _kidsQuiet
+
+    fun setKidsQuiet(on: Boolean) {
+        _kidsQuiet.value = on
+        prefs.edit().putBoolean(KEY_KIDS_QUIET, on).apply()
+        runtime.log(if (on) "夜间静默 → 开（21:30–06:30 亲子对话答晚安，不走模型）" else "夜间静默 → 关（亲子对话夜间照常走模型）")
+    }
+
     /** 当前场景。场景切换只改这个数，不动连接（§5.3 硬要求 #1/#2） */
     private val _scene = MutableStateFlow(Scene.Vehicle)
     val scene: StateFlow<Scene> = _scene
@@ -2001,6 +2038,11 @@ class AppRuntime(
         log = { line -> runtime.log(line) },
     )
 
+    init {
+        // 家长端管控 A 项（owner 12-12 拍板，默认标准档）：上次关掉过分级的话，这次起来还是关的
+        ai.kidsFilter = prefs.getBoolean(KEY_KIDS_FILTER, true)
+    }
+
     /**
      * 当前权限档。**必须是 StateFlow**：这一档在「我的」页上就地改，普通 getter 改完界面不会重画，
      * 用户会以为点了没反应，然后连点五下 —— 每一下都写了一次 SharedPreferences。
@@ -2140,7 +2182,10 @@ class AppRuntime(
         // 依然能在手机上看到。同步读 Room（构造时一次 <1ms/条），首页不会闪"历史飞回来"
         log = conversationLogWithDb(
             host,
-            guard = { ai.guard(it) },
+            // 家长端管控 A 项（owner 12-12 拍板）：外部云代答那一路没有 persona 上下文
+            // （ConversationLog.guard 只有 text 一个参数），按屏报的页换算 —— 屏停在亲子页
+            // 就按亲子档拦。真模型的输出由 AiGateway.ask 自己按 persona 拦，不经过这里。
+            guard = { ai.guard(it, kids = runtime.status.value.screenPage == ScreenPage.kids) },
             log = { line -> runtimeRef?.log(line) },
         ),
         // 屏起的那一轮归哪一页，读屏自己报上来的那个字段。屏没报过页就不归页 ——
@@ -2153,6 +2198,10 @@ class AppRuntime(
         // §5.1-1 流式：第一句一凑齐就先开合成（voice.speak 自己排串行 worker，模型还在写第二句）。
         // 这一轮交过早到句后，DialogBridge 不再把整段交给 onAnswer —— 不会念两遍
         onStreamSentence = { d -> voice.speak(d.turnId, d.text, d.origin) },
+        // 家长端管控 B 项（owner 12-12 拍板）：开关从设置读（默认开=拦）。
+        // "此刻在不在静默窗"不用喂 —— core 默认走真钟（KidsQuietHours.isQuietNow），
+        // 手机上没有假钟的场景。
+        quietEnabled = { kidsQuiet },
     )
 
     /** 唯一的那份对话时间线。圆屏和手机都只是它的两个入口 */
@@ -2160,6 +2209,19 @@ class AppRuntime(
 
     /** 发出去的那句还在等回答。首屏那条占位气泡靠它，不然按了发送屏幕不动 */
     val aiThinking: StateFlow<Boolean> get() = dialog.thinking
+
+    /**
+     * P0「思考中」表情上屏（台账 reczz28kGMyWhlSp）：手机气泡早就有了，
+     * 圆屏没人喂 —— 这里把 thinking 状态转给 [DemoRuntime.setThinking]，
+     * 变化两沿都立刻 pushState（不等 1Hz）：开=屏立刻换 THINKING 脸，关=立刻回原来的脸。
+     */
+    init {
+        scope.launch {
+            dialog.thinking.collect { on ->
+                if (runtime.setThinking(on)) runtime.pushState()
+            }
+        }
+    }
 
     /**
      * 上一次真模型没答上来的具体原因（404 / 超时 / 密钥…）。
@@ -3189,6 +3251,10 @@ class AppRuntime(
         private const val KEY_PET_NAME = "pet_name"
         private const val KEY_CHAT_SCENE_MODE = "chat_scene_mode"
         private const val KEY_CHAT_SCENE_ID = "chat_scene_id"
+
+        /** 家长端管控（owner 12-12 拍板 A/B）：内容分级、夜间静默，都默认开 */
+        private const val KEY_KIDS_FILTER = "kids_filter"
+        private const val KEY_KIDS_QUIET = "kids_quiet"
 
         /** 主动扫描的间隔。比 1Hz 慢一个量级：提醒是"这事值得说一句"，不是刷屏 */
         private const val AI_SCAN_MS = 10_000L

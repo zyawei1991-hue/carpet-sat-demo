@@ -737,12 +737,19 @@ fun SubscriptionCard(s: CardScope) {
 /**
  * 隐私中心。**"生效档位 = 底座默认 与 家长设置 里更严的那个"这条规则是真的**（§6 第 3 条），
  * 两个输入里底座档位是按场景声明的（SceneProfile.basePrivacy），家长这一档由用户在这一屏选。
+ *
+ * 家长端管控三件套（owner 2026-12-12 拍板 A/B/C）都收在这张卡里：A 内容档和 B 时段闸
+ * 是两枚真开关，C 出网闸不另设开关（拍板原文：跟随家长隐私档，不另起第三套）——
+ * 所以 C 只有一行说明，讲清楚"保养工单/寻车分享这些出网请求，取的就是上面选的档"。
  */
 @Composable
 fun PrivacyCard(s: CardScope) {
     val picked = s.privacyChoice.collectAsState().value
     val base = s.scene.collectAsState().value.profile.basePrivacy
     val eff = PrivacyTier.effective(base, picked)
+    // StateFlow 订阅（不是裸 getter）：开关翻面时这卡要跟着重组，提示行文案才换得动
+    val kidsFilter = s.app.kidsFilterFlow.collectAsState().value
+    val kidsQuiet = s.app.kidsQuietFlow.collectAsState().value
     InkCard(icon = MIcons.privacy, mock = s.mock(Capability.Account)) {
         CardTitle("隐私中心", trailing = "取更严的那个")
         TierRow("场景默认", base, null)
@@ -757,6 +764,47 @@ fun PrivacyCard(s: CardScope) {
             Text("生效档位", style = Type.Body, color = Ink.TextMid)
             Badge(eff.label, if (eff === PrivacyTier.Strict) Tone.Ok else Tone.Wait)
         }
+        HairLine()
+        KidsToggleRow(
+            title = "儿童内容分级（标准档）",
+            hint = if (kidsFilter) "亲子对话过兜底词表，踩线整句换话术" else "已关：亲子对话不再过词表，家长自担内容",
+            checked = kidsFilter,
+        ) { s.app.setKidsFilter(it) }
+        KidsToggleRow(
+            title = "夜间静默 21:30–06:30",
+            hint = if (kidsQuiet) "夜里亲子对话只答一句晚安，不走模型" else "已关：亲子对话夜间照常走模型",
+            checked = kidsQuiet,
+        ) { s.app.setKidsQuiet(it) }
+        Text(
+            "出网说明：保养工单、寻车分享这些要出网的请求，跟随上面的家长隐私档，没有单独的开关",
+            style = Type.Caption,
+            color = Ink.TextLow,
+            modifier = Modifier.padding(top = Grid.x4),
+        )
+    }
+}
+
+/**
+ * 家长管控那一枚开关。和 [Tabs] 里的 ToggleRow 同一版式（行可点 + 右侧 Switch），
+ * 但这张卡里说明文字更长，行高与折行按这里自己的长文排 —— 不共享是为了不把
+ * 「我的」页的行距口径硬搬进隐私卡。
+ */
+@Composable
+private fun KidsToggleRow(title: String, hint: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onChange(!checked) }
+            .defaultMinSize(minHeight = 48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = Grid.x12)) {
+            Text(title, style = Type.Body)
+            Text(hint, style = Type.Caption, color = Ink.TextLow)
+        }
+        // Switch 自带 onCheckedChange 会自己消费点击，不会冒泡到行的 clickable —— 不双触发
+        Switch(checked = checked, onCheckedChange = onChange)
     }
 }
 
