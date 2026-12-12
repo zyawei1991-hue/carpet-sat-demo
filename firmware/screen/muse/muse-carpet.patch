@@ -2384,6 +2384,145 @@ index 66a02a3..00a3b89 100644
      if (esp_lv_adapter_init(&adapter_cfg) != ESP_OK) {
          return NULL;
      }
+diff --git a/esp32/components/muse/boards/muse_lcd_bands.c b/esp32/components/muse/boards/muse_lcd_bands.c
+index 52589d2..214a833 100644
+--- a/esp32/components/muse/boards/muse_lcd_bands.c
++++ b/esp32/components/muse/boards/muse_lcd_bands.c
+@@ -77,6 +77,13 @@ static int64_t s_band_start, s_band_fall, s_band_p, s_band_scan;
+ static int s_band_y1, s_band_y2;
+ static size_t s_band_bytes;
+ 
++/* Bench probe (muse_lcd_bands_mark): one render pass split at the cycle's
++ * end into pre-decode + draw (incl. the refresh timer's wait) + TE holds +
++ * wire. Unlocked on purpose; a bench probe doesn't need a lock. */
++static int64_t s_mark_us, s_mark_pre, s_mark_sum, s_mark_hold;
++static uint32_t s_mark_n;
++static int64_t s_hold_us;                /* TE hold delays, te_hold, since boot */
++
+ /* A piece has gone, or failed to; true if it was the band's last. */
+ static bool IRAM_ATTR chunk_done(void)
+ {
+@@ -243,6 +250,7 @@ static void te_hold(te_stats_t *st, int y1, int y2, int64_t w, int spread)
+         if (d == 0 || d >= 2 * p) {
+             return;   /* clear now, or never */
+         }
++        s_hold_us += d;
+         vTaskDelay(pdMS_TO_TICKS((d + 999) / 1000));   /* then check again */
+         st->held += tries == 0;
+     }
+@@ -268,27 +276,39 @@ static void te_done(te_stats_t *st, int y1, int y2, int64_t t0, int64_t w, int64
+  * Bands of one refresh go out one at a time as LVGL draws them, so a band
+  * boundary can still show for a refresh: each band is whole, though.
+  */
+-static void te_band(int y1, int y2, size_t bytes)
++/*
++ * Accounts for the band whose pieces have all gone (its stats, the wire-pace
++ * line), if one is pending. Idempotent: clears s_band_bytes as it goes. The
++ * cycle's last band would otherwise wait for the next band to be accounted,
++ * which never comes when the flush cycle ends (send_bands' end marker).
++ */
++static void band_close(void)
+ {
+-    if (s_band_bytes) {
+-        int64_t w = s_band_end - s_band_start;
+-        if (w > 0) {
+-            if (s_band_p) {
+-                te_done(&s_te_ui, s_band_y1, s_band_y2, s_band_start, w, s_band_fall, s_band_p, s_band_scan);
+-            }
+-            float kb = s_band_bytes / 1024.0f, us = (float)w, a = s_mean_kb ? 1 / 16.0f : 1;
+-            s_mean_kb += a * (kb - s_mean_kb);
+-            s_mean_us += a * (us - s_mean_us);
+-            s_var_kb += a * ((kb - s_mean_kb) * (kb - s_mean_kb) - s_var_kb);
+-            s_cov += a * ((kb - s_mean_kb) * (us - s_mean_us) - s_cov);
+-            float slope = s_var_kb > 0.01f ? s_cov / s_var_kb : s_mean_us / s_mean_kb;
+-            slope = slope > 1 ? slope : 1;
+-            float fixed = s_mean_us - slope * s_mean_kb;
+-            s_fixed_us = fixed > 0 ? (int64_t)fixed : 0;
+-            s_ns_per_kb = (int64_t)(slope * 1000);
++    if (!s_band_bytes) {
++        return;
++    }
++    int64_t w = s_band_end - s_band_start;
++    if (w > 0) {
++        if (s_band_p) {
++            te_done(&s_te_ui, s_band_y1, s_band_y2, s_band_start, w, s_band_fall, s_band_p, s_band_scan);
+         }
+-        s_band_bytes = 0;
++        float kb = s_band_bytes / 1024.0f, us = (float)w, a = s_mean_kb ? 1 / 16.0f : 1;
++        s_mean_kb += a * (kb - s_mean_kb);
++        s_mean_us += a * (us - s_mean_us);
++        s_var_kb += a * ((kb - s_mean_kb) * (kb - s_mean_kb) - s_var_kb);
++        s_cov += a * ((kb - s_mean_kb) * (us - s_mean_us) - s_cov);
++        float slope = s_var_kb > 0.01f ? s_cov / s_var_kb : s_mean_us / s_mean_kb;
++        slope = slope > 1 ? slope : 1;
++        float fixed = s_mean_us - slope * s_mean_kb;
++        s_fixed_us = fixed > 0 ? (int64_t)fixed : 0;
++        s_ns_per_kb = (int64_t)(slope * 1000);
+     }
++    s_band_bytes = 0;
++}
++
++static void te_band(int y1, int y2, size_t bytes)
++{
++    band_close();
+     if (!s_te_on) {
+         return;
+     }
+@@ -302,6 +322,15 @@ static void te_band(int y1, int y2, size_t bytes)
+     s_band_bytes = bytes;
+ }
+ 
++void muse_lcd_bands_mark(int64_t pre_decode_us)
++{
++    s_mark_pre = pre_decode_us;
++    s_mark_us = esp_timer_get_time();
++    s_mark_n = s_te_ui.n;
++    s_mark_sum = s_te_ui.sum_us;
++    s_mark_hold = s_hold_us;
++}
++
+ /*
+  * The panel's draw waits for the piece before to finish, so each piece is
+  * copied while the one before is on the wire. Even row counts keep every
+@@ -315,6 +344,20 @@ static void send_bands(void *arg)
+     for (;;) {
+         xQueueReceive(s_bands, &b, portMAX_DELAY);
+         if (!b.data) {
++            band_close();   /* the cycle's last band would otherwise wait for a next band */
++            if (s_mark_us) {
++                int64_t now = esp_timer_get_time();
++                int64_t wire = s_te_ui.sum_us - s_mark_sum;
++                int64_t hold = s_hold_us - s_mark_hold;
++                uint32_t bands = s_te_ui.n - s_mark_n;
++                int64_t total = now - s_mark_us;
++                if (bands) {
++                    ESP_LOGI(TAG, "perf: flip pre-decode %lld us + draw %lld us + TE hold %lld us + "
++                             "wire %lld us (%u band) = %lld us total", s_mark_pre, total - hold - wire,
++                             hold, wire, (unsigned)bands, total);
++                }
++                s_mark_us = 0;
++            }
+             wire_idle(0);
+             s_call(s_call_arg);
+             xSemaphoreGive(s_call_done);
+diff --git a/esp32/components/muse/boards/muse_lcd_bands.h b/esp32/components/muse/boards/muse_lcd_bands.h
+index d8102ef..dde09b7 100644
+--- a/esp32/components/muse/boards/muse_lcd_bands.h
++++ b/esp32/components/muse/boards/muse_lcd_bands.h
+@@ -82,3 +82,13 @@ void muse_lcd_bands_set_te(int gpio);
+ void muse_lcd_bands_set_gap(int x, int y);
+ typedef void (*muse_lcd_fill_fn)(uint8_t *dst, int stride, int row, int rows, void *arg);
+ void muse_lcd_bands_frame(int x1, int y1, int x2, int y2, int rows, muse_lcd_fill_fn fill, void *arg);
++
++/*
++ * Bench-only probe (2026-12-12 圆屏卡顿拆账): notes the start of one photo
++ * flip's render pass, pre_decode_us being the synchronous pre-decode already
++ * spent. When the flush cycle that follows ends, one line is logged splitting
++ * the pass into pre-decode + draw (incl. the refresh timer's wait) + TE holds
++ * + wire. The cross-task reads are unlocked on purpose; a bench probe doesn't
++ * need a lock. Only one mark is kept: a new mark overwrites the old.
++ */
++void muse_lcd_bands_mark(int64_t pre_decode_us);
 diff --git a/esp32/components/muse/carpet/carpet_audio.c b/esp32/components/muse/carpet/carpet_audio.c
 new file mode 100644
 index 0000000..fe28e5a
@@ -13004,10 +13143,10 @@ index 0000000..a5026ef
 +void carpet_nav_dump(void);
 diff --git a/esp32/components/muse/carpet/carpet_page.c b/esp32/components/muse/carpet/carpet_page.c
 new file mode 100644
-index 0000000..cb1ecd3
+index 0000000..a291c04
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_page.c
-@@ -0,0 +1,2695 @@
+@@ -0,0 +1,2700 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -13045,6 +13184,7 @@ index 0000000..cb1ecd3
 +#include "esp_jpeg_dec.h"        /* 小屏相册预解码：TJPGD 流式解码上压运行时缩放会整帧画黑 */
 +#include "muse_ui.h"
 +#include "muse_mem.h"
++#include "boards/muse_lcd_bands.h"   /* muse_lcd_bands_mark：相册翻页拆账行（bench 探针） */
 +#include "muse_pixel.h"
 +#include "muse_settings.h"
 +#include "muse_settings_ui.h"    /* muse_settings_ui_in_subpage()：设置具体项打开时横划不切页 */
@@ -14817,6 +14957,7 @@ index 0000000..cb1ecd3
 + * 要先填 dsc 头。扫不出宽高的坏图不上屏，留一行日志，不画半张。 */
 +static void photo_show(int idx)
 +{
++    int64_t t0 = esp_timer_get_time();   /* bench 探针：预解码段（取字节+扫宽高+整帧解） */
 +    size_t n = 0;
 +    const uint8_t *bytes = carpet_photo_acquire(idx, &n);
 +    if (!bytes || n == 0) return;
@@ -14879,6 +15020,9 @@ index 0000000..cb1ecd3
 +        s_photo_dsc.data_size = (uint32_t)n;
 +        s_photo_dsc.data = bytes;
 +    }
++    /* bench 探针（12-12 卡顿拆账）：预解码段在此收口，flush 周期收尾由
++     * lcd_bands 打「perf: flip」拆账行（绘制/TE 等待/走线），见 muse_lcd_bands.h。 */
++    muse_lcd_bands_mark(esp_timer_get_time() - t0);
 +    lv_image_set_src(s_photo_img, &s_photo_dsc);
 +    carpet_photo_commit();   /* 源已换：同 id 替换挂着的旧字节（zombie）此刻放，见 carpet_photo.h */
 +    lv_image_set_scale(s_photo_img, scale);
