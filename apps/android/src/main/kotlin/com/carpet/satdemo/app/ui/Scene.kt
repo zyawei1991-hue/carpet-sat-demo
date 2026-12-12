@@ -199,10 +199,10 @@ class CardScope(val app: AppRuntime, val status: DemoRuntime.Status) {
     /** 家长设置的隐私档。生效档 = 这个和场景底座档取更严（[PrivacyTier.effective]） */
     val privacyChoice: StateFlow<PrivacyTier> = app.privacyChoice
 
-    /** 设备台账。设备中心那张卡读它，切场景/切 Tab 都不会让一台设备消失 */
+    /** 设备台账。「我的设备」卡读它，切场景/切 Tab 都不会让一台设备消失 */
     val devices: StateFlow<List<Device>> = app.devices
 
-    /** 全局开关位。设备中心那张卡的「允许圆屏接入」读它 */
+    /** 全局开关位。「我的设备」卡的「允许圆屏接入」读它 */
     val flags: StateFlow<AppRuntime.Flags> = app.flags
 
     /**

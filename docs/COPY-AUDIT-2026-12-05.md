@@ -135,3 +135,33 @@
 - 改前逐一 grep 测试目录，被钉字符串全部保留原样或含钉住子串：NavAndPhotoLabelsTest（导航/推图/钥匙各支）、DoorCommandTest、DigitalKeyActionTest、MaintStoreTest、MapStageModeTest（静态底图/能拖能缩/由高德服务器返回等）、MapStageRenderTest、AnswerMoodTest（"在线/离线"关键词判脸不受影响）、UiCopyRedLineTest。
 - 卡片注册表 title 改动（链路→通信状态）不触碰任何测试（只按 key 断言）；UiCopyRedLineTest 的"Scene 引用 key 都在注册表"不受影响。
 - 版本已顺延 1.29.38 → **1.29.39**（versionCode 129390）。
+
+## 十三、增量审计 · 12-12（1.29.39 之后新增界面的文案/交互复查，对应台账 reczz28hX2DIyCqk）
+
+范围：git diff 8b254d3..HEAD 的 ui/ 新增用户可见字符串 148 条 + 新组件 6 组（HelpTip/KidsToggleRow/FamilyChatFab/VehicleSectionTabs/LeaveBehindAlarmBar/EngButton），按本文档四类（冗/懂/反/叫）重放。
+
+**修掉的（3 处用户可见 + 4 处注释口径）：**
+
+| 位置 | 原文 | 类型 | 改法 |
+|---|---|---|---|
+| HomeShell 离线指路 | "去设备中心查编号和开关" | 叫 | 1.29.53 #8 已把「设备与底座」改名「我的设备」，"设备中心"这个词全 App 已不存在 → 改「去『我的 → 我的设备』查编号和开关」。**核实注（12-12 复查时发现）**：12-06 任务书 A 之后首页=对话页（CarpetRoot 的 Tab.Home 挂 ChatShell），HomeShell 在生产代码里已无调用点，这两条属死代码留档，改口只为防它哪天被复用时把旧词带回来；活的离线口径（ChatShell StripLine、DockCard）本就是「我的设备」，无需改 |
+| HomeShell 离线按钮 | GhostAction"去设备中心" | 叫 | 同上 → "去我的设备"（跳 Tab.Me 不变）。死代码留档，同上注 |
+| CarpetRoot 断联告警条副行 | 48 字两句连排（米数+秒数+建议挤一行 caption） | 反 | 告警面拆两行：事实行「你已离开停车点 X 米，它 N 秒前就断了。」+ 建议行「车里若留了孩子或宠物，请回去确认」（建议行加粗）；长设备名真机不再折三行裁尾 |
+| 注释口径 4 处 | Scene.kt/SceneCards.kt/AppRuntime.kt 里"设备中心那张卡""归设备中心" | — | 注释同步改「我的设备」，防下次按注释找错卡 |
+
+**复查通过（不改）的判例：**
+
+- 相位词表：新界面未引入新叫法；ScreenMirror.satPhaseCn 仍按十一节判例保留（固件仿真表）。
+- 家长管控两开关（1.29.58）：行文案短句、翻面有提示行、点击写偏好有测试钉住。
+- 断联告警主行「断联提醒：XX 没跟着你走」与通知栏同源（LeaveBehindNotifier），口径一致；"车里若留了孩子或宠物，请回去确认"是 §6.1 红线内的条件式（不冒充"孩子还在车里"）。
+- TK8 工程段两条 caption（"台账 N 项（落盘 filesDir/vitals.json）"等）：工程模式受众=调试者，豁免人话化。
+- 保养判据注（60 字）：诚实口径判例（说清按什么算），与 12-05 第四节同款保留。
+- 亲子页快捷问句、地图入口卡、搜索框占位（"想去哪儿？路名 / 小区 / 门店"）：短句口语，通过。
+- 新增可点元素抽查无空挂 onClick；KidsToggleRow/FamilyChatFab/HelpTip 反馈形态完整。
+- 「演示模式（卫星等待缩到几分钟）」在工程模式内（1.29.53 #10 移入），用户面已不可见。
+
+版本随增量修顺延 1.29.58 → **1.29.59**（versionCode 129590）。
+
+测试钉法（CopyIncrementAuditTest，2 例）：① 改名防复发钉挂「我的」Tab 活页面
+（「我的设备」卡名 + 「配对新圆屏」入口在场，旧词「设备中心」全树禁现）——
+HomeShell 是死代码，钉它称不出活文案；② 告警条两行拆分（事实行/建议行各自独立存在）。

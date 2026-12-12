@@ -1033,7 +1033,7 @@ class AppRuntime(
         val simulatedOffline: Boolean = false,
         val noPassWindow: Boolean = false,
         val gt1005Offline: Boolean = false,
-        /** 全局开关位。设备中心那张卡的「允许圆屏接入」读它 */
+        /** 全局开关位。「我的设备」卡的「允许圆屏接入」读它 */
         val acceptScreens: Boolean = true,
         val demoMode: Boolean = false,
         /** 工程模式页开着（产品界面被整体换掉） */
@@ -1116,7 +1116,7 @@ class AppRuntime(
     /**
      * 底部导航停在哪一页。放在这里而不是 Composable 里，是为了转屏之后回到原来那一页。
      * **导航收敛（原任务 #7）**：页面间跳转只许走 [openTab]，不许散写 `setTab(3)` ——
-     * 底栏重排一次，魔法数字就会把"去设备中心"送错页。
+     * 底栏重排一次，魔法数字就会把「去我的设备」送错页。
      */
     enum class Tab { Home, Vehicle, Family, Me }
 
@@ -2987,6 +2987,14 @@ class AppRuntime(
 
     private val _leaveBehindAlarm = MutableStateFlow<LeaveBehindAlarm?>(null)
     val leaveBehindAlarm: StateFlow<LeaveBehindAlarm?> = _leaveBehindAlarm
+
+    /**
+     * 测试专用：直接摆一条告警（绕过守护链路 60 秒判定）。UI 测试要称的是
+     * 「告警条长什么样、两行拆没拆」，不是判定本身 —— 那是 core LeaveBehindWatchTest 的事。
+     */
+    fun simulateLeaveBehindAlarmForTest(device: String, awayM: Long, heldMs: Long) {
+        _leaveBehindAlarm.value = LeaveBehindAlarm(device, awayM, heldMs, System.currentTimeMillis())
+    }
 
     /** 通知权限有没有批。真值来自 [DemoGuardService] 同款 ContextCompat 判定；没批时开关旁要写明后果 */
     val notificationsGranted: Boolean

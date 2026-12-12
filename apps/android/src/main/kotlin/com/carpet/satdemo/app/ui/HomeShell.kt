@@ -288,19 +288,19 @@ private fun PetCard(
         )
 
         // 离线的下一步在这里说完，不再单开一卡：来过没握上手是编号/开关的事，
-        // 一条 TCP 都没到过是网络的事；怎么配（热点、路由器、AP 隔离）归设备中心
+        // 一条 TCP 都没到过是网络的事；怎么配（热点、路由器、AP 隔离）归「我的设备」
         if (!online) {
             Text(
                 when {
                     st.serverError != null -> "服务没启动：重启 App 再试"
-                    st.attempts > 0 -> "$called 连过 ${st.attempts} 次没成功，去设备中心查编号和开关"
+                    st.attempts > 0 -> "$called 连过 ${st.attempts} 次没成功，去「我的 → 我的设备」查编号和开关"
                     else -> "还没连上$called：去「我的 → 我的设备」配对"
                 },
                 style = Type.Body,
                 color = Ink.TextMid,
                 modifier = Modifier.announceChange(),
             )
-            GhostAction("去设备中心") { onManage() }
+            GhostAction("去我的设备") { onManage() }
         }
 
         // 模型没答上来的**具体原因**要摆出来，而不是让车主对着"未接模型"猜

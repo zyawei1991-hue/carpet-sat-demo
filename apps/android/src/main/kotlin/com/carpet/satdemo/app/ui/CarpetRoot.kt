@@ -352,10 +352,14 @@ private fun LeaveBehindAlarmBar(app: AppRuntime) {
                     "断联提醒：${a.device} 没跟着你走",
                     style = Type.Body.copy(fontWeight = FontWeight.SemiBold, color = Ink.Alert),
                 )
+                // 事实和建议分两行：挤在一行 caption 里，长设备名真机上会折成三行，最后半句被裁
                 Text(
-                    "你已离开停车点 ${a.awayM} 米，它 ${a.heldMs / 1000} 秒前就断了。" +
-                        "车里若留了孩子或宠物，请回去确认",
+                    "你已离开停车点 ${a.awayM} 米，它 ${a.heldMs / 1000} 秒前就断了。",
                     style = Type.Caption.copy(color = Ink.Alert),
+                )
+                Text(
+                    "车里若留了孩子或宠物，请回去确认",
+                    style = Type.Caption.copy(color = Ink.Alert, fontWeight = FontWeight.SemiBold),
                 )
             }
         }
