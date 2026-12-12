@@ -49,6 +49,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.carpet.satdemo.app.AppRuntime
+import com.carpet.satdemo.app.PhotoOutcome
+import com.carpet.satdemo.app.PhotoReport
 import com.carpet.satdemo.app.ScreenVoice
 import com.carpet.satdemo.app.VoiceTone
 import com.carpet.satdemo.core.ai.ReplySource
@@ -777,6 +779,8 @@ internal fun Bubble(app: AppRuntime, line: Turn, modelConfigured: Boolean) {
             // 消息管理页·会话化第一步（owner 12-12 定稿 B 版）：卫星消息自己发的这一条，
             // 气泡下挂发送状态，没交出去的给「重发」。普通对话轮的 turnId 不带 satmsg- 前缀，不受影响
             if (mine && line.turnId.startsWith("satmsg-")) SatSendStatus(app, line)
+            // 第二批：推图的消息挂两格（写进通道 / 屏报相册页），不给单条重发 —— 口径见 SatPhotoStatus
+            if (mine && line.turnId.startsWith("satphoto-")) SatPhotoStatus(app, line)
             // 评审 #1（12-11）：回答涉及位置/天气时在气泡里跟一张小卡 ——
             // owner 原话"用户问附近哪里能换轮胎……把商户的位置以卡片的形式展示出来，
             // 点击该位置可以一键导航"。点卡开全屏地图页（那才是能点能拖的导航），
@@ -875,6 +879,76 @@ private fun satBadgeTone(p: DemoEngine.PresetSend?): Color = when {
     p.stage == DemoEngine.PresetStage.InPhoneQueue -> Ink.Wait
     p.stage == DemoEngine.PresetStage.HandedToTerminal -> Ink.TextMid
     else -> Ink.Sat
+}
+
+/**
+ * 照片气泡下的两格（消息管理页·会话化第二批，owner 定稿：照片分「写进通道」「屏报相册页」）。
+ *
+ * 两格必须分开念，不许并成一句"已推"（PhotoPush.kt 的契约原话）：`photo_chunk` 这一层**不 ack**，
+ * 写进发送通道 ≠ 屏画出来了；只有屏自己报了相册页，才算"屏上那张是它"。
+ * 挂的是台账现查 + 屏报页的活值，[PAGE_WAIT_MS] 的等待尺与 Tabs.albumPushLine 同一把。
+ *
+ * 不给「重发这条」：照片的重发是相册卡「重推最近这几张」的**批**语义（≤3 张、只存推成过的），
+ * 单条气泡没有可复推的那一张（URI 早失效），挂个假按钮比不挂更坏。没走成的那一格指路过去。
+ */
+@Composable
+private fun SatPhotoStatus(app: AppRuntime, line: Turn) {
+    val log by app.photoLog.collectAsState()
+    val st by app.status.collectAsState()
+    // turnId = satphoto-<台账id>-<落账毫秒>。复合键的理由同 satmsg：进程重启后序号会从 1 重来
+    val tail = line.turnId.removePrefix("satphoto-").split('-')
+    val id = tail.getOrNull(0)?.toIntOrNull() ?: -1
+    val ts = tail.getOrNull(1)?.toLongOrNull()
+    val r = log.firstOrNull { it.id == id && it.tsMs == ts }
+    val called = app.petCalled()
+    val pageTone = when {
+        r?.outcome != PhotoOutcome.pushed -> Ink.TextLow
+        st.screenPage == ScreenPage.photo -> Ink.Sat
+        System.currentTimeMillis() - (r?.tsMs ?: 0L) < PAGE_WAIT_MS -> Ink.TextLow
+        else -> Ink.Wait
+    }
+    Column(modifier = Modifier.testTag("bubble-photo-status"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+            photoCellChannel(r),
+            style = Type.Caption,
+            color = if (r?.outcome == PhotoOutcome.pushed) Ink.TextMid else Ink.Wait,
+            modifier = Modifier.announceChange(),
+        )
+        Text(
+            photoCellPage(r, st.screenPage, System.currentTimeMillis(), called),
+            style = Type.Caption,
+            color = pageTone,
+            modifier = Modifier.announceChange(),
+        )
+    }
+}
+
+/**
+ * 第一格「写进通道」：每支因一句话带下一步，尺子是 [PhotoOutcome] 的注释（同 albumPushLine，
+ * 拆成两格念）。r=null = 这条翻出推图台账（8 条封顶）或换过进程：明说不追，不编过期档位。
+ */
+internal fun photoCellChannel(r: PhotoReport?): String = when {
+    r == null -> "写进通道：这条已翻出推图台账，不再追"
+    r.outcome == PhotoOutcome.pushed -> "写进通道：${r.writtenTo} 台屏（这层不 ack，写上 ≠ 画上）"
+    r.outcome == PhotoOutcome.notWritten -> "写进通道：${r.frames} 帧一块屏都没写进去，去相册卡「重推最近这几张」"
+    r.outcome == PhotoOutcome.notConnected -> "写进通道：圆屏没连上，这次没推出去"
+    r.outcome == PhotoOutcome.firmwareTooOld -> "写进通道：屏固件只到 v${r.version}，收图要 v3 以上"
+    r.outcome == PhotoOutcome.tooBig -> "写进通道：这张压完还是太大，屏一次放不下"
+    r.outcome == PhotoOutcome.unreadable -> "写进通道：这张读不出来（可能是云端相册没下载的）"
+    else -> "写进通道：推送失败（${r.detail ?: "原因未知"}）"
+}
+
+/**
+ * 第二格「屏报相册页」：读的是屏**现在**报的页，是活值不是历史 —— 所以刚推完的等待窗内
+ * 说"切页中"，过窗仍没报才说"没报"（防忧过提前，albumPushLine 同一条 [PAGE_WAIT_MS] 尺）。
+ * 上一格没走成时这一格谈不上，明说不硬凑。
+ */
+internal fun photoCellPage(r: PhotoReport?, page: ScreenPage?, nowMs: Long, called: String): String = when {
+    r == null -> "屏报相册页：账上没这条，不追"
+    r.outcome != PhotoOutcome.pushed -> "屏报相册页：还没到这一格（先解决写进通道）"
+    page == ScreenPage.photo -> "$called 报了相册页，正在看这张"
+    nowMs - r.tsMs < PAGE_WAIT_MS -> "屏报相册页：等 $called 切页中（刚推完这一两秒）"
+    else -> "$called 没报相册页：可能固件旧于 11-27，或屏那边没画"
 }
 
 /**

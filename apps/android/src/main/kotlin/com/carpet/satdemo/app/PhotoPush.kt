@@ -12,6 +12,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -61,6 +62,10 @@ data class PhotoReport(
     /** 每一帧都写进了发送通道的屏有几台（这一层不 ack，写进 ≠ 画上）。pushed 必 >0，notWritten 必 =0 */
     val writtenTo: Int = 0,
     val tsMs: Long,
+    /** 台账键（消息管理页·会话化第二批）：气泡 turnId 挂 "satphoto-id-ts"，查这两格用 */
+    val id: Int = 0,
+    /** 这条是「重推最近几张」那把按钮发的批次，不是新选的一张 —— 气泡措辞要分得开 */
+    val repush: Boolean = false,
 )
 
 /**
@@ -93,6 +98,24 @@ class PhotoPush(
     /** 最近一次推图的结果，相册卡直接读它 —— 失败原因必须在页面上分得出来，不许只剩"没反应" */
     private val _last = MutableStateFlow<PhotoReport?>(null)
     val last: StateFlow<PhotoReport?> = _last
+
+    /**
+     * 推图台账（消息管理页·会话化第二批）：新的在前，最多 8 条。相册卡读 [last] 那一格，
+     * 会话气泡按 turnId 里的 id+ts 查这本 —— 只靠 last，第二次推图会把第一张气泡的两格顶掉。
+     * 8 条的理由和预设台账同一句：演示一场翻不出这么多，再多就是让老气泡挂过期状态还不承认。
+     */
+    private val _log = MutableStateFlow<List<PhotoReport>>(emptyList())
+    /** 取名 entries 而非 log：构造参数 [log] 已是那条日志回调，撞名编不过 */
+    val entries: StateFlow<List<PhotoReport>> = _log
+    private var seq = 0
+
+    /** 所有结果的唯一落点：盖台账号、顶 last、进台账。worker 线程和调用线程都会走这 */
+    private fun emit(base: PhotoReport): PhotoReport {
+        val e = synchronized(this) { base.copy(id = ++seq) }
+        _last.value = e
+        _log.update { (listOf(e) + it).take(PHOTO_LOG_MAX) }
+        return e
+    }
 
     /** 屏上有没有人在（至少一条 v3 连接）。没有就白压一遍 JPEG */
     fun screenReady(): Boolean {
@@ -165,7 +188,7 @@ class PhotoPush(
         val live = server()
         val ver = live?.negotiatedVersion ?: 0
         if (live == null || ver < 3 || !live.audioReady) {
-            _last.value = PhotoReport(if (ver == 0) PhotoOutcome.notConnected else PhotoOutcome.firmwareTooOld, version = ver, tsMs = System.currentTimeMillis())
+            emit(PhotoReport(if (ver == 0) PhotoOutcome.notConnected else PhotoOutcome.firmwareTooOld, version = ver, tsMs = System.currentTimeMillis(), repush = true))
             log(if (ver == 0) "圆屏还没连上，重推不了；连上后再点一次" else "圆屏协议只有 v$ver，收图要 v3 以上固件，重推没走")
             return false
         }
@@ -179,10 +202,10 @@ class PhotoPush(
                 bytes += jpeg.size
                 if ((server()?.broadcast(fs) ?: 0) > 0) ok++
             }
-            _last.value = PhotoReport(
+            emit(PhotoReport(
                 if (ok > 0) PhotoOutcome.pushed else PhotoOutcome.notWritten,
-                frames = frames, bytes = bytes, version = ver, writtenTo = ok, tsMs = System.currentTimeMillis(),
-            )
+                frames = frames, bytes = bytes, version = ver, writtenTo = ok, tsMs = System.currentTimeMillis(), repush = true,
+            ))
             log(if (ok > 0) "重推 $ok/${snapshot.size} 张，帧都写进了发送通道（这层不 ack，屏上有没有再看屏报的那一页）" else "重推没写进去：$frames 帧 0 台连接可写")
         }
         return true
@@ -198,12 +221,12 @@ class PhotoPush(
         val ver = live?.negotiatedVersion ?: 0
         if (live == null || ver < 3) {
             // 谈到的版本摆出来：v0=没连上（去配对），v1/v2=连着但固件不带收图（去刷 11-27 之后固件）
-            _last.value = PhotoReport(if (ver == 0) PhotoOutcome.notConnected else PhotoOutcome.firmwareTooOld, version = ver, tsMs = System.currentTimeMillis())
+            emit(PhotoReport(if (ver == 0) PhotoOutcome.notConnected else PhotoOutcome.firmwareTooOld, version = ver, tsMs = System.currentTimeMillis()))
             log(if (ver == 0) "圆屏还没连上，照片没推；连上后再试一次" else "圆屏协议只有 v$ver，收图要 v3 以上固件，照片没推")
             return false
         }
         if (!live.audioReady) {
-            _last.value = PhotoReport(PhotoOutcome.notConnected, version = ver, tsMs = System.currentTimeMillis())
+            emit(PhotoReport(PhotoOutcome.notConnected, version = ver, tsMs = System.currentTimeMillis()))
             log("连接还没握手完（v$ver 但通道未就绪），照片没推；稍后再试")
             return false
         }
@@ -211,27 +234,27 @@ class PhotoPush(
             try {
                 val jpeg = compress(context, uri)
                 if (jpeg == null) {
-                    _last.value = PhotoReport(PhotoOutcome.unreadable, tsMs = System.currentTimeMillis())
+                    emit(PhotoReport(PhotoOutcome.unreadable, tsMs = System.currentTimeMillis()))
                     log("这张照片读不出来（可能是云端相册的），换一张本地的")
                     return@execute
                 }
                 val frames = PhotoChunks.commands("p-${UUID.randomUUID()}", jpeg, System.currentTimeMillis())
                 if (frames.isEmpty()) {
-                    _last.value = PhotoReport(PhotoOutcome.tooBig, bytes = jpeg.size, tsMs = System.currentTimeMillis())
+                    emit(PhotoReport(PhotoOutcome.tooBig, bytes = jpeg.size, tsMs = System.currentTimeMillis()))
                     log("这张照片太大了，圆屏一次放不下；换一张小点的试试")
                     return@execute
                 }
                 val written = server()?.broadcast(frames) ?: 0
                 if (written == 0) {
-                    _last.value = PhotoReport(PhotoOutcome.notWritten, frames = frames.size, bytes = jpeg.size, version = ver, tsMs = System.currentTimeMillis())
+                    emit(PhotoReport(PhotoOutcome.notWritten, frames = frames.size, bytes = jpeg.size, version = ver, tsMs = System.currentTimeMillis()))
                     log("${frames.size} 帧一块屏都没写进去（连接在，当下不可写）—— 多半刚掉，重连后点「重推最近这几张」")
                 } else {
                     remember(jpeg)
-                    _last.value = PhotoReport(PhotoOutcome.pushed, frames = frames.size, bytes = jpeg.size, version = ver, writtenTo = written, tsMs = System.currentTimeMillis())
+                    emit(PhotoReport(PhotoOutcome.pushed, frames = frames.size, bytes = jpeg.size, version = ver, writtenTo = written, tsMs = System.currentTimeMillis()))
                     log("照片写进了 $written 台屏的发送通道（这层不 ack，屏上有没有看屏报的那一页）")
                 }
             } catch (e: Exception) {
-                _last.value = PhotoReport(PhotoOutcome.failed, detail = e.message ?: e.javaClass.simpleName, tsMs = System.currentTimeMillis())
+                emit(PhotoReport(PhotoOutcome.failed, detail = e.message ?: e.javaClass.simpleName, tsMs = System.currentTimeMillis()))
                 log("推图失败：${e.message ?: e.javaClass.simpleName}")
             }
         }
@@ -285,5 +308,23 @@ class PhotoPush(
         val x = (w - size) / 2
         val y = (h - size) / 2
         return Bitmap.createBitmap(scaled, x, y, size, size)
+    }
+}
+
+/** 推图台账封底条数（会话气泡回查用），口径同 DemoEngine.PRESET_LOG_MAX */
+private const val PHOTO_LOG_MAX = 8
+
+/**
+ * 会话气泡正文（消息管理页·会话化第二批）：只陈述"这一条是什么、多大"，
+ * 成败两格挂气泡下面（[PhotoOutcome] 口径同 albumPushLine，写进≠画上、屏报才算到）。
+ * 帧数/字节按台账现值写，没走成的（事前被挡或帧数为 0）不摆"0 帧成功"的假账。
+ */
+fun photoBubbleText(r: PhotoReport): String {
+    val kb = (r.bytes + 1023) / 1024
+    return when {
+        r.repush && r.frames > 0 -> "重推最近照片（${r.frames} 帧 · 约 $kb KB）"
+        r.repush -> "重推最近照片（没走成）"
+        r.frames > 0 -> "给圆屏推了一张照片（${r.frames} 帧 · 约 $kb KB）"
+        else -> "推了一张照片没走成（原因见下）"
     }
 }

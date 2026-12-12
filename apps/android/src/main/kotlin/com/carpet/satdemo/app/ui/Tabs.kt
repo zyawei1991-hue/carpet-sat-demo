@@ -625,7 +625,8 @@ internal fun albumPushLine(
     }
 }
 
-private const val PAGE_WAIT_MS = 20_000L
+// 会话化第二批：照片气泡的"屏报相册页"那格用同一把尺（HomeShell 同包），改这里两处一起动
+internal const val PAGE_WAIT_MS = 20_000L
 
 @Composable
 private fun AlbumPushCard(app: AppRuntime, acceptScreens: Boolean, petName: String) {

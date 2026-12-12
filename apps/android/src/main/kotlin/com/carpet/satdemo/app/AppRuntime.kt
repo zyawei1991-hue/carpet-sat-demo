@@ -2127,6 +2127,9 @@ class AppRuntime(
     /** 相册卡读的推图结果（每支因可分辨，见 [PhotoReport]） */
     val photoReport: StateFlow<PhotoReport?> get() = photoPush.last
 
+    /** 推图台账（新的在前，8 条封顶）。会话气泡的两格从这里按 id+ts 现查 */
+    val photoLog: StateFlow<List<PhotoReport>> get() = photoPush.entries
+
     /** 本机内存里留着的最近几张（屏断电相册就空了，靠这一份补回去） */
     val recentPhotoCount: Int get() = photoPush.recentCount
 
@@ -2166,6 +2169,8 @@ class AppRuntime(
     /** 屏进导航页已补发过一次路线几何：离开页面才复位，防止 1Hz 状态流把形状帧糊成刷屏 */
     private var navShapeRepushedOnPage: Boolean = false
     private var pendingAlbumPick: android.net.Uri? = null
+    /** 已记进会话流的推图台账序号。photoPush 的 last 会被多次 collect 到同一值，靠它去重 */
+    private var photoBubbleSeq = 0
 
     /** 设置页选定的那张照片，屏翻到相册页时自动推 */
     fun setAlbumPick(uri: android.net.Uri?) {
@@ -2181,6 +2186,21 @@ class AppRuntime(
     init {
         scope.launch {
             photoPush.last.collect { r ->
+                // 会话化第二批（owner 定稿 B 版）：每条新落账的推图（含没走成的）往首页对话流
+                // 记一条 Me 轮次，turnId 挂 id+ts 复合键 —— 台账是进程内存的，重启后序号从 1 重来，
+                // 光 id 会撞回灌历史轮次的去重键，把新记录丢掉。两格状态由气泡按这个键现查
+                if (r != null && r.id > photoBubbleSeq) {
+                    photoBubbleSeq = r.id
+                    dialog.log.append(
+                        Turn(
+                            from = TurnFrom.Me,
+                            text = photoBubbleText(r),
+                            source = ReplySource.LocalRule,
+                            skill = "sat.photo",
+                            turnId = "satphoto-" + r.id + "-" + r.tsMs,
+                        ),
+                    )
+                }
                 when (r?.outcome) {
                     PhotoOutcome.pushed -> { autoPushedTo = true; pendingPickPushed = true }
                     PhotoOutcome.notConnected, PhotoOutcome.notWritten -> {
