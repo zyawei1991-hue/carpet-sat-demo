@@ -154,6 +154,11 @@ class DemoRuntime(
         val lastSos: SatResult? = null,
         /** 最近一次预设短语（L3）。null = 这场演示还没发过，卡面要说实话而不是摆个样例 */
         val lastPreset: DemoEngine.PresetSend? = null,
+        /**
+         * 预设消息发送台账（新的在前，[DemoEngine.PRESET_LOG_MAX] 条封底）。
+         * 首页会话气泡按 turnId 里的 id 在这里查状态 —— 只靠上面那一格，第二条会顶掉第一条的状态。
+         */
+        val presetLog: List<DemoEngine.PresetSend> = emptyList(),
         val localIp: String? = null,
         /** 展示端接入点没起来的原因。非空 = 1Hz 在跑但屏连不上，首页必须说实话 */
         val serverError: String? = null,
@@ -567,10 +572,13 @@ class DemoRuntime(
      * 发一条预设短语（L3）。档位那句话和卡面走同一份 [DemoEngine.PresetSend.statusLine] ——
      * 日志里读到的就是用户会看到的（§6.1 红线一），而且每一档都不说"对方收到了"。
      */
-    fun sendPreset(text: String): Job = scope.launch {
+    fun sendPreset(text: String, onSent: (DemoEngine.PresetSend) -> Unit = {}): Job = scope.launch {
         val out = engine.sendPreset(text, nowSec = clockMs() / 1000)
-        _status.value = _status.value.copy(lastPreset = out)
+        _status.value = _status.value.copy(lastPreset = out, presetLog = engine.presetLog)
         log(out.statusLine())
+        // 会话化第一步：App 侧拿回执把这条记进首页对话流（气泡挂 id，状态从台账现查）。
+        // 默认空回调 —— 圆屏/彩排台走同一条发送，不多记一份话
+        onSent(out)
     }
 
     /**
@@ -734,7 +742,8 @@ class DemoRuntime(
         // drain 把攒下的预设片补出去后档位会自己往上走；卡面跟着动，
         // 不然"排在手机上等发送窗口"那行会永远停在那儿骗人
         engine.lastPreset?.let { p ->
-            if (p != _status.value.lastPreset) _status.value = _status.value.copy(lastPreset = p)
+            if (p != _status.value.lastPreset) _status.value =
+                _status.value.copy(lastPreset = p, presetLog = engine.presetLog)
         }
         // 倒计时以厂商星历为准，算不出来才退回模组粗估 —— 这条优先序在 DemoEngine 里，这里只管记一行
         val eph = engine.tickEphemeris()

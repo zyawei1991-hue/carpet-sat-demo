@@ -321,6 +321,11 @@ class DemoEngine(
         val frames: Int,
         val stage: PresetStage,
         val atSec: Long,
+        /**
+         * 发送台账的键（消息管理页·会话化第一步）：首页气泡按 turnId "satmsg-id-发送秒" 回查这一条的档位。
+         * 默认 0 = 不在台账里的调用位（告警帧走同一数据类，但不占预设台账、不进会话）。
+         */
+        val id: Int = 0,
     ) {
         /** 日志和卡面念同一句（§6.1 红线一）。每一档都不许出现"对方收到了/已送达" */
         fun statusLine(): String {
@@ -339,6 +344,19 @@ class DemoEngine(
     var lastPreset: PresetSend? = null
         private set
 
+    /**
+     * 预设消息发送台账（消息管理页·会话化第一步）：**新的在前**，最多 [PRESET_LOG_MAX] 条。
+     * 首页气泡挂的是 turnId，状态从这里按 id 现查 —— 单靠 [lastPreset] 一格，发第二条就把第一条
+     * 的状态顶没了，气泡上的徽标会停在一个不再属于它的档位上。翻出台账的老气泡
+     * 明说"记录已翻出这屏"，不编状态。
+     *
+     * 给出去的是**不可变快照 + volatile 整表替换**：Status 里存的不能是活列表 —— 身份不变内容变，
+     * StateFlow 不发新版本，气泡会停在旧档位；发送在 Default 派发上跑，tick 也碰它，边读边改就是 CME。
+     */
+    val presetLog: List<PresetSend> get() = presetLogList
+    @Volatile private var presetLogList: List<PresetSend> = emptyList()
+    private var presetSeq = 0
+
     /** 上一次预设短语的分片 hex → 是否已交终端。drain 补发时按这张表把档位往上推 */
     private var presetFrames: Map<String, Boolean> = emptyMap()
 
@@ -353,7 +371,9 @@ class DemoEngine(
     suspend fun sendPreset(text: String, nowSec: Long): PresetSend {
         val payload = text.toByteArray(Charsets.UTF_8)
         val out = sendFrames(payload, nowSec, OutboxClass.Message, bookkeep = true)
+            .let { it.copy(id = ++presetSeq) }
         lastPreset = out
+        presetLogList = (listOf(out) + presetLogList).take(PRESET_LOG_MAX)
         return out
     }
 
@@ -425,7 +445,13 @@ class DemoEngine(
         presetFrames = now
         val p = lastPreset ?: return
         if (p.stage == PresetStage.InPhoneQueue && now.values.all { it }) {
-            lastPreset = p.copy(stage = PresetStage.HandedToTerminal)
+            val adv = p.copy(stage = PresetStage.HandedToTerminal)
+            lastPreset = adv
+            // 台账里那条跟着升（整表换，理由同上面台账声明）：气泡查的是台账，
+            // 不是 lastPreset —— 两处不同步就是两个版本的事实
+            if (presetLogList.any { it.id == adv.id }) {
+                presetLogList = presetLogList.map { if (it.id == adv.id) adv else it }
+            }
         }
     }
 
@@ -813,6 +839,9 @@ class DemoEngine(
     companion object {
         /** 补发时每 tick 刷几条。真机上一条 SFQ 要过一次 BLE 写 */
         private const val DRAIN_BURST = 2
+
+        /** 预设发送台账留几条。演示一场说不到十几条；再多就是让老气泡显示过期状态还不承认 */
+        const val PRESET_LOG_MAX = 16
 
         /** SOS 确认横幅在展示端停留多久后收回 */
         private const val ACKED_BANNER_HOLD_MS = 12_000L

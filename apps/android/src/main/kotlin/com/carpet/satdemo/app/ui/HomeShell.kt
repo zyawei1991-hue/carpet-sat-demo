@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -54,6 +55,7 @@ import com.carpet.satdemo.core.ai.ReplySource
 import com.carpet.satdemo.core.ai.Turn
 import com.carpet.satdemo.core.ai.TurnFrom
 import com.carpet.satdemo.core.devices.DeviceLink
+import com.carpet.satdemo.core.engine.DemoEngine
 import com.carpet.satdemo.core.protocol.DialogOrigin
 import com.carpet.satdemo.core.protocol.ScreenPage
 import com.carpet.satdemo.core.runtime.DemoRuntime
@@ -772,6 +774,9 @@ internal fun Bubble(app: AppRuntime, line: Turn, modelConfigured: Boolean) {
                 }
             }
             Text(line.text, style = Type.Body)
+            // 消息管理页·会话化第一步（owner 12-12 定稿 B 版）：卫星消息自己发的这一条，
+            // 气泡下挂发送状态，没交出去的给「重发」。普通对话轮的 turnId 不带 satmsg- 前缀，不受影响
+            if (mine && line.turnId.startsWith("satmsg-")) SatSendStatus(app, line)
             // 评审 #1（12-11）：回答涉及位置/天气时在气泡里跟一张小卡 ——
             // owner 原话"用户问附近哪里能换轮胎……把商户的位置以卡片的形式展示出来，
             // 点击该位置可以一键导航"。点卡开全屏地图页（那才是能点能拖的导航），
@@ -805,6 +810,71 @@ internal fun Bubble(app: AppRuntime, line: Turn, modelConfigured: Boolean) {
             }
         }
     }
+}
+
+/**
+ * 卫星消息气泡下的状态行 + 重发入口（消息管理页·会话化第一步）。
+ *
+ * 状态查的是引擎台账 [DemoRuntime.Status.presetLog]（turnId 里挂的 id），与卫星卡、日志念
+ * 同一份账 —— 补发把档位顶上去时，气泡这行跟着动。不做新页面、不加新数据：
+ * 「重发」点下去就是 [AppRuntime.sendPreset] 同一条门，台账里老实多一条新发送。
+ */
+@Composable
+private fun SatSendStatus(app: AppRuntime, line: Turn) {
+    val st by app.status.collectAsState()
+    // turnId 形如 satmsg-<台账id>-<发送秒>。id 只在进程内唯一，回灌的历史轮次会重号，
+    // 所以要连发送秒和文本一起对 —— 对不上就按"账上不追"说，绝不拿别人的档位糊这条
+    val tail = line.turnId.removePrefix("satmsg-").split('-')
+    val id = tail.getOrNull(0)?.toIntOrNull() ?: -1
+    val atSec = tail.getOrNull(1)?.toLongOrNull()
+    val p = st.presetLog.firstOrNull { it.id == id && it.atSec == atSec && it.text == line.text }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(Grid.x4),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.testTag("bubble-sat-status"),
+    ) {
+        Icon(MIcons.satelliteTx, contentDescription = null, tint = satBadgeTone(p), modifier = Modifier.size(13.dp))
+        Text(presetBubbleBadge(p), style = Type.Caption, color = satBadgeTone(p), modifier = Modifier.announceChange())
+    }
+    if (presetResendable(p)) {
+        Text(
+            "重发这条",
+            style = Type.Caption.copy(color = Ink.Sat),
+            modifier = Modifier
+                .testTag("bubble-sat-resend")
+                .clickable { app.sendPreset(line.text) },
+        )
+    }
+}
+
+/**
+ * 气泡下的状态话。尺子是 [DemoEngine.PresetSend.statusLine] 那一套，只改一件事：
+ * 不复述消息本身（气泡里已经有了）。p=null = 这条翻出台账（16 条封顶）或换过进程 ——
+ * 明说账上不追，不编一个可能过期的档位。红线同 §6.1：任何一档都不许出现"对方已收到/已送达"。
+ */
+internal fun presetBubbleBadge(p: DemoEngine.PresetSend?): String = when {
+    p == null -> "这条已翻出发送台账：状态不再追，重发算新发一条"
+    p.stage == DemoEngine.PresetStage.InPhoneQueue && p.frames == 0 -> "编不出帧，这条没发出去"
+    p.stage == DemoEngine.PresetStage.InPhoneQueue -> "排在手机上，等发送窗口 · ${p.frames} 片"
+    p.stage == DemoEngine.PresetStage.HandedToTerminal -> "已交给卫星模组，排队等发 · ${p.frames} 片"
+    else -> "卫星已收下，对方收没收到还不能确认 · ${p.frames} 片"
+}
+
+/**
+ * 只有还压在手机里的才给重发（含编不出帧那条）：已交模组/卫星的再按一次就是重复上星，
+ * 界面不能教用户拿卫星通道当刷新按钮。台账查不到（p=null）给重发 —— 那时唯一诚实的动作
+ * 就是明说"重发算新发一条"。
+ */
+internal fun presetResendable(p: DemoEngine.PresetSend?): Boolean =
+    p == null || p.stage == DemoEngine.PresetStage.InPhoneQueue
+
+/** 状态行配色：没发出去的刺眼，还在手机里的等候色，交出去的淡一档，卫星收下的用主色 */
+private fun satBadgeTone(p: DemoEngine.PresetSend?): Color = when {
+    p == null -> Ink.TextLow
+    p.stage == DemoEngine.PresetStage.InPhoneQueue && p.frames == 0 -> Ink.Alert
+    p.stage == DemoEngine.PresetStage.InPhoneQueue -> Ink.Wait
+    p.stage == DemoEngine.PresetStage.HandedToTerminal -> Ink.TextMid
+    else -> Ink.Sat
 }
 
 /**

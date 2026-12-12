@@ -1425,9 +1425,28 @@ class AppRuntime(
         runtime.pressSos()
     }
 
-    /** 发一条预设短语（L3）。档位聚合、盯梢副本、补发升级都在 engine/runtime 那两层，这里只是按钮的入口 */
+    /**
+     * 发一条预设短语（L3）。档位聚合、盯梢副本、补发升级都在 engine/runtime 那两层，这里只是按钮的入口。
+     *
+     * 消息管理页·会话化第一步（owner 12-12 定稿 B 版）：发出去的同时在首页对话流记一条 Me 轮次，
+     * turnId 用 satmsg- 前缀挂 [DemoEngine.PresetSend.id] —— 气泡下按 id 回查引擎台账显示状态、
+     * 未交出去的给「重发」。不另起新页形态；发送链路一个字没改，只是多记了一轮话。
+     * （turnId 非空，普通对话轮的 id 不长这样，不会误挂状态。）
+     */
     fun sendPreset(text: String) {
-        runtime.sendPreset(text)
+        runtime.sendPreset(text) { out ->
+            dialog.log.append(
+                Turn(
+                    from = TurnFrom.Me,
+                    text = out.text,
+                    source = ReplySource.LocalRule,
+                    skill = "sat.preset",
+                    // id 是进程内序号，回灌的历史台账会重号（去重键撞了会把新的一条丢掉）：
+                    // 带上发送秒数，跨进程也几乎不重
+                    turnId = "satmsg-" + out.id + "-" + out.atSec,
+                ),
+            )
+        }
     }
 
     /**

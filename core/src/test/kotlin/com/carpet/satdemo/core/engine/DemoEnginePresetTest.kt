@@ -83,4 +83,59 @@ class DemoEnginePresetTest {
             assertFalse(line.contains("平台已回执"), "$stage 不许冒充平台: $line")
         }
     }
+
+    // —— 发送台账（消息管理页·会话化第一步）：气泡按 id 回查，这条账必须跟得住 ——
+
+    @Test
+    fun `台账新的在前且每条有可回查的id`() = runBlocking {
+        val clock = Clock()
+        val (e, _) = engine(clock)
+        e.sendPreset("第一条", nowSec = clock.nowMs() / 1000)
+        e.sendPreset("第二条", nowSec = clock.nowMs() / 1000)
+        assertEquals(2, e.presetLog.size)
+        // 会话气泡拿 satmsg-id 查账：id 必须递增且不重号
+        assertTrue(e.presetLog[0].id > e.presetLog[1].id, "新的要排在前面")
+        assertEquals("第二条", e.presetLog.first().text)
+        assertTrue(e.presetLog.all { it.id > 0 }, "进了台账就该有键；0 是告警那种不入账的默认值")
+        assertEquals(
+            e.presetLog.map { it.id }.toSet().size,
+            e.presetLog.size,
+            "重号会让两条气泡读同一个状态",
+        )
+    }
+
+    @Test
+    fun `补发升档要落到台账里那一条`() = runBlocking {
+        val clock = Clock()
+        val (e, m) = engine(clock)
+        m.reachable = false
+        e.sendPreset("好的，收到", nowSec = clock.nowMs() / 1000)
+        val id = e.presetLog.first().id
+        e.pending.toList().forEach { e.noteFrameHanded(it) }
+        // 气泡查的是台账，不是 lastPreset —— 两处不同步就是两个版本的事实
+        assertEquals(DemoEngine.PresetStage.HandedToTerminal, e.presetLog.first { it.id == id }.stage)
+        assertEquals(e.lastPreset?.stage, e.presetLog.first { it.id == id }.stage)
+    }
+
+    @Test
+    fun `台账封底按上限翻条`() = runBlocking {
+        val clock = Clock()
+        val (e, _) = engine(clock)
+        repeat(20) { i -> e.sendPreset("第 $i 条", nowSec = clock.nowMs() / 1000) }
+        assertEquals(DemoEngine.PRESET_LOG_MAX, e.presetLog.size)
+        // 丢的是最老的：第一条出账，最新一条还在
+        assertTrue(e.presetLog.none { it.text == "第 0 条" })
+        assertEquals("第 19 条", e.presetLog.first().text)
+    }
+
+    @Test
+    fun `告警帧不占预设台账`() = runBlocking {
+        val clock = Clock()
+        val (e, _) = engine(clock)
+        e.sendPreset("报平安", nowSec = clock.nowMs() / 1000)
+        e.sendAlarm("断联提醒", nowSec = clock.nowMs() / 1000 + 1)
+        // 卡面那格写的是"最近一条预设短语"，被告警顶掉就是假话；台账同理
+        assertEquals(1, e.presetLog.size)
+        assertEquals("报平安", e.lastPreset?.text)
+    }
 }
