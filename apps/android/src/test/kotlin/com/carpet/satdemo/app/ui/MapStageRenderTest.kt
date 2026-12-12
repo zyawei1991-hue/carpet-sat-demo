@@ -6,7 +6,9 @@ import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.carpet.satdemo.app.AppRuntime
@@ -95,9 +97,19 @@ class MapStageRenderTest {
             compose.onNodeWithText("地图 · 可拖动缩放").assertDoesNotExist()
             compose.onNodeWithText("地图 · 静态底图").assertExists()
             compose.onNodeWithText("‹ 返回").assertExists()
-            compose.onNodeWithText("为什么不能拖").assertExists()
-            compose.onNodeWithText(MAP_NO_KEY_LINE).assertExists()
             assertTrue("降级那一格没把静态位图铺上去", app.mapImage.value != null)
+            // —— v1 §五验收 3：降级路径不回退。抽屉收成把手时先把摘要念出来；
+            // 展开后才把"为什么是静态图"讲清 —— 收着就念两段长文案，等于又占一块固定版面
+            compose.onNodeWithTag("travel-drawer").assertExists()
+            compose.onNodeWithText(MAP_NO_KEY_LINE).assertDoesNotExist()
+            compose.onNodeWithTag("travel-drawer-handle").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("为什么是静态图").assertExists()
+            compose.onNodeWithText(MAP_NO_KEY_LINE).assertExists()
+            // 抽屉两段照在：行程 + 车辆操作（降级时寻车/围栏这些与图无关的动作仍可达）
+            compose.onNodeWithTag("travel-drawer-section-行程").assertExists()
+            compose.onNodeWithTag("travel-drawer-section-车辆操作").assertExists()
+            compose.onNodeWithText("标记当前手机定位").assertExists()
             shoot("map-stage-nokey-384")
         } finally {
             app.release()

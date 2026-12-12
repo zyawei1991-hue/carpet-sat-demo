@@ -338,6 +338,26 @@ class AppRuntime(
     val amapSdkConfigured: Boolean get() = amapAndroidKey.isNotBlank()
 
     /**
+     * **图层控制的相机指令**（方案 v1 §一.2：右下图层控制竖排——日/夜、回中、缩放）。
+     *
+     * 通道形状：`(序号, 指令)` 一对。用序号而不是裸值，是因为同一指令连点两次（连按两次
+     * 「回中」）对 StateFlow 是同一个值、不会重发 —— 序号每点必变，[ui.MapLive] 观察整对即可。
+     * 这里只发"想干什么"，**AMap 类型一个都不出现**：落地全在 MapLive，SDK 没起（NoKey/待同意）
+     * 时这指令没人消费，点了等于没点，也就不用在这边判模式。
+     */
+    enum class MapCam { Recenter, ZoomIn, ZoomOut }
+
+    private val _mapCamCmd = MutableStateFlow(0 to MapCam.Recenter)
+    val mapCamCmd: StateFlow<Pair<Int, MapCam>> = _mapCamCmd
+    private fun sendMapCam(cmd: MapCam) { _mapCamCmd.value = (_mapCamCmd.value.first + 1) to cmd }
+
+    /** 回中：车在哪就回哪，没车位取起终点（与 v1 默认取景同一条尺） */
+    fun requestMapRecenter() = sendMapCam(MapCam.Recenter)
+
+    /** 缩放 +/-：一次一档。手势缩放不受这里约束，这只是给没有手势习惯的人的按钮 */
+    fun zoomMap(by: Int) = sendMapCam(if (by >= 0) MapCam.ZoomIn else MapCam.ZoomOut)
+
+    /**
      * 高德 SDK 的**隐私合规同意**。不调 `updatePrivacyAgree(true)`，SDK 直接拒绝初始化 ——
      * 表现不是弹窗，是地图区一片白，比崩溃还难查（〔SDK文〕把这条写成"合规要求"而不是"参数校验"）。
      *

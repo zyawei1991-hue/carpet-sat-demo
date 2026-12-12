@@ -153,7 +153,7 @@ fun VehicleTab(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier =
 /**
  * 车载页横向标签（评审 #7，1.29.55）。三段映射：
  *  - 车况 = CardGroup.Vehicle（整车状态大卡，含该做的事+能耗+寻车段）
- *  - 出行 = CardGroup.Nav（地图 + 导航副屏；1.29.55 后只留这两张）
+ *  - 出行 = CardGroup.Nav（方案 v1 §三后只剩一张地图入口卡；导航副屏并入全屏地图页抽屉）
  *  - 守护 = Guard + Satellite（sos/link/围栏/过顶/终端/队列/预设 —— 都是"出事了怎么办"那一族）
  * 标签上带各段实际卡数；全 App 只有这里用横向标签，别的页仍是纵排分段（CarStream grouped）。
  */

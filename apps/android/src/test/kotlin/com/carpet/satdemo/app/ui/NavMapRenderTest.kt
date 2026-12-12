@@ -78,7 +78,7 @@ class NavMapRenderTest {
             assertTrue("地图卡没出图：$note", image != null)
             // 图例只列这一轮真有的点：演示轮至少该有起点和手机
             assertTrue(note, note.contains("起点") || note.contains("手机"))
-            compose.onNodeWithText("地图 · 位置与路线").assertExists()
+            compose.onNodeWithText("地图 · 出行").assertExists()
             shoot("nav-map-384")
         } finally {
             app.release()

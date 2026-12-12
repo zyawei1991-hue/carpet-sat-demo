@@ -1,5 +1,8 @@
 package com.carpet.satdemo.app.ui
 
+import com.carpet.satdemo.app.AppRuntime
+import com.carpet.satdemo.app.PlannedRoute
+import com.carpet.satdemo.app.RouteStep
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -100,5 +103,48 @@ class MapStageModeTest {
             true,
             mapLayerNote(routeSteps = 1, hasCar = false, hasStart = false, hasDest = false).contains("路线 1 段"),
         )
+    }
+
+    // —— v1 出行面板抽屉那把尺（方案 §二：把手/半屏/全屏三档 + 两段文案） ——
+
+    @Test
+    fun drawerShapeThreeGates() {
+        assertEquals(DrawerShape.Handle, drawerShape(0f))
+        assertEquals(DrawerShape.Handle, drawerShape(-0.2f))
+        assertEquals(DrawerShape.Half, drawerShape(0.5f))
+        assertEquals(DrawerShape.Full, drawerShape(1f))
+        assertEquals(DrawerShape.Full, drawerShape(1.4f))
+    }
+
+    @Test
+    fun handleLineShowsWhereTheCarIsAndWhatEnergyLeft() {
+        // 把手行 = 定位地址 + 电量/油量（v1 §二"常驻第一行"，取数字钥匙卡数据）
+        assertEquals("文一西路 100 号 · 电 82%", drawerHandleLine("文一西路 100 号", 82, null))
+        assertEquals("文一西路 100 号 · 油 31L", drawerHandleLine("文一西路 100 号", null, 31_000))
+        // 没定位不许编：写"车还没定位"
+        assertEquals("车还没定位 · 电 55%", drawerHandleLine(null, 55, null))
+        assertEquals("车还没定位", drawerHandleLine("  ", null, null))
+    }
+
+    @Test
+    fun tripSummarySaysWhatIsMissingNotZeroes() {
+        // 没算出路线时写清缺哪头，不摆"0 段 · 0 km"的假成功
+        assertTrue(tripSummaryLine(null, hasStart = false, hasDest = false).contains("缺 起点和目的地"))
+        assertTrue(tripSummaryLine(null, hasStart = true, hasDest = false).contains("缺 目的地"))
+        assertTrue(tripSummaryLine(null, hasStart = false, hasDest = true).contains("缺 起点"))
+
+        val step = RouteStep(
+            maneuver = null, lenM = 400, road = "文一西路", instruction = "沿文一西路行驶",
+            path = emptyList(), segType = 0,
+        )
+        val ready = AppRuntime.RoutePlan.Ready(
+            route = PlannedRoute(steps = listOf(step, step), totalM = 2600, etaSec = 420, candidates = 2, restricted = false, tollMeters = 0),
+            destLabel = "浙一医院",
+        )
+        val line = tripSummaryLine(ready, hasStart = true, hasDest = true)
+        assertTrue(line, line.contains("浙一医院"))
+        assertTrue(line, line.contains("2 段"))
+        assertTrue(line, line.contains("2.6 km"))
+        assertTrue(line, line.contains("约 7 分钟"))
     }
 }

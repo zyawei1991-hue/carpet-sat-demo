@@ -81,14 +81,17 @@ enum class Scene(val label: String, val subtitle: String, val profile: SceneProf
             // 原始经纬度和 HDOP 留在「户外无网」那一串里，徒步的人才需要自己核对坐标
             // service 紧跟 status：车主看完"车现在怎么样"，下一句要的是"所以现在该做什么"
             // nav.map 提到寻车之后、第 6 张（12-03）：owner 连着三句「在地图中查看位置」「没有在地图中显示路线」
-            // 「地图也没有」——第 9 张意味着不翻到页尾就永远看不见它，那张卡等于没做。导航副屏紧跟其后，
-            // 一张给图、一张给逐段指引，是同一件事的两半，不该被 service/energy 隔开
+            // 「地图也没有」——第 9 张意味着不翻到页尾就永远看不见它，那张卡等于没做。
+            // **全屏地图改版（方案 v1 §三，12-12 拍板）**：出行标签只留一张「地图入口卡」（nav.map，
+            // 上半静态预览 + 下半大按钮进全屏页）；「导航副屏」(nav.demo) 从这一页收敛 ——
+            // 逐段指引/开始导航/候选这些内容整体搬进了全屏地图页的出行面板抽屉（TravelDrawer A 段）。
+            // nav.demo 的注册表项保留不删：卡片编排页与旧口径还能引用它，但没有任何场景再摆这张卡。
             // vehicle.find 并入 vehicle.key（评审 #5 12-11）：寻车要用的两样（合作方定位、手机记的车位）
             // 和钥匙自检同源，单独一张卡等于把一件事拆两处看。1.29.55 起寻车段长在数字钥匙卡里
             // vehicle.status 挪到寻车段后（评审 #3 12-11）：它整卡是释义数据（owner 原话
             // "整车状态卡片可以放到下面，因为这个是释义数据嘛"），动作卡（钥匙/地图）
             // 先走，读数卡垫在它们后面
-            cards = listOf("sos", "link", "vehicle.key", "nav.map", "nav.demo", "vehicle.status", "fence", "pass", "terminal", "queue", "preset"),
+            cards = listOf("sos", "link", "vehicle.key", "nav.map", "vehicle.status", "fence", "pass", "terminal", "queue", "preset"),
             actions = listOf("寻车", "报一下车况"),  // 远程熄火随 12-07 范围收敛移除（只留车辆信息/围栏报警/锁与解锁）
             input = InputMode.TouchAndVoice,
             basePrivacy = PrivacyTier.Guarded,

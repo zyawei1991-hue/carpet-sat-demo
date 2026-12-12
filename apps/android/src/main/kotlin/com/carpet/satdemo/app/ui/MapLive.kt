@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.amap.api.maps.AMap
 import com.amap.api.maps.CameraUpdateFactory
@@ -116,6 +117,29 @@ object MapLive {
             }
         }
 
+        // 图层控制（v1 §一.2，MapStage 右下竖排）的相机指令在这里落地。
+        // seq=0 是初值，不是用户按的；每按一次 seq 变，effect 重发（见 AppRuntime.mapCamCmd 注释）。
+        // 渲染层本身（drawLayers/fitAll 的取点与配色）一个字没动 —— 这里只是把既有动作换了个触发源。
+        val camCmd = app.mapCamCmd.collectAsState().value
+        LaunchedEffect(camCmd) {
+            val (seq, cmd) = camCmd
+            if (seq == 0) return@LaunchedEffect
+            when (cmd) {
+                AppRuntime.MapCam.Recenter -> {
+                    // 回中口径与 v1 默认取景同一条尺：车在哪就在哪，没车位取起终点，什么都没有就明说
+                    val at = carPoint(park)
+                    when {
+                        at != null -> map.animateCamera(CameraUpdateFactory.newLatLngZoom(at, 16f))
+                        overlayPoints(route, park, eps, self?.pos).isNotEmpty() ->
+                            fitAll(map, overlayPoints(route, park, eps, self?.pos), ctx)
+                        else -> app.say("还没有可回中的点：既没车位也没路线，先跑一轮自检或选个目的地")
+                    }
+                }
+                AppRuntime.MapCam.ZoomIn -> map.animateCamera(CameraUpdateFactory.zoomBy(1f))
+                AppRuntime.MapCam.ZoomOut -> map.animateCamera(CameraUpdateFactory.zoomBy(-1f))
+            }
+        }
+
         Box(modifier = Modifier.fillMaxSize()) {
             AndroidView(
                 factory = { view },
@@ -139,7 +163,8 @@ object MapLive {
                 },
             )
             // 手势是这页存在的理由，但 SDK 不会告诉用户"这里能拖"，所以留一句安静的提示；
-            // 定位状态挂在同一行：M 徽标为什么不在，站在这页的人不用猜（权限没开时这句就是答案）
+            // 定位状态挂在同一行：M 徽标为什么不在，站在这页的人不用猜（权限没开时这句就是答案）。
+            // v1 起这句挪到**左下**：顶栏那一带现在归浮窗层（返回/标题/搜索条），左上会撞字
             Text(
                 "底图可拖动 · 双指缩放" + when {
                     self?.hdop != null -> " · 定位中 ±${self.hdop!!.toInt()}m"
@@ -148,34 +173,10 @@ object MapLive {
                 },
                 style = Type.Mono,
                 color = Ink.TextMid,
-                modifier = Modifier.align(Alignment.TopStart).padding(Grid.x8),
+                modifier = Modifier.align(Alignment.BottomStart).padding(start = Grid.x8, bottom = 64.dp),
             )
-            Row(
-                modifier = Modifier.align(Alignment.BottomEnd).padding(Grid.x8),
-                horizontalArrangement = Arrangement.spacedBy(Grid.x4),
-            ) {
-                GhostAction(text = "看全程", onClick = { fitAll(map, overlayPoints(route, park, eps, self?.pos), ctx) })
-                GhostAction(
-                    text = "重新定位",
-                    onClick = {
-                        val me = self
-                        if (me == null) {
-                            app.say("还没拿到手机定位：确认给这台 App 开了位置权限，再到窗边/露天处等几秒再点")
-                        } else {
-                            map.animateCamera(CameraUpdateFactory.newLatLngZoom(gcj(me.pos), 16f))
-                            app.say("已定位到你现在的地方（图上 M 那颗）")
-                        }
-                    },
-                )
-                GhostAction(
-                    text = "车标居中",
-                    onClick = {
-                        val at = carPoint(park)
-                        if (at == null) app.say("还没拿到车位，车标没法居中：先跑一轮自检")
-                        else map.animateCamera(CameraUpdateFactory.newLatLngZoom(at, 16f))
-                    },
-                )
-            }
+            // v1 §一.2：原先这排「看全程 / 重新定位 / 车标居中」悬浮钮收进右下图层控制竖排
+            // （回中=车优先、没车取起终点；缩放两档）。取景动作换了触发源，逻辑仍在上面两段里。
         }
     }
 

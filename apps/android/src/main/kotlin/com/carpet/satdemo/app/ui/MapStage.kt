@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -27,6 +28,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,25 +44,25 @@ import com.carpet.satdemo.app.AppRuntime
 import kotlinx.coroutines.delay
 
 /**
- * 全屏地图页（车辆页 · 地图卡里「打开全屏地图」进来的）。
+ * 全屏地图页（车辆页 · 出行标签的「地图入口卡」进来）。
  *
- * owner 12-03 那句「导航和地图还是太山寨了，不能换成像高德一样的可交互地图吗」要的是**能拖能缩**，
- * 而静态位图那条路（[MapCard]）天生给不了 —— 它是一张图，不是一个视图。所以这页引高德 3D 地图 SDK，
- * 静态图**不删**：它仍然是没烧 SDK key 时的降级视图，也是这页 NoKey 那一格的内容。
+ * **交互方案 v1（12-12 owner 拍板「OK，先按你说的做」）**：出行不再是一叠卡片，而是一张全屏
+ * 可交互地图（对标高德），车在哪、路线怎么走、寻车/围栏等操作全部长在这张图上。三层骨架：
  *
- * 三条硬约束，都是这页容易做错、做错了又**不报错**的：
+ *  1. **底图层**：[MapLive]（高德 3D SDK 可拖可缩；无 key/未授权降级静态图，逻辑原样保留）铺满全屏。
+ *  2. **浮窗层**：左上返回+标题（GhostAction 沿用）；顶部目的地搜索条（**视觉壳子**——
+ *     搜索/POI 解析归新机1，输入行为与现状一致：敲回车走 [AppRuntime.searchDestinations]，
+ *     候选点一条走 [AppRuntime.selectDestination]，不新写解析逻辑）；右下图层控制竖排
+ *     （日/夜、回中、缩放 +/-）；底部一张可拖拽收起的「出行面板」抽屉（[TravelDrawer]）。
+ *  3. **提示层**：mapLayerNote/readout 那套诚实自曝文案收进抽屉底部「图例」小字行，不再占固定版面。
  *
- * 1. **两把 key 不是一档**。`local.properties` 的 `amap.key` 是 Web 服务档（静态图 / 算路 REST），
- *    SDK 要的是「Android 平台」档，鉴权看**包名 + 签名证书 SHA-1**这对绑定。把 Web 那把填进
- *    manifest，编译一样过、地图区一样白，运行期只在 logcat 里留一句 `INVALID_USER_SCODE`。
- *    所以这里分两个开关：[AppRuntime.amapConfigured]（Web 档，管算路和静态图）和
- *    [AppRuntime.amapSdkConfigured]（SDK 档，只管这页能不能真渲染）。
- * 2. **隐私合规在 MapView 之前**。`MapsInitializer.updatePrivacyShow/updatePrivacyAgree` 必须早于
- *    `MapView` 构造，否则地图不初始化且同样不报错。见 [MapLive]，而那一步之前界面上必须已经
- *    有 [AppRuntime.agreeMapSdk] 这个明确动作 —— 这条同意是 SDK 侧要求的，不是我们自己加的。
- * 3. **坐标系**。[AppRuntime.RoutePlan] 的折线是高德原生返回的 GCJ-02，**原样喂给 SDK**；
- *    车辆位置、起终点是 WGS-84，进 SDK 前必须走 `AMapGeo.wgsToGcj`。少转这一步，车标偏出 50~700 米，
- *    而地图上没有任何东西提示这件事。
+ * 历史约束原样有效（都是做错了**不报错**的）：
+ *
+ * 1. **两把 key 不是一档**：`amap.key` 是 Web 服务档（静态图/算路 REST），SDK 要「Android 平台」档
+ *    （包名+签名 SHA-1 绑定）。分 [AppRuntime.amapConfigured] 与 [AppRuntime.amapSdkConfigured] 两个开关。
+ * 2. **隐私合规在 MapView 之前**：`MapsInitializer.updatePrivacyShow/updatePrivacyAgree` 必须早于
+ *    MapView 构造，且之前必须有 [AppRuntime.agreeMapSdk] 这个明确动作。见 [MapLive]。
+ * 3. **坐标系**：路线折线是 GCJ-02 原样喂 SDK；车位/起终点/手机定位是 WGS-84，必须过 `AMapGeo.wgsToGcj`。
  *
  * 高德类型一个都不出现在本文件里 —— 全部关在 [MapLive]。没有 SDK key、没有同意时，
  * 那个类根本不会被加载，Robolectric 里这页也只走纯函数和文案分支。
@@ -84,8 +86,8 @@ fun mapReadout(loaded: Boolean, waitedMs: Int, timeoutMs: Int = MAP_LOAD_TIMEOUT
     if (loaded) MapReadout.Loaded else if (waitedMs >= timeoutMs) MapReadout.Stalled else MapReadout.Waiting
 
 /**
- * 地图卡上那个入口的文案。**跟着 key 走**：原来一律写"能拖、能缩"，
- * 而这台发布机根本没烧 SDK key，点进去就是静态图 —— 卡片替 SDK 的鉴权状态编了个故事。
+ * 地图入口卡上那颗大按钮的文案（v1 §三，原地图卡入口收敛进入口卡）。**跟着 key 走**：
+ * 这台发布机没烧 SDK key 时按钮不许承诺"能拖、能缩" —— 点进去是静态图，卡片就在替鉴权状态编故事。
  */
 fun mapStageEntryLabel(sdkConfigured: Boolean): String =
     if (sdkConfigured) "打开全屏地图（能拖、能缩）" else "打开全屏地图（静态底图）"
@@ -101,12 +103,9 @@ fun mapStageTitle(mode: MapStageMode): String = when (mode) {
 }
 
 /**
- * 底下那一行说明。**Loaded 时返回 null**：图好好画着的时候不该有文字压在下面抢注意力。
- * 三档各自的下一步指向不同地方，这是本仓库一贯的「失败原因必须可分辨」在这页的形状。
- *
- * 降级两格也返回 null：那两段长文案由页面主体自己念（NoKey 在 [StaticMapBody] 的展开注记里、
- * NeedConsent 在 [ConsentBody] 的正文里），底部再重复一遍就是同屏两处一模一样的两段话 ——
- * 12-04 的 NATIVE 实拍里看得出来，这一条一眼就是没排过版。底部只留**还没被主体说过**的：SDK 的加载态。
+ * 抽屉底部「图例」行。**Loaded 时返回 null**：图好好画着的时候不该有文字压着抢注意力。
+ * 三档各自的下一步指向不同地方，这是「失败原因必须可分辨」在这页的形状。
+ * 降级两格也返回 null：那两段长文案由抽屉展开区自己念，底部再重复一遍就是同屏两处一模一样的两段话。
  */
 fun mapReadoutLine(mode: MapStageMode, readout: MapReadout): String? = when (mode) {
     MapStageMode.NoKey, MapStageMode.NeedConsent -> null
@@ -165,6 +164,16 @@ fun MapStageOverlay(app: AppRuntime) {
     ) { MapStage(app) }
 }
 
+/** 抽屉的三个真实形态。**互斥**：把手（单行）/ 半屏（展开）/ 全屏（滑到顶） */
+enum class DrawerShape { Handle, Half, Full }
+
+/** 抽屉形态的纯函数判定，单测钉这把尺子 */
+fun drawerShape(dragFraction: Float): DrawerShape = when {
+    dragFraction <= 0f -> DrawerShape.Handle
+    dragFraction >= 1f -> DrawerShape.Full
+    else -> DrawerShape.Half
+}
+
 @Composable
 private fun MapStage(app: AppRuntime) {
     val agreed = app.mapSdkAgreed.collectAsState().value
@@ -188,112 +197,155 @@ private fun MapStage(app: AppRuntime) {
     val readout = mapReadout(loaded, waitedMs)
     val ready = route as? AppRuntime.RoutePlan.Ready
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.x8, vertical = Grid.x4),
-            horizontalArrangement = Arrangement.spacedBy(Grid.x8),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            GhostAction(text = "‹ 返回", onClick = { app.closeMapStage() })
-            Text(mapStageTitle(mode), style = Type.Title, modifier = Modifier.weight(1f))
-            if (mode === MapStageMode.Sdk) {
-                Chip(label = if (night) "日间" else "夜间", selected = night, onClick = { night = !night })
-            }
-        }
-        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-            when (mode) {
-                MapStageMode.NoKey -> StaticMapBody(app)
-                MapStageMode.NeedConsent -> ConsentBody(onAgree = {
-                    app.agreeMapSdk()
-                    app.say("已确认，开始加载地图")
-                })
-                MapStageMode.Sdk -> MapLive.Stage(
-                    app = app,
-                    night = night,
-                    onLoaded = { loaded = true },
-                    onFailed = { line -> app.say(line) },
-                )
-            }
-        }
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.Page, vertical = Grid.Inner),
-            verticalArrangement = Arrangement.spacedBy(Grid.x4),
-        ) {
-            Text(
-                mapLayerNote(
-                    routeSteps = ready?.route?.steps?.size ?: 0,
-                    hasCar = dk.parkLat != null && dk.parkLng != null,
-                    hasStart = endpoints?.start != null,
-                    hasDest = endpoints?.dest != null || ready != null,
-                ),
-                style = Type.Mono,
-                color = Ink.TextMid,
+    Box(modifier = Modifier.fillMaxSize()) {
+        // —— 底图层：铺满全屏 ——
+        when (mode) {
+            MapStageMode.NoKey -> StaticMapBody(app)
+            MapStageMode.NeedConsent -> ConsentBody(onAgree = {
+                app.agreeMapSdk()
+                app.say("已确认，开始加载地图")
+            })
+            MapStageMode.Sdk -> MapLive.Stage(
+                app = app,
+                night = night,
+                onLoaded = { loaded = true },
+                onFailed = { line -> app.say(line) },
             )
-            mapReadoutLine(mode, readout)?.let {
-                Text(it, style = Type.Caption, color = Ink.TextLow)
+        }
+        // —— 浮窗层：左上返回+标题、顶部搜索壳子、右下图层控制 ——
+        Column(modifier = Modifier.fillMaxWidth().padding(horizontal = Grid.x8, vertical = Grid.x4)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GhostAction(text = "‹ 返回", onClick = { app.closeMapStage() })
+                Text(mapStageTitle(mode), style = Type.Title, modifier = Modifier.weight(1f))
+            }
+            // 目的地搜索条（v1 §一.2）：视觉占位，输入行为与 NavDemoCard 那格一致 ——
+            // 敲回车走 searchDestinations，候选摊出来点一条才 selectDestination。解析归高德 inputtips，不新写
+            if (mode === MapStageMode.Sdk) {
+                var dest by rememberSaveable { mutableStateOf("") }
+                val candidates = app.destCandidates.collectAsState().value
+                DestSearchBar(
+                    dest = dest,
+                    onDest = { dest = it },
+                    onSearch = { if (dest.isNotBlank()) app.searchDestinations(dest) },
+                )
+                if (candidates.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth()
+                            .background(Ink.Card, RoundedCornerShape(Round.Card))
+                            .padding(horizontal = Grid.x8, vertical = Grid.x4),
+                    ) {
+                        candidates.take(4).forEach { tip ->
+                            val dist = tip.distanceM?.let {
+                                if (it < 1000) "${it}m" else "%.1fkm".format(it / 1000.0)
+                            }.orEmpty()
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable { app.selectDestination(tip) }
+                                    .padding(Grid.x8),
+                                horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(tip.display, style = Type.Caption, color = Ink.TextMid, modifier = Modifier.weight(1f))
+                                if (dist.isNotEmpty()) Text(dist, style = Type.Mono, color = Ink.Sat)
+                            }
+                        }
+                    }
+                }
             }
         }
+        // 右下：图层控制竖排（日/夜、回中、缩放）。Sdk 模式才有真图面可切
+        if (mode === MapStageMode.Sdk) {
+            Column(
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = Grid.x8, bottom = 168.dp),
+                verticalArrangement = Arrangement.spacedBy(Grid.x4),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                LayerControlButton(if (night) "日" else "夜") { night = !night }
+                LayerControlButton("回中") { app.requestMapRecenter() }
+                LayerControlButton("+") { app.zoomMap(by = 1) }
+                LayerControlButton("−") { app.zoomMap(by = -1) }
+            }
+        }
+        // —— 浮窗层 · 底部出行面板抽屉（NoKey/NeedConsent 也在：降级路径抽屉照用，文案写清原因） ——
+        TravelDrawer(
+            app = app,
+            mode = mode,
+            ready = ready,
+            readoutLine = mapReadoutLine(mode, readout),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
     }
 }
 
-/** 降级那一格：把静态位图铺满，图例沿用地图卡那套读法，并明说这不是可交互底图 */
+/** 右下角那组小按钮：圆形、半透明卡底，一目了然但不抢图 */
+@Composable
+private fun LayerControlButton(label: String, onClick: () -> Unit) {
+    val src = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .pressScale(src, LocalReduceMotion.current)
+            .size(44.dp)
+            .background(Ink.Card.copy(alpha = 0.88f), RoundedCornerShape(22.dp))
+            .clickable(interactionSource = src, indication = null, onClick = onClick)
+            .pressRipple(src),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, style = Type.Body.copy(color = Ink.TextHigh))
+    }
+}
+
+/** 顶部目的地搜索条（v1 的"视觉壳子"）。壳子的意思是不新写解析：逻辑与 NavDemoCard 那格同源 */
+@Composable
+private fun DestSearchBar(dest: String, onDest: (String) -> Unit, onSearch: () -> Unit) {
+    InkField(
+        value = dest,
+        onValueChange = onDest,
+        placeholder = "搜地点：路名 / 小区 / 门店",
+        onSubmit = onSearch,
+        trailing = {
+            androidx.compose.material3.IconButton(onClick = onSearch) {
+                androidx.compose.material3.Icon(MIcons.send, contentDescription = "搜地点", tint = Ink.Sat)
+            }
+        },
+    )
+}
+
+/**
+ * 降级那一格：把静态位图铺满整屏（抽屉压在它上面），图例收进抽屉的「图例」行，并明说这不是可交互底图。
+ */
 @Composable
 private fun StaticMapBody(app: AppRuntime) {
     val image = app.mapImage.collectAsState().value
     val note = app.mapNote.collectAsState().value
-    val dk = app.digitalKey.collectAsState().value
-    val hasRoute = app.routePlan.collectAsState().value is AppRuntime.RoutePlan.Ready
-    val hasStart = app.navEndpoints.collectAsState().value?.start != null
-    // 12-04 实拍连着称出两种错法：顶对齐 ⇒ 屏幕下面一整片黑的，像没加载完；
-    // 给图 weight(1f) ⇒ 图在框里被 Fit 上下留边，空洞只是从下面挪到了中间。
-    // 这一格真正要的是「整块内容居中、装不下时还能滚」：外层 Box 负责居中，内层 Column 负责滚。
-    // 图按自身比例铺开（fillMaxWidth + Fit），所以它的高度是宽度算出来的，不是被框撑出来的。
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            modifier = Modifier.verticalScroll(rememberScrollState()).padding(horizontal = Grid.Page),
-            verticalArrangement = Arrangement.spacedBy(Grid.x12),
-        ) {
-            val bmp = image
-            if (bmp != null) {
-                // 只写 fillMaxWidth 不够：滚动列里高度不受约束，Image 的高度会退回位图自身高度，
-                // 于是 Fit 把图缩成原始像素大小（12-04 实拍里那一块明显比屏幕窄）。按真实比例把高度钉住
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = "车的位置与这一轮路线（静态图）",
-                    modifier = Modifier.fillMaxWidth()
-                        .aspectRatio(bmp.width.toFloat() / bmp.height.toFloat())
-                        .clip(RoundedCornerShape(Round.Card)),
-                    contentScale = ContentScale.Fit,
-                )
-            } else {
-                Box(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 180.dp)
-                        .background(Ink.Sunk, RoundedCornerShape(Round.Card))
-                        .padding(Grid.x24),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        note ?: "还没出图：没有车位也没有路线，画不出静态图。",
-                        style = Type.Caption,
-                        color = Ink.TextLow,
-                    )
-                }
-            }
-            MapLegend(
-                hasVehicle = dk.parkLat != null && dk.parkLng != null,
-                hasDest = hasRoute,
-                hasStart = hasStart,
-                hasRoute = hasRoute,
+        val bmp = image
+        if (bmp != null) {
+            // 只写 fillMaxWidth 不够：非滚动容器里高度不受约束时 Fit 会留边；按真实比例把高度钉住
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = "车的位置与这一轮路线（静态图）",
+                modifier = Modifier.fillMaxWidth()
+                    .aspectRatio(bmp.width.toFloat() / bmp.height.toFloat())
+                    .clip(RoundedCornerShape(Round.Card)),
+                contentScale = ContentScale.Fit,
             )
-            CollapsableNote(label = "为什么不能拖", text = MAP_NO_KEY_LINE, expandedByDefault = true)
+        } else {
+            Text(
+                note ?: "还没出图：没有车位也没有路线，画不出静态图。",
+                style = Type.Caption,
+                color = Ink.TextLow,
+            )
         }
     }
 }
 
-/** 同意那一格：动作只有一个是"确认"，所以把它做成页面上唯一醒目的按钮 */
+/** 同意那一格：动作只有一个是"确认"，所以把它做成页面上唯一醒目的按钮（铺满整屏，抽屉压在上面） */
 @Composable
 private fun ConsentBody(onAgree: () -> Unit) {
-    // 同 StaticMapBody：外层居中、内层可滚，别用 CenterVertically 排布（内容超高时上面那截会被顶出去）
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(
             modifier = Modifier.verticalScroll(rememberScrollState())
@@ -305,7 +357,7 @@ private fun ConsentBody(onAgree: () -> Unit) {
             Text(MAP_CONSENT_LINE, style = Type.Body, color = Ink.TextMid)
             PrimaryTextAction(text = "确认并加载地图", onClick = onAgree)
             Text(
-                "不确认也能用：地图卡上的静态图不受这一条影响。",
+                "不确认也能用：地图入口卡上的静态图不受这一条影响。",
                 style = Type.Caption,
                 color = Ink.TextLow,
             )
@@ -313,9 +365,10 @@ private fun ConsentBody(onAgree: () -> Unit) {
     }
 }
 
-/** 本页唯一的强动作，做成和工程页同款的实心按钮，不用 GhostAction —— 那一眼看着不像能按 */
+/** 本页唯一的强动作，做成和工程页同款的实心按钮，不用 GhostAction —— 那一眼看着不像能按。
+ *  internal：v1 的地图入口卡那颗大按钮与它同款，共用一处形状（[MapCard]） */
 @Composable
-private fun PrimaryTextAction(text: String, onClick: () -> Unit) {
+internal fun PrimaryTextAction(text: String, onClick: () -> Unit) {
     val src = remember { MutableInteractionSource() }
     val reduce = LocalReduceMotion.current
     Box(
