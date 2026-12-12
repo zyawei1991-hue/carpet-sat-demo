@@ -208,6 +208,50 @@ class RoutePlanningTest {
     }
 
     /**
+     * 12-11「金茂大厦被导到大西北」的接线回归：搜关键词只出候选、不自动算路；
+     * 候选按本市优先排（高德把西安排第一，也要把杭州顶上来）；点哪条才拿哪条去算路。
+     * 两条路线的 body 不同（北京 vs 杭州），靠 destLabel 认出用的是候选那条。
+     */
+    @Test
+    fun `搜地点只出候选 选中后才按本市那条算路`() {
+        val tipsBody = buildString {
+            val far = """{"name":"金茂大厦","district":"陕西省西安市雁塔区","adcode":"610113","address":"科技路","location":"${gcjPoint(34.2300, 108.9400)}"}"""
+            val near = """{"name":"金茂大厦","district":"浙江省杭州市滨江区","adcode":"330108","address":"江南大道","location":"${gcjPoint(30.2080, 120.2120)}"}"""
+            append("""{"status":"1","count":"2","info":"OK","infocode":"10000","tips":[$far,$near]}""")
+        }
+        var routedDest = ""
+        val a = app(fetcher = { url ->
+            if (url.contains("inputtips")) tipsBody
+            else { routedDest = url; okBody }
+        })
+        try {
+            a.withHangzhouFix()
+            a.searchDestinations("金茂大厦")
+            // 候选那半在 IO 上，复用 settle 等到不是 Planning
+            repeat(200) {
+                shadowOf(Looper.getMainLooper()).runToEndOfTasks()
+                if (a.routePlan.value !is AppRuntime.RoutePlan.Planning) return@repeat
+                Thread.sleep(10)
+            }
+            val cands = a.destCandidates.value
+            assertEquals("候选应有两条", 2, cands.size)
+            assertEquals("没把本市那条顶到第一", "浙江省杭州市滨江区", cands[0].district)
+            assertEquals("搜完不该自己算路", "", routedDest)
+            assertTrue("搜完导航不该直接起", a.navFeed.value == null)
+            assertTrue("候选格该有一句说明", a.destCandidatesNote.value?.contains("最近") == true)
+
+            a.selectDestination(cands[0])
+            a.settle()
+            assertTrue("点了候选没算路：${a.status.value.log}", a.navFeed.value is RouteNavFeed)
+            assertTrue("算路终点不是杭州那条：${a.status.value.log}",
+                a.navEndpoints.value?.destFrom?.contains("杭州市滨江区") == true)
+            assertTrue("候选列表点完应收起", a.destCandidates.value.isEmpty())
+        } finally {
+            a.release()
+        }
+    }
+
+    /**
      * 拍板③（owner 12-03 拍了「导航跳页选 ③」）：真路线起导航那一拍，App 顺带把屏翻到导航页；
      * 演示折线那一档**不许抢页** —— 人正在看别的页时，一条写死的折线没资格把屏拽走。
      * 这条称的是"发没发那一帧"（`dialog.action=nav`），屏到底切没切归现场验收单 S8 那条称。

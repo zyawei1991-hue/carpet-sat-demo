@@ -1,6 +1,7 @@
 package com.carpet.satdemo.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -221,19 +222,54 @@ fun NavDemoCard(s: CardScope) {
             }
         }
         // 目的地入口（owner 12-02：「怎么输入我的目的地呢？」）。此前这张卡只有两颗键，
-        // 一颗跑写死的折线、一颗只能去记下的车位 —— 想去哪儿根本没法说
+        // 一颗跑写死的折线、一颗只能去熄火时记下的车位 —— 想去哪儿根本没法说。
+        // 12-11（新机1 合流 9442f5b）：搜关键词只出候选列表（高德 inputtips、按本市优先），
+        // 点一条才去 —— 不再把全国重名的第一条（「金茂大厦」→ 大西北）直接当目的地。
         var dest by remember { mutableStateOf("") }
+        val candidates by s.app.destCandidates.collectAsState()
+        val candNote by s.app.destCandidatesNote.collectAsState()
         InkField(
             value = dest,
             onValueChange = { dest = it },
-            placeholder = "想去哪儿？城市 + 路名 / 小区 / 门店",
-            onSubmit = { if (dest.isNotBlank()) { s.app.planRouteToAddress(dest); dest = "" } },
+            placeholder = "想去哪儿？路名 / 小区 / 门店",
+            onSubmit = { if (dest.isNotBlank()) { s.app.searchDestinations(dest) } },
             trailing = {
-                IconButton(onClick = { if (dest.isNotBlank()) { s.app.planRouteToAddress(dest); dest = "" } }) {
-                    Icon(MIcons.send, contentDescription = "去这里", tint = Ink.Sat)
+                IconButton(onClick = { if (dest.isNotBlank()) { s.app.searchDestinations(dest) } }) {
+                    Icon(MIcons.send, contentDescription = "搜地点", tint = Ink.Sat)
                 }
             },
         )
+        val noteText = candNote
+        if (noteText != null) {
+            Text(noteText, style = Type.Caption, color = Ink.TextLow)
+        }
+        if (candidates.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Ink.Sunk, RoundedCornerShape(Round.Chip))
+                    .padding(Grid.x8),
+                verticalArrangement = Arrangement.spacedBy(Grid.x4),
+            ) {
+                candidates.forEach { tip ->
+                    val dist = tip.distanceM?.let {
+                        if (it < 1000) "${it}m" else "%.1fkm".format(it / 1000.0)
+                    }.orEmpty()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { s.app.selectDestination(tip) }
+                            .padding(Grid.x8),
+                        horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(tip.display, style = Type.Caption, color = Ink.TextMid,
+                            modifier = Modifier.weight(1f))
+                        if (dist.isNotEmpty()) Text(dist, style = Type.Mono, color = Ink.Sat)
+                    }
+                }
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8)) {
             KeyAction(if (spot == null) "算路去车位（先记车位）" else "算路去车位") {
                 s.app.navToSavedSpot()
