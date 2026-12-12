@@ -2385,7 +2385,7 @@ index 66a02a3..00a3b89 100644
          return NULL;
      }
 diff --git a/esp32/components/muse/boards/muse_lcd_bands.c b/esp32/components/muse/boards/muse_lcd_bands.c
-index 52589d2..214a833 100644
+index 52589d2..978fa7d 100644
 --- a/esp32/components/muse/boards/muse_lcd_bands.c
 +++ b/esp32/components/muse/boards/muse_lcd_bands.c
 @@ -77,6 +77,13 @@ static int64_t s_band_start, s_band_fall, s_band_p, s_band_scan;
@@ -2484,9 +2484,32 @@ index 52589d2..214a833 100644
  /*
   * The panel's draw waits for the piece before to finish, so each piece is
   * copied while the one before is on the wire. Even row counts keep every
-@@ -315,6 +344,20 @@ static void send_bands(void *arg)
+@@ -313,8 +342,42 @@ static void send_bands(void *arg)
+     int k = 0;
+     band_t b;
      for (;;) {
-         xQueueReceive(s_bands, &b, portMAX_DELAY);
+-        xQueueReceive(s_bands, &b, portMAX_DELAY);
++        /* 队列空 100ms = 上一帧的 band 全发完且 LVGL 还没画下一帧：探针（12-13
++         * #28 复核）在此结算 mark —— 修复前的行只在睡眠/亮度的 run() call 时打，
++         * total 被污染成"最后一次渲染到睡"的随机相位（12-12 的 draw 1200~4158ms
++         * 就是这个伪影）。渲染完 100ms 内出行的语义才是纯渲染时长。 */
++        if (xQueueReceive(s_bands, &b, pdMS_TO_TICKS(100)) != pdTRUE) {
++            band_close();
++            if (s_mark_us) {
++                int64_t now = esp_timer_get_time();
++                int64_t wire = s_te_ui.sum_us - s_mark_sum;
++                int64_t hold = s_hold_us - s_mark_hold;
++                uint32_t bands = s_te_ui.n - s_mark_n;
++                if (bands) {
++                    int64_t total = now - s_mark_us;
++                    ESP_LOGI(TAG, "perf: flip pre-decode %lld us + draw %lld us + TE hold %lld us + "
++                             "wire %lld us (%u band) = %lld us total", s_mark_pre, total - hold - wire,
++                             hold, wire, (unsigned)bands, total);
++                }
++                s_mark_us = 0;
++            }
++            continue;
++        }
          if (!b.data) {
 +            band_close();   /* the cycle's last band would otherwise wait for a next band */
 +            if (s_mark_us) {
@@ -13143,10 +13166,10 @@ index 0000000..a5026ef
 +void carpet_nav_dump(void);
 diff --git a/esp32/components/muse/carpet/carpet_page.c b/esp32/components/muse/carpet/carpet_page.c
 new file mode 100644
-index 0000000..a291c04
+index 0000000..9c43932
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_page.c
-@@ -0,0 +1,2700 @@
+@@ -0,0 +1,2709 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -13583,6 +13606,7 @@ index 0000000..a291c04
 +static uint8_t *s_photo_rgb;      /* 小屏预解码的 RGB565 整帧（PSRAM），换张时释放 */
 +static int64_t s_photo_last_ms;   /* 上一次换照片的时刻 */
 +#define PHOTO_TEMPO_MS 8000       /* 轮播节拍：屏自己定（B §5），8 秒一张 */
++#define PHOTO_SNAP_MIN 250        /* 预解码后近满屏就按 1:1 上屏的门槛（12-13 #28） */
 +static lv_obj_t *s_nav_map;
 +static uint16_t *s_nav_map_buf;
 +static line_t s_nav_hero;
@@ -15009,6 +15033,14 @@ index 0000000..a291c04
 +        if (!predecoded) {
 +            /* 解不出来就退回不缩放：中心裁切但看得见，不画黑帧假装有图。 */
 +            ESP_LOGW(TAG, "相册预解码失败，退回不缩放（小屏会裁边）");
++            scale = 256;
++        } else if (!s_photo_scale_bench && scale >= PHOTO_SNAP_MIN) {
++            /* 12-13 #28：近满屏的缩放比（App 472² → 466 屏 = 252）逼 LVGL 走逐像素
++             * 变换渲染，实测每翻 1.2~4.2s（perf: flip 拆账行），轮播 8s 一冻一次。
++             * 缩放路径本身不是开销大头（RAW 直绘同量级）——是"变换"这两个字。
++             * 按 1:1 上屏走纯拷贝路，几十 ms 级；代价是两侧共裁 fit-屏宽 px（≤6），
++             * 居中裁边无感知。bench 判别口（>photoscale 252）不受 snap 影响，
++             * 仍能强制走变换路对比。 */
 +            scale = 256;
 +        }
 +    }
