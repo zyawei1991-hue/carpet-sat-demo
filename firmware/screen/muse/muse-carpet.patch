@@ -20753,7 +20753,7 @@ index 1030652..25ddc42 100644
              }
              if (config_is_provisioned()) {
 diff --git a/esp32/main/muse_glue.c b/esp32/main/muse_glue.c
-index 0c74b08..0d8c0ea 100644
+index 0c74b08..bd80ea4 100644
 --- a/esp32/main/muse_glue.c
 +++ b/esp32/main/muse_glue.c
 @@ -40,6 +40,10 @@
@@ -20767,7 +20767,7 @@ index 0c74b08..0d8c0ea 100644
  #include "muse_input.h"
  #include "muse_link.h"
  #include "muse_mem.h"
-@@ -63,15 +67,31 @@ static const char *TAG = "link.muse";
+@@ -63,15 +67,38 @@ static const char *TAG = "link.muse";
  
  #define CONNECT_TIMEOUT_MS 20000
  #define RETRY_MIN_US (5LL * 1000 * 1000)
@@ -20795,6 +20795,13 @@ index 0c74b08..0d8c0ea 100644
 +// 一次"附近没有"的结论只站 3 秒：热点随时可能出现，而按下键那一下必须有事发生。
 +// 原来那 10 秒比新的 5 秒重试还长，会把第一次重试整条吞掉（看着像按了没反应）。
 +#define AWAY_FRESH_US (3LL * 1000 * 1000)   // a look this recent that found none stands
++// Consecutive quiet looks (asleep, nobody watching) before the ladder is
++// allowed to stretch past AWAY_MAX_US. 4 looks at 15/30 s apart ≈ the first
++// 2 minutes keep the usual cadence; past that, asleep rounds double on
++// without bound (capped at 10 min — the pre-2026-11-20 cap, fine while the
++// screen is dark and a wake look runs the moment it lights).
++#define AWAY_QUIET_AFTER 4
++#define AWAY_SLEEP_MAX_US (600LL * 1000 * 1000)
  #define SCAN_MAX 16
 +// The screen dials the phone, and a phone hotspot that has quietly dropped this
 +// station leaves us associating with no route: every dial dies with ENETUNREACH
@@ -20805,7 +20812,7 @@ index 0c74b08..0d8c0ea 100644
  
  _Static_assert(MUSE_WIFI_SAVED_MAX >= WIFI_KNOWN_MAX, "room for every saved network");
  
-@@ -490,14 +510,32 @@ static bool none_nearby_lately(void) {
+@@ -490,16 +517,35 @@ static bool none_nearby_lately(void) {
  // leaves Wi-Fi alone instead of dropping a network it has no copy of.
  #define WIFI_OVERRIDE (CONFIG_HOMEHUB_WIFI_SSID[0] != '\0')
  
@@ -20838,8 +20845,11 @@ index 0c74b08..0d8c0ea 100644
 +    bool force_look = false;
      uint32_t pending = KEEP_BLE;
      bool napped = false;
++    uint32_t away_streak = 0;   // consecutive asleep, nobody-watching looks finding none
      bool setup_done = config_setup_complete();
-@@ -515,7 +553,7 @@ static void keeper_task(void *arg) {
+     if (setup_done && muse_settings_ble_on()) {
+         // Registered devices boot with the phone companion off; the settings
+@@ -515,7 +561,7 @@ static void keeper_task(void *arg) {
              reload_creds(&joined_gen);
              next_try = 0;
              backoff = RETRY_MIN_US;
@@ -20848,7 +20858,7 @@ index 0c74b08..0d8c0ea 100644
          }
          if (pending & KEEP_RELOAD) {
              // Link saves a network it has already joined (provisioning), so
-@@ -537,12 +575,15 @@ static void keeper_task(void *arg) {
+@@ -537,12 +583,14 @@ static void keeper_task(void *arg) {
          }
          if (pending & KEEP_WIFI) {
              backoff = RETRY_MIN_US;
@@ -20858,7 +20868,6 @@ index 0c74b08..0d8c0ea 100644
 -                next_try = 0;
 -                away_backoff = AWAY_MIN_US;
 +            next_try = 0;
-+            away_backoff = away_start_us();
 +            force_look = true;
 +#if CONFIG_MUSE_CARPET_CARDS
 +            if (wifi_mgr_is_connected() && carpet_link_dial_fails() >= DIAL_STALL_FAILS) {
@@ -20869,7 +20878,7 @@ index 0c74b08..0d8c0ea 100644
          }
  
          bool have = s_ssid[0] != '\0' || WIFI_OVERRIDE;
-@@ -562,23 +603,48 @@ static void keeper_task(void *arg) {
+@@ -562,24 +610,62 @@ static void keeper_task(void *arg) {
                  ESP_LOGI(TAG, "screen off a while; left wifi");
                  napped = true;
              }
@@ -20920,9 +20929,23 @@ index 0c74b08..0d8c0ea 100644
 -            if (!first && none_nearby_lately()) {
 +            if (!first && !force_look && none_nearby_lately()) {
                  r = APP_WIFI_NOT_NEARBY;   // Link's join at boot just looked
++            } else if (!first && !force_look && s_away
++                       && muse_state_asleep() && away_streak >= AWAY_QUIET_AFTER) {
++                // Away for a while and the screen is asleep: the hotspot is
++                // tracked by the wake poke (KEEP_WIFI zeroes next_try the
++                // moment the screen lights, and a full look runs then), so
++                // while nobody is looking the ladder stretches past the 30 s
++                // cap instead of spending a two-scan radio window every round
++                // (2026-12-12: the 15/30 s cap kept a scan storm going while
++                // the carousel rendered, and LVGL stalled 2/2). Waking never
++                // sits here: the wake poke sets force_look, which cleared
++                // s_away before this test.
++                r = APP_WIFI_NOT_NEARBY;
++                away_streak++;   // same quiet ladder as a scanned look
              } else {
                  s_joining = true;
-@@ -590,6 +656,7 @@ static void keeper_task(void *arg) {
+                 if (first) {
+@@ -590,26 +676,43 @@ static void keeper_task(void *arg) {
                  r = app_wifi_join_saved(CONNECT_TIMEOUT_MS, first);
                  s_joining = false;
              }
@@ -20930,7 +20953,9 @@ index 0c74b08..0d8c0ea 100644
              int64_t now = esp_timer_get_time();
              if (r == APP_WIFI_JOINED) {
                  set_fail("");
-@@ -598,7 +665,7 @@ static void keeper_task(void *arg) {
+                 s_away = false;
++                away_streak = 0;
+                 joined_gen = gen;
                  // Joining a network moves it first.
                  reload_creds(&joined_gen);
                  backoff = RETRY_MIN_US;
@@ -20939,7 +20964,37 @@ index 0c74b08..0d8c0ea 100644
              } else if (r == APP_WIFI_NOT_NEARBY) {
                  // Quietly: nothing here touches the screen. Waking it or a
                  // talk press looks again at once (muse_wifi_apply), unless
-@@ -663,6 +730,11 @@ void muse_glue_start(void) {
+                 // this look was just now.
+                 set_fail("No saved network nearby");
+                 s_away = true;
+-                int64_t wait = muse_state_asleep() || away_backoff < AWAY_AWAKE_MAX_US ? away_backoff
+-                                                                                      : AWAY_AWAKE_MAX_US;
++                bool asleep = muse_state_asleep();
++                away_streak = asleep ? away_streak + 1 : 0;
++                // Waking looks again at once (muse_wifi_apply zeroes next_try
++                // through KEEP_WIFI), but that poke no longer restarts the
++                // ladder: away_backoff keeps doubling from where it was
++                // (2026-12-13: KEEP_WIFI reset it to the floor on every wake,
++                // so a watched screen never climbed past the 15 s cap and the
++                // radio spent a two-scan window every round — the 12-12
++                // storm, 2/2 of which stalled LVGL mid-carousel). Asleep and
++                // past AWAY_QUIET_AFTER, the cap lifts to AWAY_SLEEP_MAX_US:
++                // nobody is watching, and the wake look runs the moment the
++                // screen lights.
++                int64_t wait = asleep ? (away_streak > AWAY_QUIET_AFTER
++                                             ? (away_backoff > AWAY_MAX_US ? away_backoff : AWAY_MAX_US)
++                                             : away_backoff)
++                                      : (away_backoff < AWAY_AWAKE_MAX_US ? away_backoff : AWAY_AWAKE_MAX_US);
+                 next_try = now + wait;
+-                away_backoff = away_backoff * 2 > AWAY_MAX_US ? AWAY_MAX_US : away_backoff * 2;
+-                ESP_LOGI(TAG, "no saved wifi network nearby; looking again in %d s", (int)(wait / 1000000));
++                away_backoff = away_backoff * 2 > AWAY_SLEEP_MAX_US ? AWAY_SLEEP_MAX_US : away_backoff * 2;
++                ESP_LOGI(TAG, "no saved wifi network nearby; looking again in %d s%s",
++                         (int)(wait / 1000000), away_streak > AWAY_QUIET_AFTER ? " (quiet)" : "");
+             } else if (r == APP_WIFI_FAILED) {
+                 set_fail("Can't join; retrying");
+                 s_away = false;
+@@ -663,6 +766,11 @@ void muse_glue_start(void) {
          || xTaskCreate(keeper_task, "muse_keep", 6144, NULL, 4, &s_keeper) != pdPASS) {
          ESP_LOGE(TAG, "failed to start Muse tasks");
      }
