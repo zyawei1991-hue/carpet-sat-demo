@@ -36,8 +36,8 @@ android {
         // 星历 SDK 要 26（基础通信 SDK 只要 24），装到 24/25 上是 native 库起不来，不是少个功能
         minSdk = 26
         targetSdk = 34
-        versionCode = 129640
-        versionName = "1.29.64"
+        versionCode = 129650
+        versionName = "1.29.65"
 
         // 星历 aar 只带 arm64-v8a 的 libdecodeutil.so。真机都是 arm64，
         // 但别在这里加 abiFilters 之外的假设：换了 SoC 就得回来改
@@ -374,8 +374,21 @@ val verifyApkAndroidCompat by tasks.registering {
             Properties().apply { rootProject.file("local.properties").inputStream().use { load(it) } }
                 .getProperty("sdk.dir") ?: System.getenv("ANDROID_HOME") ?: ""
         }.getOrDefault("")
-        val jar = File(sdkRoot, "platforms/android-${android.compileSdk}/android.jar")
-        require(jar.exists()) { "找不到 $jar —— 它是这条核验的对照组，缺它就是没查" }
+        // AGP 9 的 minor 版 DSL 下 `android.compileSdk` 只剩大版本（37），而装的是 platforms/android-37.2，
+        // 且 `compileSdkVersion` 在这个 DSL 里是 setter 不是可读属性。原来拼 "android-$compileSdk"
+        // 在 37.x 上必然找不到 jar —— 12-13 第一次把 assembleDebug 放进闸门才撞出来。
+        // 改成按大版本在这台机器**实际装着**的 platform 里取最高 minor 版；取不到就红，不许悄悄跳过。
+        val major = "${android.compileSdk}"
+        val jar = File(sdkRoot, "platforms").listFiles { f -> f.isDirectory }
+            ?.filter { it.name == "android-$major" || it.name.startsWith("android-$major.") }
+            ?.filter { File(it, "android.jar").exists() }
+            ?.sortedByDescending { it.name }
+            ?.firstOrNull()
+            ?.let { File(it, "android.jar") }
+        require(jar != null) {
+            "找不到 android.jar（$sdkRoot/platforms 下没有 android-$major[.x] 带 jar）" +
+                " —— 它是这条核验的对照组，缺它就是没查"
+        }
         val script = rootProject.file("tools/dex_vs_android.py")
         // Gradle 9 摘掉了 Project.exec，改走 ProcessBuilder（语义不变：探测失败不算过，只喊出来）
         // 没 python 的机器（CI、别人笔记本）上不能把出包顶死，但必须喊出来，不能让"跳过"长得像"通过"
@@ -388,8 +401,13 @@ val verifyApkAndroidCompat by tasks.registering {
         if (py == null) {
             logger.warn("!! 这台机器上没有 python，APK↔android.jar 的核验**没跑**。别把它当成过了。")
         } else {
-            ProcessBuilder(py, script.absolutePath, apk.absolutePath, jar.absolutePath)
+            // 退出码必须接住：只 inheritIO 不判就是"喊完还是绿的"，一条不会红的核验等于没核验（12-13 实称出来的）
+            val code = ProcessBuilder(py, script.absolutePath, apk.absolutePath, jar.absolutePath)
                 .inheritIO().start().waitFor()
+            require(code == 0) {
+                "APK↔android.jar 核不过（退出码 $code）：包里有 Android 自己没提供的 java.*/javax.*，" +
+                    "明细见 tools/dex_vs_android.py 的输出"
+            }
         }
     }
 }

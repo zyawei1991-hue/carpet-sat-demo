@@ -959,12 +959,18 @@ internal fun photoCellPage(r: PhotoReport?, page: ScreenPage?, nowMs: Long, call
  * 没配（真没接）和配了但这次没答上来（密钥/地址/网络）。上一版一律写成「未接模型」，
  * 用户明明填过端点、每次都收到这一句，唯一能得出的结论是"App 没认我填的东西"。
  */
-private fun sourceLabel(line: Turn, modelConfigured: Boolean): String = when {
+internal fun sourceLabel(line: Turn, modelConfigured: Boolean): String = when {
     // 屏或小智自己答的话，没有经过手机这一关：这句话必须自己站一排，
     // 和 AI 回答混在一起说，就等于替它担保了
     line.source == ReplySource.MuseCloud -> "它自己在屏上答的"
     line.source == ReplySource.XiaozhiCloud -> "它自己在屏上答的"
     line.proactive -> "我主动提醒的"
+    // 红线③（域批 0 §8-4「代答必标 AI」）：圆屏起的那句是**分身替车主回的**，
+    // 判在 Model/规则两档之前 —— "替谁回的"比"谁生成的"更要紧，模型答的和规则答的都算代答，
+    // 一律带 AI 字样，绝不让时间线读起来像车主本人大半夜自己嘟囔了一句。
+    // 屏那一侧的身份在 payload 的 source 字段里；固件按它渲染属屏侧第二批，本批不新加 frame/cmd。
+    line.via == DialogOrigin.screen && line.from == TurnFrom.Ai ->
+        if (line.source == ReplySource.Model) "AI 替车主回的（模型）" else "AI 替车主回的（本机规则）"
     line.source == ReplySource.Model -> "AI 回答"
     line.source == ReplySource.Denied -> "这一步没被允许"
     // 规则答的话一定要和模型答的分开说，否则观众会把模板当成大模型。

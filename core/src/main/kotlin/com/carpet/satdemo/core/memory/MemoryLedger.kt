@@ -119,8 +119,16 @@ class MemoryLedger(
     /**
      * 这一轮能带进 prompt 的附录。**[allowed] 为空 = 默认档 = 一个字都不带**（owner 12-13 定案 4）。
      * 带出去就盖 lastUsedAtMs —— 沉底判据要的是"真的被用过"，不是"存在过"。
+     *
+     * **[kidsFacing] = 这一刻孩子会在听**（域批 0 的判据入口 `Domain.isKidsFacing(当前滞回道)`）。
+     * true 时同样一个字都不带，而且**不看 [allowed]** —— 那是三条回归红线里的「儿童域不上行」
+     * （`docs/TWIN-DOMAIN-IA-2026-12-13.md` §8-4）：车主把四类开关都点开，也不等于同意把
+     * 陪孩子那一窗的要点送去模型。放在这里而不是放在调用方，是为了让界面、网关、单测
+     * 共用同一个判定，别处再写一遍就早晚对不上。
+     * 注意**只拦上行**：摘要照压、家底页照列、删得掉照删 —— 红线说的是"不出这台机器"。
      */
-    fun appendixFor(allowed: Set<MemoryKind>): String {
+    fun appendixFor(allowed: Set<MemoryKind>, kidsFacing: Boolean = false): String {
+        if (kidsFacing) return ""
         val entry = _summary.value ?: return ""
         val text = SummaryCompressor.appendix(entry, allowed, nowMs())
         if (text.isNotEmpty()) store.touch(entry.id, nowMs())

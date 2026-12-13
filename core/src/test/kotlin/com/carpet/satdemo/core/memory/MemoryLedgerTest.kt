@@ -91,6 +91,25 @@ class MemoryLedgerTest {
     }
 
     @Test
+    fun `儿童域在听时一个字都不上行，开关全开也不行`() {
+        val store = InMemoryMemoryStore()
+        var now = 1_000L
+        val ledger = MemoryLedger(store, nowMs = { now })
+        val all = MemoryKind.entries.toSet()
+        assertNotNull(ledger.onTurns(rounds(filler + listOf("叫我王老板", "我不吃香菜", "我常去怀柔农家院吃饭"))))
+        // 红线①（域批 0 §8-4「儿童域不上行」）：传进来的布尔由 `Domain.isKidsFacing(滞回道)` 算，
+        // 判据只有一处，这里钉的是"它为 true 时开关全开也带不出去、并且不算被用过"
+        now = 2_000L
+        assertEquals("", ledger.appendixFor(all, kidsFacing = true))
+        // 拦的是上行，不是台账：摘要还在，家底页还列得出，也还删得掉
+        assertNotNull(ledger.current())
+        assertEquals(0L, assertNotNull(store.latestSummary()).lastUsedAtMs)
+        now = 3_000L
+        assertTrue(ledger.appendixFor(all, kidsFacing = false).contains("香菜"))
+        assertEquals(3_000L, assertNotNull(store.latestSummary()).lastUsedAtMs)
+    }
+
+    @Test
     fun `新开话题作废摘要，上一个话题的要点不许跨窗`() {
         val store = InMemoryMemoryStore()
         val ledger = MemoryLedger(store, log = {}, nowMs = { 1L })

@@ -719,9 +719,12 @@ fun AvatarCard(s: CardScope) {
             Tone.Neutral,
         )
         Text(
-            "记忆上行 ${up.size} / ${SummaryCompressor.L2_KINDS.size} 类（默认 0 类）· 逐条开关在「我的 → 隐私中心」",
+            if (s.app.memoryEgressHeldByKids())
+                "孩子在听这一窗（${domain.label}域）：四类全开也不上行 · 逐条开关在「我的 → 隐私中心」"
+            else
+                "记忆上行 ${up.size} / ${SummaryCompressor.L2_KINDS.size} 类（默认 0 类）· 逐条开关在「我的 → 隐私中心」",
             style = Type.Caption,
-            color = Ink.Sat,
+            color = if (s.app.memoryEgressHeldByKids()) Ink.Wait else Ink.Sat,
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(
@@ -730,7 +733,9 @@ fun AvatarCard(s: CardScope) {
                 ) { s.app.openTab(AppRuntime.Tab.Me) }
                 .padding(top = Grid.x4),
         )
-        Text("每一条代答都会先告诉对方是 AI", style = Type.Caption, color = Ink.Wait)
+        // 红线③ 的口径要说实话：AI 身份是**逐条标在记录里的**（模型答与本机规则答分开写），
+        // 不是答句开头念一句"我是 AI"。原话"先告诉对方是 AI"比实现多承诺了一层，12-13 改准
+        Text("代答的每一句都以 AI 身份入账，模型答的和规则答的分开标", style = Type.Caption, color = Ink.Wait)
     }
 }
 

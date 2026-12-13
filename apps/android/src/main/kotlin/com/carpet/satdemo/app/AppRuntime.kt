@@ -2333,8 +2333,16 @@ class AppRuntime(
      * 此刻**真的**会拼进 prompt 的那段附录（开了的类才有）。
      * 网关那个 lambda 读的就是这一个函数：界面上的"上行 N 条"和实际发出去的东西不许各算各的，
      * 单测也钉这里 —— 钉 prefs 只证明存了，钉它才证明"点了才上行"这条默认档真的生效。
+     *
+     * 域批 0 的红线①在这里接上真源：**孩子在听的那一窗（亲子道/讲故事道）一个字都不上行**，
+     * 判据是 `Domain.isKidsFacing` 读那条真滞回道（IA §8-4）。家底页仍走 [memoryFacts]，
+     * 看得见、删得掉不受这条影响。
      */
-    fun memoryAppendixNow(): String = memoryLedger.appendixFor(_memoryEgress.value)
+    fun memoryAppendixNow(): String =
+        memoryLedger.appendixFor(_memoryEgress.value, Domain.isKidsFacing(chatLane.value))
+
+    /** 红线①的界面口径：这一刻是不是"孩子在听"（上行被域闸压住，开关点了也不带） */
+    fun memoryEgressHeldByKids(): Boolean = Domain.isKidsFacing(chatLane.value)
 
     fun setMemoryEgress(kind: MemoryKind, on: Boolean) {
         if (kind !in SummaryCompressor.L2_KINDS) {

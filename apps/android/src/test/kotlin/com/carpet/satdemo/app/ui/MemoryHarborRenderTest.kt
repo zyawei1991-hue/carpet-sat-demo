@@ -10,10 +10,13 @@ import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.carpet.satdemo.app.AppRuntime
+import com.carpet.satdemo.core.ai.AiGateway
 import com.carpet.satdemo.core.ai.DialogBridge
+import com.carpet.satdemo.core.ai.Lane
 import com.carpet.satdemo.core.ai.ReplySource
 import com.carpet.satdemo.core.ai.Turn
 import com.carpet.satdemo.core.ai.TurnFrom
+import com.carpet.satdemo.core.ai.TurnScene
 import com.carpet.satdemo.core.memory.MemoryKind
 import com.carpet.satdemo.core.memory.SummaryCompressor
 import org.junit.Assert.assertEquals
@@ -156,6 +159,59 @@ class MemoryHarborRenderTest {
             compose.waitForIdle()
             assertNull("摘要跨了话题窗", app.memorySummary.value)
             assertTrue("「新开话题」是把记录留住的，别顺手清了台账", app.chat.value.size > before)
+        } finally {
+            app.release()
+        }
+    }
+
+    /** 把网关那条**真在用的**滞回道拨到某一档（批 0 的域行与红线①都读它，界面不自己猜） */
+    private fun holdLane(app: AppRuntime, scene: TurnScene?) {
+        val gw = AppRuntime::class.java.getDeclaredField("ai").apply { isAccessible = true }.get(app) as AiGateway
+        AiGateway::class.java.getDeclaredField("heldLane").apply { isAccessible = true }
+            .set(gw, scene?.let { Lane(it, 0) })
+    }
+
+    /** 唯一 turnId 的一轮。StateFlow 只在**真有新轮次**时发，撞 id 就不触发 chatLane 重算 */
+    private fun oneRound(app: AppRuntime, text: String, id: String) {
+        val b = bridge(app)
+        b.log.append(Turn(TurnFrom.Me, text, ReplySource.LocalRule, turnId = id))
+        b.log.append(Turn(TurnFrom.Ai, "好的", ReplySource.LocalRule, turnId = id))
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
+    }
+
+    private fun mountAvatar(app: AppRuntime) {
+        compose.setContent { CarpetTheme { AvatarCard(CardScope(app, app.status.value)) } }
+        compose.waitForIdle()
+    }
+
+    /** 动态文案（带域名的那一行）按子串判 */
+    private fun shownPart(text: String) = assertTrue(
+        "卡上找不到含「$text」的一行（当前命中 ${compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().size} 个）",
+        compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty(),
+    )
+
+    @Test
+    @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
+    fun `红线1 滞回到亲子道时四类全开也不上行`() {
+        val app = AppRuntime(ctx)
+        try {
+            chatRounds(app, tenRounds)
+            app.setMemoryEgress(MemoryKind.TASTE, true)
+            assertTrue("前置条件：生活域里点了开关就该上行 → ${app.memoryAppendixNow()}", app.memoryAppendixNow().contains("香菜"))
+            holdLane(app, TurnScene.family)
+            oneRound(app, "再讲一个小羊的故事", "kid1")
+            assertEquals("分身卡那行读的就是这条滞回道", TurnScene.family, app.chatLane.value)
+            assertTrue(app.memoryEgressHeldByKids())
+            assertEquals("儿童域在听，一个字都不许上行", "", app.memoryAppendixNow())
+            assertNotNullish(app.memorySummary.value)
+            mountAvatar(app)
+            shownPart("孩子在听这一窗")
+            // 道回生活域：开关还开着，上行照旧 —— 红线说的是"那一窗不带"，不是"从此不再带"
+            holdLane(app, TurnScene.assistant)
+            oneRound(app, "行", "back1")
+            assertFalse(app.memoryEgressHeldByKids())
+            assertTrue(app.memoryAppendixNow().contains("香菜"))
         } finally {
             app.release()
         }
