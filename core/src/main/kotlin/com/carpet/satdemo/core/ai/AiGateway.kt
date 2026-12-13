@@ -50,6 +50,17 @@ class AiGateway(
     val KIDS_PERSONAS: Set<Persona> = setOf(Persona.Family, Persona.StoryTeller, Persona.EnglishTutor)
 
     /**
+     * 记忆层的 system 附录（批 A：L2 摘要）。**默认空串 = 一个字都不带**
+     * （owner 12-13 定案 4：L2 即便 `GATED_C`，也要隐私中心逐条显式开启才真的进 prompt）。
+     *
+     * 这一刀刻意留在网关外面、由宿主喂进来：网关不认识落盘、也不决定谁上行
+     * （`docs/MEMORY-DATA-CONTRACT.md` §4.2 的判定在记忆层与出网闸那边）。
+     * 它只是"这段附录能不能拼在事实表后面"，不参与决定，也就改不动路由。
+     */
+    @Volatile
+    var memoryAppendix: () -> String = { "" }
+
+    /**
      * 亲子档的逐句闸：流式那句马上要合成开口，等不到整段回来再把关。
      * 非亲子档原样透传（函数不变），不给守护档的句子里硬塞一层判定。
      */
@@ -69,6 +80,13 @@ class AiGateway(
 
     /** L3 滞回状态（SceneRecognizer 用）：上一轮自动识别出的道 + 已沿用轮数，换话题/出窗由调用清 */
     private var heldLane: Lane? = null
+
+    /**
+     * 此刻滞回在哪条道上（批 0 分身页那行「域 · 人格道」的**唯一来源**，与识别日志同源）。
+     * 只给读、不给界面改：改道只能靠说下一句或 [newSession] —— 界面能设"域"而模型还在另一条道上，
+     * 是现场最容易穿帮的那种不一致。
+     */
+    val currentLaneScene: TurnScene? get() = heldLane?.scene
 
     /** 发给模型的按人格取（[historyFor]）；这条是排障总视图，拼接顺序按人格声明序 */
     val history: List<ChatTurn> get() = tracks.values.flatMap { it.turns.toList() }
@@ -153,7 +171,7 @@ class AiGateway(
             // 没命中关键词也要能答：走模型，但事实表里只有状态机给得出的东西。
             // 事实表按人格取材 —— 亲子/助手态不喂卫星，模型手里没卫星料就绕不回卫星
             val facts = summarize(ctx, persona, nowMs())
-            val out = model(facts + hintLine(hint), q, persona, onSentence = kidsGate(onSentence, kids))
+            val out = model(facts + hintLine(hint) + memoryLine(), q, persona, onSentence = kidsGate(onSentence, kids))
             return record(
                 if (out != null) AiReply(guard(out, kids), skill = null, source = ReplySource.Model)
                 else AiReply(noMatch(persona), skill = null, source = ReplySource.LocalFallback),
@@ -205,7 +223,7 @@ class AiGateway(
                 }
             } else null
             val answer = model(
-                facts + hintLine(hint) + summarize(ctx, persona, nowMs()), q, persona,
+                facts + hintLine(hint) + memoryLine() + summarize(ctx, persona, nowMs()), q, persona,
                 fallbackNote = "用技能自己的话术兜底", onSentence = streamGate,
             )
             job?.cancel()
@@ -249,6 +267,13 @@ class AiGateway(
 
     /** 场景提示拼成事实表尾部的一行；空就不占地方 */
     private fun hintLine(hint: String?): String = hint?.takeIf { it.isNotBlank() }?.let { "对话场景提示：$it\n" } ?: ""
+
+    /**
+     * 记忆附录取一次。**每问现取**（不是在构造时抓一份字符串）：摘要可能刚被压出来、
+     * 也可能在家底页被逐条关掉或被清空，抓到引用上的那份就是过期的上行面。
+     * 取不到就当没有 —— 落盘读失败不许把一句话问不出答案来（同 `TurnStore` 那条纪律）。
+     */
+    private fun memoryLine(): String = runCatching { memoryAppendix() }.getOrDefault("")
 
     /**
      * 真模型那一趟。两个调用点只差兜底那句的措辞，所以失败日志在这里统一带上耗时和原因。

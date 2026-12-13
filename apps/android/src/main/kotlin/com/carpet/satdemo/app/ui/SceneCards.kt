@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,10 +29,13 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -49,6 +53,9 @@ import com.carpet.satdemo.app.AppRuntime
 import com.carpet.satdemo.app.MaintStore
 import com.carpet.satdemo.core.ai.TurnFrom
 import com.carpet.satdemo.core.ai.TurnScene
+import com.carpet.satdemo.core.ai.Domain
+import com.carpet.satdemo.core.memory.MemoryKind
+import com.carpet.satdemo.core.memory.SummaryCompressor
 import com.carpet.satdemo.core.devices.Device
 import com.carpet.satdemo.core.devices.DeviceKind
 import com.carpet.satdemo.core.devices.DeviceLink
@@ -677,19 +684,64 @@ fun HealthAgentCard(s: CardScope) {
     }
 }
 
+/**
+ * 分身卡（域批 0：**三行假数换成真源**，IA §8-2 那一条的落点）。
+ *
+ * 原来这里是 `今日代答 9 条 / 转真人 2 条 / 被否决 1 条` 三行写死的数 —— 架构 §3.5 判它"只有壳"判得对。
+ * 现在三件事各归各位：
+ * ① 代答开关是**真开关**（判定在 `DialogBridge.proxyEnabled`，关掉之后屏起的句子只入账不代答）；
+ * ② 域与人格道读 [AppRuntime.chatDomain] / [AppRuntime.chatLane]，那两条是从 SceneRecognizer
+ *    同源的那条滞回道上来的，界面不自己再猜一遍场景；
+ * ③ 承诺条数**没有数据源就写"还没接"**，不给 0 冒充（IA §8-2 原话）。
+ * 「它记得你这些」这一行**指向**家底页（Tab4 隐私中心那一节），内容不在这里复制一份。
+ */
 @Composable
 fun AvatarCard(s: CardScope) {
-    InkCard(icon = MIcons.model, mock = s.mock(Capability.AiAgent)) {
-        CardTitle("分身", trailing = "代答中")
-        ValueRow("今日代答", "9 条")
-        ValueRow("转真人", "2 条")
-        ValueRow("被否决", "1 条")
-        Text(
-            "每一条代答都会先告诉对方是 AI",
-            style = Type.Caption,
-            color = Ink.Wait,
+    val proxy = s.app.avatarProxyFlow.collectAsState().value
+    val domain = s.app.chatDomain.collectAsState().value
+    val lane = s.app.chatLane.collectAsState().value
+    val facts = s.app.memoryFacts()
+    val up = s.app.memoryEgress.collectAsState().value
+    InkCard(icon = MIcons.model, mock = false) {
+        CardTitle("分身", trailing = if (proxy) "代答中" else "已暂停")
+        KidsToggleRow(
+            title = "让分身替我回一句",
+            hint = if (proxy) "圆屏说上来的话由车宠答，答句一律标 AI" else "已暂停：屏上的话只进台账，不替车主回",
+            checked = proxy,
+        ) { s.app.setAvatarProxy(it) }
+        HairLine()
+        ValueRow("此刻在哪条道", "${domain.label}域 · ${laneLabel(lane)}")
+        // 「转真人 / 被否决」那两行原来是写死的数。A2A 那条链路没接之前，这里只许说"还没接"
+        ValueRow("今日代答", "还没接（A2A 代回消息未实装）", Tone.Wait)
+        ValueRow(
+            "它记得你这些",
+            if (facts.isEmpty()) "还没压出摘要（不满 10 轮）" else "${facts.size} 条要点",
+            Tone.Neutral,
         )
+        Text(
+            "记忆上行 ${up.size} / ${SummaryCompressor.L2_KINDS.size} 类（默认 0 类）· 逐条开关在「我的 → 隐私中心」",
+            style = Type.Caption,
+            color = Ink.Sat,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                ) { s.app.openTab(AppRuntime.Tab.Me) }
+                .padding(top = Grid.x4),
+        )
+        Text("每一条代答都会先告诉对方是 AI", style = Type.Caption, color = Ink.Wait)
     }
+}
+
+/** 五档人格道的人读名字。用现词（对话 chip 与场景页标题里就是这几个），不另造一套说法 */
+private fun laneLabel(scene: TurnScene?): String = when (scene) {
+    TurnScene.vehicle -> "车载守护"
+    TurnScene.family -> "亲子陪伴"
+    TurnScene.story -> "讲故事"
+    TurnScene.english -> "英语陪练"
+    TurnScene.assistant -> "通用助手"
+    null -> "还没识别过"
 }
 
 @Composable
@@ -775,6 +827,9 @@ fun PrivacyCard(s: CardScope) {
             hint = if (kidsQuiet) "夜里亲子对话只答一句晚安，不走模型" else "已关：亲子对话夜间照常走模型",
             checked = kidsQuiet,
         ) { s.app.setKidsQuiet(it) }
+        HairLine()
+        // 家底页（记忆批 A）：入口「它记得你这些」，12-13 定案挂在隐私中心里的一节、不加 Tab
+        MemoryHarbor(s)
         Text(
             "出网说明：保养工单、寻车分享这些要出网的请求，跟随上面的家长隐私档，没有单独的开关",
             style = Type.Caption,
@@ -805,6 +860,95 @@ private fun KidsToggleRow(title: String, hint: String, checked: Boolean, onChang
         }
         // Switch 自带 onCheckedChange 会自己消费点击，不会冒泡到行的 clickable —— 不双触发
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+/**
+ * **家底页**（记忆批 A）。入口名就叫「它记得你这些」，挂在隐私中心里的一节 ——
+ * 12-13 定案：Tab4「我的」→ 隐私中心内一节，**不加 Tab**（`docs/TWIN-MEMORY-IA-2026-12-13.md` §8）。
+ *
+ * 界面上必须能读出契约那三条，缺一条这一节就只是装饰：
+ * ① **记了什么**：逐条列出摘要要点（值已脱敏，车牌是掩码后的）；
+ * ② **默认一条都不上行**：四类要点各一枚开关，全默认关，开着的那几类才进 prompt；
+ * ③ **删得掉**：清空是 L1+L2+L3 三层级联（A-1），不是只把聊天列表擦掉。
+ *
+ * 版式沿用这张卡自己的行距（[KidsToggleRow] 那一枚开关的行），不新造一套控件。
+ */
+@Composable
+private fun MemoryHarbor(s: CardScope) {
+    val summary = s.app.memorySummary.collectAsState().value
+    val up = s.app.memoryEgress.collectAsState().value
+    val facts = remember(summary) { s.app.memoryFacts() }
+    var wipeOpen by rememberSaveable { mutableStateOf(false) }
+
+    CardTitle("它记得你这些", trailing = if (facts.isEmpty()) "还没压出摘要" else "${facts.size} 条要点")
+    Text(
+        "聊满 10 轮在本机压一次（纯规则，不上传、不引模型）。下面每一类都要**显式打开**才会进模型上下文，默认全关。",
+        style = Type.Caption,
+        color = Ink.TextLow,
+    )
+    HairLine()
+    // 四类要点各一枚开关。当前摘要里没有这一类时也照样摆 —— 开关管的是"以后这类上不上行"，
+    // 只摆有内容的那几类会让用户以为"没列出来就是没记"
+    SummaryCompressor.L2_KINDS.forEach { kind ->
+        val n = facts.count { it.kind == kind }
+        KidsToggleRow(
+            title = SummaryCompressor.label(kind),
+            hint = when {
+                n == 0 -> "这一类还没记到"
+                kind in up -> "本机记了 $n 条 · 正在上行"
+                else -> "本机记了 $n 条 · 未上行"
+            },
+            checked = kind in up,
+        ) { s.app.setMemoryEgress(kind, it) }
+    }
+    if (facts.isNotEmpty()) {
+        HairLine()
+        facts.forEach { f -> ValueRow(SummaryCompressor.label(f.kind), f.text) }
+        ValueRow("来自", "${summary?.provenance?.size ?: 0} 轮对话 · 存本机", Tone.Neutral)
+    }
+    if (s.app.memoryProfileCount == 0) {
+        // 批 A 只落 L2。画像表（L3）还没建 —— 说"还没接"，不用 0 条冒充"一条没记"
+        Text("家人称呼、常用地点这类画像条目：还没接（批 B）", style = Type.Caption, color = Ink.Wait)
+    }
+    HairLine()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { wipeOpen = true }
+            .defaultMinSize(minHeight = 48.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("清空所有对话与记忆", style = Type.Body, color = Ink.Alert)
+            Text("台账 + 摘要 + 画像一起清，不可恢复", style = Type.Caption, color = Ink.TextLow)
+        }
+        Badge("A-1 级联", Tone.Wait)
+    }
+    if (wipeOpen) {
+        AlertDialog(
+            onDismissRequest = { wipeOpen = false },
+            title = { Text("清空所有对话与记忆", color = Ink.TextHigh) },
+            text = {
+                Text(
+                    "这一步同时清三层：对话台账（含圆屏那边说过的话）、本机摘要、画像条目，" +
+                        "并断掉模型的上下文。只想换个话题的话，用对话页的「新开话题」——那一步保留记录、只废掉摘要。",
+                    color = Ink.TextMid,
+                    style = Type.Caption,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    s.app.clearAllChatAndMemory()
+                    wipeOpen = false
+                }) { Text("确认清空", color = Ink.Alert) }
+            },
+            dismissButton = {
+                TextButton(onClick = { wipeOpen = false }) { Text("算了", color = Ink.TextMid) }
+            },
+            containerColor = Ink.Card,
+        )
     }
 }
 

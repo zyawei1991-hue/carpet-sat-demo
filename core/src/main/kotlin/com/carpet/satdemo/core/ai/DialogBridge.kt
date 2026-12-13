@@ -71,6 +71,16 @@ class DialogBridge(
      * 时间判定不许在读死在 core 里，否则 21:30 的边界永远测不了。
      */
     private val quietNow: () -> Boolean = { KidsQuietHours.isQuietNow() },
+    /**
+     * 分身「代答」总开关（批 0，界面在 Tab4 分身页那张卡上）。
+     * false = 圆屏说上来的话**只入账不代答**：问句照样落库、照样回镜（车主得看得见有人问过），
+     * 只是不再由我们的网关答一句出去。
+     *
+     * 默认 true = 沿用现有行为（1.29.63 之前没有这个开关），所以现有单测一条都不用改。
+     * 关掉的必须是"开口"这一件事，不能顺手把台账也砍了 —— 否则「暂停代答」变成"删了记录
+     * 才发现它其实回过"，那是另一类事故。
+     */
+    private val proxyEnabled: () -> Boolean = { true },
 ) {
     private var turnSeq = 0
 
@@ -255,6 +265,23 @@ class DialogBridge(
             launch {
                 log.record(d, screenScene())
                 note("屏侧云代答一句话：只入账，不触发技能，也不回镜（那句话屏上已经显示过了）")
+            }
+            return
+        }
+        if (!proxyEnabled()) {
+            // 批 0 的代答开关：关掉的是"替车主回一句"，不是"车主看得见"。
+            // 问句照常落库 + 回镜（和 [ask] 那条路径同一形状），只是不进模型、不出答句
+            launch {
+                val q = d.text.trim()
+                if (q.isEmpty()) return@launch
+                val asked = log.append(
+                    Turn(
+                        from = TurnFrom.Me, text = q, source = ReplySource.LocalRule,
+                        via = DialogOrigin.screen, turnId = d.turnId, scene = screenScene(),
+                    ),
+                )
+                if (asked != null) mirror(asked)
+                note("分身代答已暂停：这句只记账，不替车主回")
             }
             return
         }

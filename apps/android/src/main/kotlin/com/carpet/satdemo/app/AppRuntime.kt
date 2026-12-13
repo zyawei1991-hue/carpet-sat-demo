@@ -28,6 +28,13 @@ import com.carpet.satdemo.core.ai.Turn
 import com.carpet.satdemo.core.ai.TurnFrom
 import com.carpet.satdemo.core.ai.TurnScene
 import com.carpet.satdemo.core.ai.TurnTrace
+import com.carpet.satdemo.core.ai.Domain
+import com.carpet.satdemo.core.memory.MemoryEntry
+import com.carpet.satdemo.core.memory.MemoryFact
+import com.carpet.satdemo.core.memory.MemoryKind
+import com.carpet.satdemo.core.memory.MemoryLedger
+import com.carpet.satdemo.core.memory.MemoryStore
+import com.carpet.satdemo.core.memory.SummaryCompressor
 import com.carpet.satdemo.core.vitals.JsonFileVitalPersistence
 import com.carpet.satdemo.core.vitals.VitalStore
 import com.carpet.satdemo.core.vitals.YuchengVitalSource
@@ -1129,6 +1136,26 @@ class AppRuntime(
         runtime.log(if (on) "夜间静默 → 开（21:30–06:30 亲子对话答晚安，不走模型）" else "夜间静默 → 关（亲子对话夜间照常走模型）")
     }
 
+    /**
+     * 批 0：分身「代答」开关（域整合那份 IA §8-2 要的第一行真数）。
+     * 以前分身卡上那行「代答中」是写死的假数，「暂停代答」是 Scene 上的一个动作名 —— 点了什么都不改。
+     * 默认开 = 与 1.29.63 之前的行为逐字一致（判定本体在 `DialogBridge.proxyEnabled`）。
+     */
+    private val _avatarProxy = MutableStateFlow(prefs.getBoolean(KEY_AVATAR_PROXY, true))
+    val avatarProxy: Boolean get() = _avatarProxy.value
+
+    /** UI 面订阅入口：分身卡上那行状态跟着翻面重组 */
+    val avatarProxyFlow: StateFlow<Boolean> = _avatarProxy
+
+    fun setAvatarProxy(on: Boolean) {
+        _avatarProxy.value = on
+        prefs.edit().putBoolean(KEY_AVATAR_PROXY, on).apply()
+        runtime.log(
+            if (on) "分身代答 → 开（圆屏说上来的话由车宠回一句）"
+            else "分身代答 → 暂停（屏上的话只记账，不替车主回）"
+        )
+    }
+
     /** 当前场景。场景切换只改这个数，不动连接（§5.3 硬要求 #1/#2） */
     private val _scene = MutableStateFlow(Scene.Vehicle)
     val scene: StateFlow<Scene> = _scene
@@ -1254,6 +1281,10 @@ class AppRuntime(
     /** 新开话题（任务书 §5「全部」面板）：清模型上下文 + 时间线插分隔线。二次确认在 UI 侧 */
     fun newChatTopic() {
         ai.newSession()
+        // 契约 §5.4：**摘要不许跨窗**。上一个话题压出来的要点接着喂给新话题，
+        // 就是「隔夜还接着聊」那种事故。基线传**此刻的轮数**而不是零：台账留着，
+        // 归零会让下一次时间线变化立刻又数满 10 轮、把刚废掉的摘要原地复活
+        memoryLedger.invalidate("新开话题", SummaryCompressor.roundsOf(chat.value))
         dialog.marker("── 新开话题 · 上面的记录保留 ──")
     }
 
@@ -2261,10 +2292,110 @@ class AppRuntime(
         // "此刻在不在静默窗"不用喂 —— core 默认走真钟（KidsQuietHours.isQuietNow），
         // 手机上没有假钟的场景。
         quietEnabled = { kidsQuiet },
+        // 批 0：分身卡上那个开关的落点。每次用时现读，关掉的瞬间下一句就不代答
+        proxyEnabled = { avatarProxy },
     )
 
     /** 唯一的那份对话时间线。圆屏和手机都只是它的两个入口 */
     val chat: StateFlow<List<Turn>> = dialog.log.turns
+
+    // ── 记忆层（批 A：L2 摘要）────────────────────────────────────────────────────
+    /**
+     * 摘要的账本 + 落盘（`MemoryDatabase.kt`）。批 A 只落 L2，`memory_profile` 那张表留批 B ——
+     * 但接口从第一天就是三层形状，批 B 建表时这一段的调用方一行都不用改。
+     * [MemoryStore] 一起留着：家底页要说"库里现在几条"，那得是库的答案，不是内存的答案。
+     */
+    private val memory: Pair<MemoryLedger, MemoryStore> =
+        memoryLedgerWithDb(host, log = { line -> runtimeRef?.log(line) })
+
+    private val memoryLedger: MemoryLedger get() = memory.first
+
+    /** 家底页订阅这一条：压出新摘要、作废、清空都跟着换文案（批 B 的画像计数走 [memoryProfileCount]） */
+    val memorySummary: StateFlow<MemoryEntry?> get() = memoryLedger.summary
+
+    /** 画像表条数。批 A 恒为 0 —— 家底页据此写"还没接"，不写"0 条"冒充"一条没记" */
+    val memoryProfileCount: Int get() = memory.second.profileCount()
+
+    /**
+     * 逐条上行开关（owner 12-13 定案 4：**默认全关，0 条上行**）。
+     * 只认 [SummaryCompressor.L2_KINDS] 那 4 类；读 prefs 时也过这张白名单，
+     * 于是一类将来被撤掉，老 prefs 里的值不会悄悄复活。
+     */
+    private val _memoryEgress = MutableStateFlow(loadMemoryEgress())
+    val memoryEgress: StateFlow<Set<MemoryKind>> = _memoryEgress
+
+    fun isMemoryEgressOn(kind: MemoryKind): Boolean = kind in _memoryEgress.value
+
+    /** 家底页那几行的正文（类别 + 值）。顺序与进 prompt 的一致，界面上不另排一套 */
+    fun memoryFacts(): List<MemoryFact> = SummaryCompressor.decodeFacts(memoryLedger.current()?.structured)
+
+    /**
+     * 此刻**真的**会拼进 prompt 的那段附录（开了的类才有）。
+     * 网关那个 lambda 读的就是这一个函数：界面上的"上行 N 条"和实际发出去的东西不许各算各的，
+     * 单测也钉这里 —— 钉 prefs 只证明存了，钉它才证明"点了才上行"这条默认档真的生效。
+     */
+    fun memoryAppendixNow(): String = memoryLedger.appendixFor(_memoryEgress.value)
+
+    fun setMemoryEgress(kind: MemoryKind, on: Boolean) {
+        if (kind !in SummaryCompressor.L2_KINDS) {
+            // 「待办」那一类（提醒偏好）不在批 A 的上行面上：点开它没意义，比让它假装生效诚实
+            runtime.log("「${SummaryCompressor.label(kind)}」这一类批 A 不上行，开关不生效")
+            return
+        }
+        val next = if (on) _memoryEgress.value + kind else _memoryEgress.value - kind
+        _memoryEgress.value = next
+        prefs.edit().putString(KEY_MEMORY_EGRESS, next.joinToString(",") { it.name }).apply()
+        runtime.log(
+            "记忆上行 →「${SummaryCompressor.label(kind)}」${if (on) "开（这类要点会进模型上下文）" else "关"}" +
+                "；当前 $next.size 类上行，默认 0 类"
+        )
+    }
+
+    private fun loadMemoryEgress(): Set<MemoryKind> =
+        (prefs.getString(KEY_MEMORY_EGRESS, null) ?: "").split(',')
+            .mapNotNull { name -> SummaryCompressor.L2_KINDS.firstOrNull { it.name == name } }
+            .toSet()
+
+    /**
+     * 分身页那行「域 · 人格道」（批 0 唯一新增的界面事实源）。
+     * 跟着时间线走：每落一轮重算一次，读的是网关里那条**真在用的**滞回道，不是界面自己猜的。
+     */
+    private val _chatDomain = MutableStateFlow(Domain.LIFE)
+    val chatDomain: StateFlow<Domain> = _chatDomain
+
+    /** 那条道此刻具体是哪一副人格（null = 这轮还没经过自动识别，界面要写"还没识别过"而不是猜） */
+    private val _chatLane = MutableStateFlow<TurnScene?>(null)
+    val chatLane: StateFlow<TurnScene?> = _chatLane
+
+    init {
+        // 摘要的触发点挂在**整条时间线**上（契约 §1：摘要从全量里压，网关只握自己那条 20 轮道）。
+        // 冷启动回灌不漏：ConversationLog 的 seed 在构造时就有值，第一次 collect 立刻拿到全量。
+        // 平时这里只是一次数轮次（≤200 条），真落库只在满 10 轮那一次。
+        scope.launch {
+            dialog.log.turns.collect { turns ->
+                memoryLedger.onTurns(turns)
+                val lane = ai.currentLaneScene ?: chatTurnScene()
+                _chatLane.value = lane
+                _chatDomain.value = Domain.of(lane)
+            }
+        }
+        // 附录每问现取。网关不参与决定谁上行，它只问一句"这轮能带什么"（IA §9 那条口径的落点）
+        ai.memoryAppendix = { memoryAppendixNow() }
+    }
+
+    /**
+     * **A-1 硬门槛的落点**：「清空所有对话」一次收干净三层（契约 §4.3）。
+     * 只清 L1 的话，"删了聊天 AI 还记得"是隐私事故，不是体验瑕疵。
+     * `TurnDao.clear` 在此之前全仓零调用点 —— 这条函数就是那个调用点，单测钉它。
+     * 二次确认在 UI 侧（隐私卡的「它记得你这些」那一节），这里不弹窗。
+     */
+    fun clearAllChatAndMemory() {
+        val before = chat.value.size
+        dialog.log.clear()        // L1：内存那份 + turns 表
+        memoryLedger.clearAll()   // L2 摘要 + L3 画像（级联，不留"只清了聊天"的缝）
+        ai.newSession()           // 模型侧按人格的那 20 轮道一起断掉，否则删完还能接着聊
+        runtime.log("已清空所有对话：L1 台账 $before 条 + L2 摘要 + L3 画像，模型上下文一并断")
+    }
 
     /** 发出去的那句还在等回答。首屏那条占位气泡靠它，不然按了发送屏幕不动 */
     val aiThinking: StateFlow<Boolean> get() = dialog.thinking
@@ -3322,6 +3453,16 @@ class AppRuntime(
         /** 家长端管控（owner 12-12 拍板 A/B）：内容分级、夜间静默，都默认开 */
         private const val KEY_KIDS_FILTER = "kids_filter"
         private const val KEY_KIDS_QUIET = "kids_quiet"
+
+        /**
+         * 记忆层逐条上行开关（owner 12-13 定案 4）：存的是**已开启的 kind 名**，逗号拼。
+         * 默认 null = 空集 = 0 条上行。**只存类别名，不存摘要内容**——内容在 memory.db，
+         * 这把 prefs 的敏感面维持在"四个枚举名"那么大。
+         */
+        private const val KEY_MEMORY_EGRESS = "memory_egress_kinds"
+
+        /** 分身页「让分身代答」总开关（批 0）：默认开 = 沿用现有行为，关掉=只入账不代答 */
+        private const val KEY_AVATAR_PROXY = "avatar_proxy"
 
         /** 主动扫描的间隔。比 1Hz 慢一个量级：提醒是"这事值得说一句"，不是刷屏 */
         private const val AI_SCAN_MS = 10_000L

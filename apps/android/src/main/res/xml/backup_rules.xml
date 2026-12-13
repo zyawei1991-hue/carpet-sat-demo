@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A-2 的第二道（API 30 及以下读这一份）：`android:allowBackup="false"` 已经关了整机备份，
+  这份文件是给"哪天有人把 allowBackup 改回 true"兜底的 —— 数据库、密钥、记忆层一律不在放行清单里。
+  形状照 Android 官方 full-backup-content：<include> 是白名单，没列的目录不会被备份。
+-->
+<full-backup-content>
+    <!-- 什么都不放行：no include = 全排除。注释掉的那行是"如果将来要放行某张表"的写法示例 -->
+    <!-- <include domain="database" path="allowed.db"/> -->
+    <exclude domain="database" path="chat.db" />
+    <exclude domain="database" path="memory.db" />
+    <exclude domain="sharedpref" path="demo.xml" />
+    <exclude domain="file" path="vitals.json" />
+    <exclude domain="external" path="recent-photos" />
+</full-backup-content>

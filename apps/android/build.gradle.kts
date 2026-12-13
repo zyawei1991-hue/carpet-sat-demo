@@ -36,8 +36,8 @@ android {
         // 星历 SDK 要 26（基础通信 SDK 只要 24），装到 24/25 上是 native 库起不来，不是少个功能
         minSdk = 26
         targetSdk = 34
-        versionCode = 129630
-        versionName = "1.29.63"
+        versionCode = 129640
+        versionName = "1.29.64"
 
         // 星历 aar 只带 arm64-v8a 的 libdecodeutil.so。真机都是 arm64，
         // 但别在这里加 abiFilters 之外的假设：换了 SoC 就得回来改
@@ -317,6 +317,44 @@ tasks.register("verifyCleartextPolicy") {
 
 // 出包顺带就把这条查了，别指望人记得单独跑
 tasks.matching { it.name == "assembleDebug" }.configureEach { finalizedBy("verifyCleartextPolicy") }
+
+/**
+ * **A-2「备份面关掉」的取证处**（`docs/TWIN-MEMORY-IA-2026-12-13.md` §9，owner 12-13 拍板的批 A 硬门槛）。
+ * 和 [verifyCleartextPolicy] 同一个道理：查**合并产物**而不是源文件 —— 厂商 aar 也允许写
+ * `allowBackup="true"`，源文件绿着、装机行为却还是"能备份"，这种缝只有 merger 输出看得见。
+ */
+tasks.register("verifyBackupPolicy") {
+    group = "verification"
+    description = "在 merger 产物上确认：allowBackup=false，且两份备份排除文件真的挂上了"
+    doLast {
+        val merged = fileTree(layout.buildDirectory.asFile.get())
+            .matching { include("**/merged_manifest/debug/**/AndroidManifest.xml") }
+            .files.firstOrNull()
+            ?: error("没找到 merger 输出的 manifest —— 先跑一次 :app:processDebugMainManifest")
+        val xml = merged.readText()
+        require(xml.contains("""android:allowBackup="false"""")) {
+            """备份面是开着的（allowBackup 不是 false）。合并后的清单一旦被某个 aar 顶成 true，""" +
+                """chat.db / memory.db / SharedPreferences（含 ai_key）就能被整机备份搬走"""
+        }
+        require(!xml.contains("""android:allowBackup="true"""")) {
+            "合并产物里出现了 allowBackup=\"true\"：说明有库的属性赢了，A-2 等于没做"
+        }
+        require(xml.contains("android:dataExtractionRules=")) {
+            "清单没挂 dataExtractionRules（API 31+ 读这一份），排除文件成了摆设"
+        }
+        require(xml.contains("android:fullBackupContent=")) {
+            "清单没挂 fullBackupContent（API 30 及以下读这一份），排除文件成了摆设"
+        }
+        listOf("backup_rules.xml", "data_extraction_rules.xml").forEach { name ->
+            val f = file("src/main/res/xml/$name")
+            require(f.exists()) { "缺 res/xml/$name：manifest 挂了一个不存在的文件，装机才会发现" }
+            require(f.readText().contains("<exclude")) { "$name 里一条 exclude 都没有，等于没写" }
+        }
+        logger.lifecycle("备份策略：allowBackup=false + 云备份/迁移双排除，minSdk 侧文件齐 ✅")
+    }
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach { finalizedBy("verifyBackupPolicy") }
 
 /**
  * **这条是给 V1.8 那次闪退补的**。根因是 `:core` 里用了 JDK 11 的 `java.net.http.HttpClient`

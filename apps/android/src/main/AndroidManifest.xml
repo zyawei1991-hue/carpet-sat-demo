@@ -51,9 +51,18 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/Theme.Carpet"
         android:usesCleartextTraffic="false"
-        tools:replace="android:usesCleartextTraffic, android:label">
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
+        tools:replace="android:usesCleartextTraffic, android:label, android:allowBackup">
         <!-- tools:replace 里的 android:label：ycbtsdk-release.aar（TK8 戒指 SDK）自带的
-             application@label 会和这里的应用名冲突 —— 我们的名字优先，SDK 清单的让位 -->
+             application@label 会和这里的应用名冲突 —— 我们的名字优先，SDK 清单的让位
+
+             A-2（12-13 owner 拍板的批 A 硬门槛，见 docs/TWIN-MEMORY-IA-2026-12-13.md §9）：
+             原来这里**没写 allowBackup**，Android 默认 true —— adb backup / 云备份能把
+             demo.db、chat.db、memory.db、SharedPreferences（含 ai_key）整机搬走。
+             记忆层的"敏感信息只能本机存储"这条红线，光在代码里不写库是不够的，
+             备份面关掉才算数。:app 的 verifyBackupPolicy 在合并产物上回读这三条，改回 true 就红。 -->
 
         <!--
           高德地图 SDK 的 key。**档位是「Android 平台」**，和 local.properties 里 `amap.key`（Web 服务）

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A-2 的第三道（API 31 及以上读这一份）：云备份与设备迁移两条都关掉面。
+  主闸仍是 manifest 上的 `android:allowBackup="false"`；这一份是"备份面被重新打开时也别把
+  对话台账、记忆库、SharedPreferences（含模型密钥）整机搬走"的第二层。
+  见 docs/TWIN-MEMORY-IA-2026-12-13.md §9 的 A-2 行。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="file" />
+        <exclude domain="external" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="file" />
+        <exclude domain="external" />
+    </device-transfer>
+</data-extraction-rules>
