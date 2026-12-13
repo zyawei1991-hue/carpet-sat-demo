@@ -13166,10 +13166,10 @@ index 0000000..a5026ef
 +void carpet_nav_dump(void);
 diff --git a/esp32/components/muse/carpet/carpet_page.c b/esp32/components/muse/carpet/carpet_page.c
 new file mode 100644
-index 0000000..9c43932
+index 0000000..352835b
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_page.c
-@@ -0,0 +1,2709 @@
+@@ -0,0 +1,2749 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -13427,20 +13427,29 @@ index 0000000..9c43932
 +    uint32_t hue;
 +    int8_t target;
 +    bool dim;       /* 这一版还没接上的那一格：整格压暗，不装作能用 */
-+    int8_t scene;   /* 换装号（muse_pixel_set_scene）：0 默认/自动 / 1 车·守护 / 2 家·亲子 / 3 对话·助手 */
++    int8_t scene;   /* 换装号（muse_pixel_set_scene）：0 默认/自动 / 1 车·守护 / 2 家·亲子 / 3 生活·分身 */
 +} cell_def_t;
 +
++/* 2026-12-13 拍板（owner：菜单按车·家·生活整合、文案分组不动布局）：环上四格
++ * 分组口径=车（车联）/ 家（亲子）/ 生活（分身 + 周边生活 pill）/ 默认；入口
++ * 「对话」统一改名「分身」（glyph 同步改）。点卡行为不变：选定场景+换装+回脸。 */
 +static const cell_def_t PICKER_CELLS[] = {
 +    { "车",   "车", COLOR_HUE_BLUE,  PG_VEHICLE, false, 1 },
 +    { "亲子", "亲", COLOR_HUE_MINT,  PG_KIDS,    false, 2 },
-+    { "对话", "对", COLOR_ACCENT,    PG_AVATAR,  false, 3 },
++    { "分身", "分", COLOR_ACCENT,    PG_AVATAR,  false, 3 },
 +    { "默认", "默", COLOR_CARD,      PG_FACE,    false, 0 },
 +};
 +/* 拍板 2026-12-07 分组定稿：车载=出行导航/卫星通信/养车顾问/呼救（原「安全守护」
 + * 行名改「呼救」，按字面执行）；亲子=聊聊天/英语陪练（原「卫星/安全」两行撤出亲子，
 + * 卫星归车载）。养车顾问/英语陪练走 F_DIALOG：点它进对话，App 按 scene 给 prompt ——
 + * 屏侧零协议新增（不加 type/字段，不碰 PAGE_NAMES/CMD_NAMES）。App 镜像注意：
-+ * ScreenMirror.kt 的 kids 行表原来有「卫星/安全」，同轮要跟着这版改。 */
++ * ScreenMirror.kt 的 kids 行表原来有「卫星/安全」，同轮要跟着这版改。
++ * 2026-12-13 改版（owner 放行方案 A，文档 SCREEN-ROUND-2026-12-12 §1.3）：四条
++ * F_DIALOG 行（养车顾问/聊聊天/英语陪练/答句）点击从「只读详情」改为**真开麦**
++ * （carpet_mic_talk_request()，与点脸/周边生活同路），**不跳页**——App 按
++ * report_page 给 prompt（车联页唯一对话行=养车顾问无歧义；亲子页聊聊天/英语陪练
++ * 同 page=kids App 区分不了，先都按 kids prompt 凑合，chat.scene.* 报批后再分）。
++ * 只读详情不删：**长按行打开**（外页长按已废止、行上长按空置，无冲突）。 */
 +static const row_def_t VEHICLE_ROWS[] = {
 +    { "出行导航", F_NONE,   PG_NAV  },
 +    { "卫星通信", F_SAT,    PG_NONE },
@@ -14570,12 +14579,34 @@ index 0000000..9c43932
 +
 +/* ---------- 事件 ---------- */
 +
++/* 方案 A（12-13 拍板）：F_DIALOG 行点击真开麦，不跳页——App 按 report_page 给
++ * prompt（见上面行表注释）。名字承诺"对话"，行为就真的是对话，不再开一张
++ * 多半写着"没人说话"的只读卡。 */
++static void dialog_row_talk(const row_def_t *def)
++{
++    /* s_pg 就是行所在页（bench 口按 PAGE_DEFS[s_pg] 取行；真手指点行时控件树也
++     * 只建在功能页上），页名直接读它——不看 s_tile（tile 翻页有滞后，会把页打成 ?）。 */
++    carpet_mic_talk_request();
++    ESP_LOGI(TAG, "%s 页「%s」→ 进对话（App 按 page=%s 给 prompt）",
++             PAGE_NAMES[s_pg], def->name, PAGE_NAMES[s_pg]);
++}
++
 +static void on_row_clicked(lv_event_t *e)
 +{
 +    const row_def_t *def = lv_event_get_user_data(e);
 +    if (!def) return;
 +    if (def->target >= 0) nav_to(def->target);
++    else if (def->field == F_DIALOG) dialog_row_talk(def);
 +    else detail_open(def);
++}
++
++/* 只读详情退居长按（12-13 方案 A）：行上长按当前空置（外页长按 12-07 已废止，
++ * 手势引擎在控件上让位），正好接住 detail_open，功能不删。 */
++static void on_row_long_pressed(lv_event_t *e)
++{
++    const row_def_t *def = lv_event_get_user_data(e);
++    if (!def) return;
++    detail_open(def);
 +}
 +
 +static void on_back_clicked(lv_event_t *e)
@@ -14626,6 +14657,9 @@ index 0000000..9c43932
 +        pl->dot[i] = make_dot(c);
 +        make_value(c, &pl->rows[i]);
 +        lv_obj_add_event_cb(c, on_row_clicked, LV_EVENT_CLICKED, (void *)def);
++        /* 12-13 方案 A：只读详情退居长按，所有行一致（LVGL 长按后释放不再发
++         * CLICKED，两条路互斥）。 */
++        lv_obj_add_event_cb(c, on_row_long_pressed, LV_EVENT_LONG_PRESSED, (void *)def);
 +    }
 +}
 +
@@ -15678,6 +15712,12 @@ index 0000000..9c43932
 +                detail_open(&PAGE_DEFS[s_pg].rows[0]);
 +        } else if (bc == 4) {
 +            do_poke();
++        } else if (bc == 6) {
++            /* >click talk：功能页第一个 F_DIALOG 行走真点击同一条路（12-13 方案 A
++             * 真开麦）。台架没真手指点行，这条是唯一验证口。 */
++            const row_def_t *rows = PAGE_DEFS[s_pg].rows;
++            for (int i = 0; rows && i < PAGE_DEFS[s_pg].n_rows; i++)
++                if (rows[i].field == F_DIALOG) { dialog_row_talk(&rows[i]); break; }
 +        }
 +    }
 +
@@ -17192,7 +17232,7 @@ index 677df36..0978684 100644
          strlcpy(out->detail, "Connects when you talk", sizeof(out->detail));
      }
 diff --git a/esp32/components/muse/muse_input.c b/esp32/components/muse/muse_input.c
-index 7c579bb..4c788e6 100644
+index 7c579bb..cf7f92c 100644
 --- a/esp32/components/muse/muse_input.c
 +++ b/esp32/components/muse/muse_input.c
 @@ -48,6 +48,29 @@
@@ -17432,7 +17472,7 @@ index 7c579bb..4c788e6 100644
  /*
   * Console-only commands; false for setup commands. Their buffers are taken
   * per command: without PSRAM, static ones would hold internal RAM for good.
-@@ -892,6 +1014,558 @@ static bool console_command(char *line, bool whole)
+@@ -892,6 +1014,559 @@ static bool console_command(char *line, bool whole)
          }
          return true;
      }
@@ -17801,15 +17841,16 @@ index 7c579bb..4c788e6 100644
 +        }
 +        return true;
 +    }
-+    /* `>click poke|detail`：给详情的「戳一下」立记号，tick 里走和真手指同一条
++    /* `>click poke|detail|talk`：给详情的「戳一下」立记号，tick 里走和真手指同一条
 +     * do_poke —— 实拍「按下→处理中→结果」的反馈三段。prev/next/auto 三个名字
-+     * 随页底三按钮一并废止（owner 2026-12-08 拍板删除），不再解析。 */
++     * 随页底三按钮一并废止（owner 2026-12-08 拍板删除），不再解析。
++     * talk（12-13）：功能页第一个 F_DIALOG 行走真开麦同一条路（方案 A 验证口）。 */
 +    if (!strncmp(line, "click", 5) && (line[5] == '\0' || line[5] == ' ')) {
 +        const char *rest = line + 5;
 +        while (*rest == ' ') rest++;
-+        int idx = !strcmp(rest, "poke") ? 3 : !strcmp(rest, "detail") ? 4 : -1;
++        int idx = !strcmp(rest, "poke") ? 3 : !strcmp(rest, "detail") ? 4 : !strcmp(rest, "talk") ? 5 : -1;
 +        if (idx < 0) {
-+            printf("@click 只认 poke / detail（prev/next/auto 已随三按钮废止 2026-12-08）\n");
++            printf("@click 只认 poke / detail / talk（prev/next/auto 已随三按钮废止 2026-12-08）\n");
 +        } else {
 +            carpet_page_bench_click(idx);
 +            printf("@click %s 已记，tick 走真点击同一条路\n", rest);
@@ -17991,7 +18032,7 @@ index 7c579bb..4c788e6 100644
      bool reset = !strcmp(line, "power.reset");
      if (reset || !strcmp(line, "power")) {
          if (reset) {
-@@ -926,6 +1600,12 @@ static bool console_command(char *line, bool whole)
+@@ -926,6 +1601,12 @@ static bool console_command(char *line, bool whole)
          muse_ui_bench_page(!strcmp(line, "ui=settings"));
          return true;
      }
@@ -18004,7 +18045,7 @@ index 7c579bb..4c788e6 100644
      if (!strncmp(line, "ui.settings=", 12)) {
          if (muse_settings_ui_bench_open(line + 12)) {
              muse_ui_bench_page(true);
-@@ -935,6 +1615,10 @@ static bool console_command(char *line, bool whole)
+@@ -935,6 +1616,10 @@ static bool console_command(char *line, bool whole)
          }
          return true;
      }
@@ -18015,7 +18056,7 @@ index 7c579bb..4c788e6 100644
  #endif
      if (!strncmp(line, "face=", 5)) {
          set_face(line + 5);
-@@ -1020,7 +1704,7 @@ esp_err_t muse_input_start(QueueHandle_t queue)
+@@ -1020,7 +1705,7 @@ esp_err_t muse_input_start(QueueHandle_t queue)
          return ESP_FAIL;
      }
      /* Bench-test and setup console; the input still works if it can't start. */
@@ -18024,7 +18065,7 @@ index 7c579bb..4c788e6 100644
      return ESP_OK;
  }
  
-@@ -1028,3 +1712,8 @@ void muse_input_request_power_off(void)
+@@ -1028,3 +1713,8 @@ void muse_input_request_power_off(void)
  {
      s_power_off_requested = true;
  }
