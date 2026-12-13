@@ -67,6 +67,9 @@ class AiGateway(
 
     private val tracks = Persona.entries.associateWith { Track() }
 
+    /** L3 滞回状态（SceneRecognizer 用）：上一轮自动识别出的道 + 已沿用轮数，换话题/出窗由调用清 */
+    private var heldLane: Lane? = null
+
     /** 发给模型的按人格取（[historyFor]）；这条是排障总视图，拼接顺序按人格声明序 */
     val history: List<ChatTurn> get() = tracks.values.flatMap { it.turns.toList() }
 
@@ -78,7 +81,8 @@ class AiGateway(
      */
     fun newSession() {
         tracks.values.forEach { it.turns.clear() }
-        log("新开话题：模型上下文已清（各人格历史道归零）")
+        heldLane = null
+        log("新开话题：模型上下文已清（各人格历史道 + 场景滞回归零）")
     }
 
     /** 会话窗口在这一刀收：窗一过先清这条人格的历史，别人格的不动 */
@@ -128,14 +132,16 @@ class AiGateway(
     ): AiReply {
         val q = question.trim()
         if (q.isEmpty()) return AiReply("想说点什么？", skill = null, source = ReplySource.LocalRule)
-        // 12-08 问题 B3：故事只有手动「故事」场景才给 StoryTeller 人格 —— 自动场景、屏上
-        //（归不进页 → assistant 兜底）说的「讲个故事」会掉进守护/助手人格，技能表里又没有
-        // 故事技能，模型手里全是车况事实，答出来忽车忽故事，现场就是「讲故事有时不触发」。
-        // 按问句意图兜一层：没被明确锁进别的场景（车辆/家人/英语）时，话里有故事说法就按故事屋答。
-        val persona = when {
-            (scene == null || scene == TurnScene.assistant) && isStoryAsk(q) -> Persona.StoryTeller
-            else -> Persona.of(scene)
+        // 场景自动识别（方案 §2 第一批，P2 owner 已批）：12-08 B3 那条「story 兜底」扩成
+        // 全场景 L1 词表 + L3 滞回，三道兜底闸都在 SceneRecognizer 里。
+        // **只换人格道，不换页归属**（入账的 scene 照旧）；手动锁/具体页那轮不参与（Locked 原样回传）；
+        // 车况词短路，防「油量」被抢成讲故事。L2 模型标注与变装留第二批，这里恒不喂 modelTag。
+        val decision = SceneRecognizer.decide(q, scene, heldLane)
+        heldLane = decision.lane
+        if (decision.from != Recognized.Locked && decision.from != Recognized.Silent) {
+            decision.note?.let { log(it) }
         }
+        val persona = Persona.of(decision.scene ?: scene)
         // 问句原话盖进事实上下文：技能要用原话抽搜索词（poi.nearby 的「附近哪修车」→「汽修」）
         val ctx = ctx0.copy(question = q)
         // 儿童内容分级（家长端管控 A 项）跟着人格走：亲子三档（陪伴/故事/陪练）的话最终都落进孩子耳朵。
