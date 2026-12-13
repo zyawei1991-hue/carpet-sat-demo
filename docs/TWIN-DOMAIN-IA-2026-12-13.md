@@ -71,7 +71,8 @@ Tab4 我的 → 分身（这一档从"示意卡"换成真的域视图）
 ```
 采集      问句/回答 → ConversationLog（turns 表，7d）        [既有]
 归一      SceneRecognizer.decide() → TurnScene → Domain 投影  [域=新，纯函数，可单测]
-存储      L2 摘要 / L3 memory_item（带 domain 多值标签）        [待批，见记忆方案]
+存储      L2 memory_summary / L3 memory_profile（契约同名，条目=统一信封）  [待批]
+          域 = 一条 Item 上的 `domains` 多值标签（**该字段是否进契约信封，待 owner 拍**，见记忆方案 §0 末）
 表达      Persona.of(personaScene) + system 附录 = 该域允许上行的字段 [出网闸 per-field]
 呈现      手机域视图（Tab4 分身页） + 屏镜像格子 + 主动播报按域路由 [播报路由=新]
 ```
