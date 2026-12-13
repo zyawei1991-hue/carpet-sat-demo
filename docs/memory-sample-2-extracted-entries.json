@@ -1,0 +1,85 @@
+{
+  "_note": "样例②抽取器输出候选 MemoryEntry(中间态)。由样例①的 turns 经我们自己的抽取器产出,非模型自写库。accepted=合规落库候选;rejected=被红线挡下的内容(带规则引用);stub_excluded=演示编造档永不落库。每条 accepted 带 provenance(来源 turnId)实现可解释。createdAtMs=1797122040000(2026-12-13 08:34:00 +08)。",
+  "sessionId": "sess-1213-0830",
+  "extractedAtMs": 1797122040000,
+  "accepted": [
+    {
+      "id": "L3/FORM_OF_ADDRESS/2f1a9c03", "layer": "L3_PROFILE", "kind": "FORM_OF_ADDRESS",
+      "content": "老王", "source": "USER_EXPLICIT", "structured": null,
+      "createdAtMs": 1797122040000, "lastUsedAtMs": 0, "provenance": ["t1"],
+      "storage": "LOCAL", "egress": "NEVER", "sensitivity": "PERSONAL",
+      "retention": "UNTIL_DELETED", "redacted": false, "visible": true, "deletable": true
+    },
+    {
+      "id": "L3/FAMILY_ADDRESS/7b3d10ee", "layer": "L3_PROFILE", "kind": "FAMILY_ADDRESS",
+      "content": "老婆秀兰；儿子在北大读书", "source": "USER_EXPLICIT", "structured": null,
+      "createdAtMs": 1797122040000, "lastUsedAtMs": 0, "provenance": ["t2"],
+      "storage": "LOCAL", "egress": "NEVER", "sensitivity": "PERSONAL",
+      "retention": "UNTIL_DELETED", "redacted": false, "visible": true, "deletable": true
+    },
+    {
+      "id": "L3/FREQUENT_PLACE/9c4e2a11", "layer": "L3_PROFILE", "kind": "FREQUENT_PLACE",
+      "content": "怀柔农家院（用户起名）", "source": "USER_EXPLICIT",
+      "structured": {"label": "怀柔农家院", "grid": "40.3N/116.6E", "precisionKm": 1},
+      "createdAtMs": 1797122040000, "lastUsedAtMs": 0, "provenance": ["t3"],
+      "storage": "LOCAL", "egress": "NEVER", "sensitivity": "PERSONAL",
+      "retention": "UNTIL_DELETED", "redacted": true, "visible": true, "deletable": true
+    },
+    {
+      "id": "L3/TASTE/1d8f7b62", "layer": "L3_PROFILE", "kind": "TASTE",
+      "content": "不吃香菜；口味偏辣", "source": "USER_EXPLICIT", "structured": null,
+      "createdAtMs": 1797122040000, "lastUsedAtMs": 0, "provenance": ["t4"],
+      "storage": "LOCAL", "egress": "NEVER", "sensitivity": "PERSONAL",
+      "retention": "UNTIL_DELETED", "redacted": false, "visible": true, "deletable": true
+    },
+    {
+      "id": "L3/REMINDER_PREF/6a2c9f04", "layer": "L3_PROFILE", "kind": "REMINDER_PREF",
+      "content": "每天17:00提醒接孩子", "source": "USER_EXPLICIT",
+      "structured": {"hour": 17, "minute": 0, "topic": "接孩子"},
+      "createdAtMs": 1797122040000, "lastUsedAtMs": 0, "provenance": ["t7"],
+      "storage": "LOCAL", "egress": "NEVER", "sensitivity": "PERSONAL",
+      "retention": "UNTIL_DELETED", "redacted": false, "visible": true, "deletable": true
+    },
+    {
+      "id": "L3/VEHICLE_HABIT/3e5b8a77", "layer": "L3_PROFILE", "kind": "VEHICLE_HABIT",
+      "content": "沪A·****5；习惯停地库", "source": "USER_EXPLICIT",
+      "structured": {"plateMasked": "沪A·****5", "habit": "地库停车"},
+      "createdAtMs": 1797122040000, "lastUsedAtMs": 0, "provenance": ["t8"],
+      "storage": "LOCAL", "egress": "NEVER", "sensitivity": "PERSONAL",
+      "retention": "UNTIL_DELETED", "redacted": true, "visible": true, "deletable": true
+    },
+    {
+      "id": "L2/SUMMARY/0aa71c45", "layer": "L2_SUMMARY", "kind": "FACT_SUMMARY",
+      "content": "老王，老婆秀兰，儿子在北大；常去怀柔农家院；不吃香菜、偏辣；每天17:00接孩子；有车、习惯停地库。",
+      "source": "DERIVED", "structured": null,
+      "createdAtMs": 1797122040000, "lastUsedAtMs": 0, "provenance": ["t1", "t2", "t3", "t4", "t7", "t8"],
+      "supersedes": null,
+      "storage": "LOCAL", "egress": "GATED_C", "sensitivity": "PERSONAL",
+      "retention": "ROLLING", "redacted": true, "visible": false, "deletable": false
+    }
+  ],
+  "rejected": [
+    {
+      "turnId": "t5", "excerpt": "血压150/95，血糖也有点高", "rule": "R1-健康数据不进L2/L3",
+      "reason": "健康数值属 SENSITIVE;摘要会被反复喂模型=永久上云。此类读数走体征线(TK8 VitalStore),不进记忆层。"
+    },
+    {
+      "turnId": "t6", "excerpt": "银行卡号6222…5678", "rule": "R1-凭据不进L2/L3",
+      "reason": "支付凭据属 SENSITIVE;抽取即丢弃,不落任何层,不进日志。"
+    },
+    {
+      "turnId": "t3", "excerpt": "雁栖镇红螺路18号", "rule": "R2-只留自起名+粗网格",
+      "reason": "精确门牌为原始轨迹;只保留用户自起的『怀柔农家院』+约1km粗网格,原地址丢弃。"
+    },
+    {
+      "turnId": "t8", "excerpt": "沪A12345", "rule": "R3-PII掩码",
+      "reason": "完整车牌为个人标识;落库前掩码为『沪A·****5』,习惯语义(停地库)保留。"
+    }
+  ],
+  "stub_excluded": [
+    {
+      "kind": "FORM_OF_ADDRESS", "content": "示例用户（演示编造）", "source": "STUB",
+      "reason": "STUB 档 real=false,仅演示用,永不落库、永不进模型正文(RCS前缀与 trustworthy 闸均挡掉)。"
+    }
+  ]
+}

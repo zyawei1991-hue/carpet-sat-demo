@@ -1,0 +1,37 @@
+{
+  "_note": "样例③最终落盘的三层记忆快照(模拟,非真实数据)。L1=本轮上下文窗口内轮次;L2=压缩摘要(最多带1条);L3=6字段结构化画像。落盘为本地 SQLite(memory_summary/memory_profile)+现有 SQLiteChatStore,整份快照语义。本轮全部 storage=LOCAL,无 CLOUD。基准 2026-12-13 08:34:00 +08。",
+  "version": 1,
+  "sessionId": "sess-1213-0830",
+  "snapshotAtMs": 1797122040000,
+  "chatWindowOpen": true,
+  "L1_CONTEXT": [
+    {"turnId": "t3", "atMs": 1797121860000, "text": "周末常去怀柔那边一家农家院…"},
+    {"turnId": "t4", "atMs": 1797121890000, "text": "我不吃香菜，口味偏辣"},
+    {"turnId": "t7", "atMs": 1797121980000, "text": "每天下午五点提醒我接孩子"},
+    {"turnId": "t8", "atMs": 1797122010000, "text": "我的车是沪A****，习惯停在B2层…"}
+  ],
+  "L2_SUMMARY": [
+    {
+      "id": "L2/SUMMARY/0aa71c45", "kind": "FACT_SUMMARY",
+      "content": "老王，老婆秀兰，儿子在北大；常去怀柔农家院；不吃香菜、偏辣；每天17:00接孩子；有车、习惯停地库。",
+      "source": "DERIVED", "createdAtMs": 1797122040000, "lastUsedAtMs": 0,
+      "provenance": ["t1", "t2", "t3", "t4", "t7", "t8"], "supersedes": null,
+      "storage": "LOCAL", "egress": "GATED_C", "sensitivity": "PERSONAL",
+      "retention": "ROLLING", "redacted": true
+    }
+  ],
+  "L3_PROFILE": [
+    {"id": "L3/FORM_OF_ADDRESS/2f1a9c03", "kind": "FORM_OF_ADDRESS", "content": "老王", "source": "USER_EXPLICIT", "createdAtMs": 1797122040000, "lastUsedAtMs": 0, "provenance": ["t1"], "storage": "LOCAL", "egress": "NEVER", "sensitivity": "PERSONAL", "retention": "UNTIL_DELETED", "redacted": false, "visible": true, "deletable": true},
+    {"id": "L3/FAMILY_ADDRESS/7b3d10ee", "kind": "FAMILY_ADDRESS", "content": "老婆秀兰；儿子在北大读书", "source": "USER_EXPLICIT", "createdAtMs": 1797122040000, "lastUsedAtMs": 0, "provenance": ["t2"], "storage": "LOCAL", "egress": "NEVER", "sensitivity": "PERSONAL", "retention": "UNTIL_DELETED", "redacted": false, "visible": true, "deletable": true},
+    {"id": "L3/FREQUENT_PLACE/9c4e2a11", "kind": "FREQUENT_PLACE", "content": "怀柔农家院（用户起名）", "structured": {"label": "怀柔农家院", "grid": "40.3N/116.6E", "precisionKm": 1}, "source": "USER_EXPLICIT", "createdAtMs": 1797122040000, "lastUsedAtMs": 0, "provenance": ["t3"], "storage": "LOCAL", "egress": "NEVER", "sensitivity": "PERSONAL", "retention": "UNTIL_DELETED", "redacted": true, "visible": true, "deletable": true},
+    {"id": "L3/TASTE/1d8f7b62", "kind": "TASTE", "content": "不吃香菜；口味偏辣", "source": "USER_EXPLICIT", "createdAtMs": 1797122040000, "lastUsedAtMs": 0, "provenance": ["t4"], "storage": "LOCAL", "egress": "NEVER", "sensitivity": "PERSONAL", "retention": "UNTIL_DELETED", "redacted": false, "visible": true, "deletable": true},
+    {"id": "L3/REMINDER_PREF/6a2c9f04", "kind": "REMINDER_PREF", "content": "每天17:00提醒接孩子", "structured": {"hour": 17, "minute": 0, "topic": "接孩子"}, "source": "USER_EXPLICIT", "createdAtMs": 1797122040000, "lastUsedAtMs": 0, "provenance": ["t7"], "storage": "LOCAL", "egress": "NEVER", "sensitivity": "PERSONAL", "retention": "UNTIL_DELETED", "redacted": false, "visible": true, "deletable": true},
+    {"id": "L3/VEHICLE_HABIT/3e5b8a77", "kind": "VEHICLE_HABIT", "content": "沪A·****5；习惯停地库", "structured": {"plateMasked": "沪A·****5", "habit": "地库停车"}, "source": "USER_EXPLICIT", "createdAtMs": 1797122040000, "lastUsedAtMs": 0, "provenance": ["t8"], "storage": "LOCAL", "egress": "NEVER", "sensitivity": "PERSONAL", "retention": "UNTIL_DELETED", "redacted": true, "visible": true, "deletable": true}
+  ],
+  "_invariants": {
+    "l2Count": "≤1（喂模型时最多带1条最近摘要）",
+    "sensitiveNeverStored": "rejected[] 中的 t5健康/t6凭据/t3精确门牌 均未出现在任何层",
+    "clearCascade": "clear() 清 L1 时必须连带清 L2/L3，否则『删了聊天AI还记得』=隐私事故",
+    "windowGuard": "chatWindowOpen=false 时摘要不许跨窗，L2 不携带上一窗口内容"
+  }
+}
