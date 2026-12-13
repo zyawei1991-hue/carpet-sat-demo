@@ -173,6 +173,8 @@ class AppRuntime(
     private val mapBytesFetcher: ((String) -> ByteArray?)? = null,
     /** 编进包的正式数字钥匙凭证。测试传 null，免得某台机器配了 local.properties 就把单测口径改掉 */
     private val embeddedDigitalKey: XinyeCredentials? = bakedDigitalKey(),
+    /** 凭据 vault。null = 真机走 AndroidKeyStore；测试注 [InMemorySecretVault] 称迁移与降级两条 */
+    private val secretVault: SecretVault? = null,
     /** 必须放最后：那批数字钥匙单测全靠 `AppRuntime(ctx) { credentials -> … }` 的尾随 lambda 写法 */
     private val digitalKeyClientFactory: ((XinyeCredentials) -> XinyeDigitalKeyClient)? = null,
 ) {
@@ -219,6 +221,29 @@ class AppRuntime(
     }
 
     private val prefs = host.getSharedPreferences("demo", 0)
+
+    /**
+     * 凭据存放口子（工单 `reczz28ksPtWittM`）：模型密钥**不再进 `demo.xml` 明文**。
+     *
+     * 三条判据（owner 12-13 拍）落在这里：卸载重装需重填（钥匙在 Keystore，卸载即没，不自恢复）、
+     * 不引入备份面（密文进独立的 `secrets` prefs 文件，备份三处已把 sharedpref 整域排掉）、
+     * 覆盖安装不受影响（Keystore 条目绑包名+签名，同签名升级解得开旧密文）。
+     *
+     * 测试注一个 [InMemorySecretVault] 就能称出「迁移后明文被擦」「存不住就不落盘」两条，
+     * 真机 Keystore 那一段只能现场称 —— 不拿假 vault 的结果当真机结论。
+     */
+    private val secrets: SecretVault = secretVault ?: KeystoreSecretVault(
+        host.getSharedPreferences("secrets", 0)
+    )
+
+    /**
+     * 密钥此刻只在内存里、**没安全落盘**的标记（这台机器拿不到 Keystore 才为真）。
+     * 声明在 [secrets] 之后、端点初值之前：`loadEndpoint()` 是属性初始化时就跑的，
+     * 写在它后面会被后面的初始化器 reset 掉 —— 顺序就是这条声明存在的理由。
+     * 只进运行日志与单测断言，界面上不摆 key 的任何一个字符。
+     */
+    private var _aiKeyVolatile = false
+    val aiKeyVolatile: Boolean get() = _aiKeyVolatile
 
     /**
      * TK8 体征台账（戒指）：本地落 APP 私有目录（PM 12-10 拍板体征落本地，不依赖网络）。
@@ -2513,25 +2538,44 @@ class AppRuntime(
      *
      * 种子用版本号当标记：换了一家网关/一把新密钥就改 [AI_SEED]，老机器上那份旧配置才会被顶掉。
      * 不能每次启动都盖 —— 那样工程模式里调的模型活不过一次重启。
+     *
+     * 12-13 工单 `reczz28ksPtWittM` 改的一处：**地址与模型名仍进 prefs，密钥不进**。
+     * 地址/模型名不是凭据（泄露它们换不来调用），密钥能；所以走 [secrets]，
+     * 老机器上躺着的明文那一份在第一次起来时被读进 vault 再从 `demo.xml` 抹掉。
      */
     private fun loadEndpoint(): AiEndpoint {
         val baked = AiEndpoint(BuildConfig.AI_BASE_URL, BuildConfig.AI_API_KEY, BuildConfig.AI_MODEL, disableThinking = true)
+        migrateLegacyAiKey()
         // 我们发的是纯文本问答、不回收思维链；这家网关在思考模式下会要求把 thinking 回传，
         // 不回传就 400。默认关掉思考，网关不认这一项时 provider 会去掉重发
         if (baked.configured && prefs.getString(KEY_AI_SEED, null) != AI_SEED) {
             prefs.edit()
                 .putString(KEY_AI_URL, baked.baseUrl)
-                .putString(KEY_AI_KEY, baked.apiKey)
                 .putString(KEY_AI_MODEL, baked.model)
                 .putString(KEY_AI_SEED, AI_SEED)
                 .apply()
+            if (!secrets.put(SECRET_AI_KEY, baked.apiKey)) _aiKeyVolatile = true
         }
         return AiEndpoint(
             baseUrl = prefs.getString(KEY_AI_URL, "") ?: "",
-            apiKey = prefs.getString(KEY_AI_KEY, "") ?: "",
+            apiKey = secrets.get(SECRET_AI_KEY).orEmpty(),
             model = prefs.getString(KEY_AI_MODEL, "") ?: "",
             disableThinking = true,
         )
+    }
+
+    /**
+     * 一次性迁移：`demo.xml` 里那把明文 `ai_key` → vault，随后**无条件**把明文删掉。
+     *
+     * 删这件事不看 Keystore 脸色：工单要消的就是"明文躺在 shared_prefs"这一面，
+     * 存不住时宁可让车主重填一次（判据①同一个方向），也不留一份明文在盘上等谁来读。
+     */
+    private fun migrateLegacyAiKey() {
+        val legacy = prefs.getString(KEY_AI_KEY, null)
+        if (legacy.isNullOrBlank()) return
+        val stored = secrets.put(SECRET_AI_KEY, legacy)
+        prefs.edit().remove(KEY_AI_KEY).commit()
+        if (!stored) _aiKeyVolatile = true
     }
 
     /**
@@ -3062,9 +3106,22 @@ class AppRuntime(
         val next = AiEndpoint(url.trim(), key.trim(), model.trim(), disableThinking = true)
         _endpoint.value = next
         aiProvider.setEndpoint(next)
-        prefs.edit().putString(KEY_AI_URL, next.baseUrl).putString(KEY_AI_KEY, next.apiKey)
-            .putString(KEY_AI_MODEL, next.model).apply()
-        runtime.log(if (next.configured) "模型端点已配：${next.model}" else "模型端点未配齐，回到本机规则")
+        prefs.edit().putString(KEY_AI_URL, next.baseUrl).putString(KEY_AI_MODEL, next.model).apply()
+        // 清旧账：这台机器哪天升上来时 demo.xml 里可能还躺着明文那把，一起抹掉
+        if (prefs.contains(KEY_AI_KEY)) prefs.edit().remove(KEY_AI_KEY).commit()
+        // 清空框就是把存的那把一起清掉：只改内存不删 vault 的话，重启后旧密钥会自己回来
+        _aiKeyVolatile = if (next.apiKey.isBlank()) {
+            secrets.clear(SECRET_AI_KEY)
+            false
+        } else {
+            !secrets.put(SECRET_AI_KEY, next.apiKey)
+        }
+        runtime.log(
+            if (next.configured) "模型端点已配：${next.model}" +
+                // 只说存没存住，不说存的是什么
+                if (_aiKeyVolatile) "（密钥这台机器存不住：Keystore 不可用，仅本次运行有效）" else ""
+            else "模型端点未配齐，回到本机规则"
+        )
         // 上一版换完端点旧报错还挂在首页上：用户以为新端点也没通，其实还没试过
         _aiError.value = null
         greet()
@@ -3500,6 +3557,12 @@ class AppRuntime(
         private const val KEY_MAP_SDK_AGREE = "amap-map-sdk-agreed"
         private const val KEY_AI_URL = "ai_url"
         private const val KEY_AI_KEY = "ai_key"
+
+        /**
+         * vault 里那把模型密钥的**项名**（不是密钥本身）。沿用旧 prefs 键名 "ai_key"：
+         * [KEY_AI_KEY] 从此只剩一个用途 —— 读老机器上那份明文并在迁移后删掉它。
+         */
+        private const val SECRET_AI_KEY = "ai_key"
         private const val KEY_AI_MODEL = "ai_model"
 
         /** 烧进包的那套端点已经写进 prefs 的标记。改网关/换密钥时改这个值，老机器才会被顶掉 */

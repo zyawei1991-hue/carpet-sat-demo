@@ -36,8 +36,8 @@ android {
         // 星历 SDK 要 26（基础通信 SDK 只要 24），装到 24/25 上是 native 库起不来，不是少个功能
         minSdk = 26
         targetSdk = 34
-        versionCode = 129660
-        versionName = "1.29.66"
+        versionCode = 129670
+        versionName = "1.29.67"
 
         // 星历 aar 只带 arm64-v8a 的 libdecodeutil.so。真机都是 arm64，
         // 但别在这里加 abiFilters 之外的假设：换了 SoC 就得回来改
@@ -355,6 +355,52 @@ tasks.register("verifyBackupPolicy") {
 }
 
 tasks.matching { it.name == "assembleDebug" }.configureEach { finalizedBy("verifyBackupPolicy") }
+
+/**
+ * 凭据加密这面的尺子（工单 `reczz28ksPtWittM`，判据 owner 12-13 拍）：
+ * ① 主源码不许再把密钥明文写进 SharedPreferences；② 密钥那一路必须过 AndroidKeyStore；
+ * ③ 新的 `secrets` prefs 文件不能变成一条反向的"备份里带 key"通道。
+ * 真机 Keystore 能不能解回旧密文（覆盖安装）不在这条里称 —— 那是现场称的活，这里只钉代码形状。
+ */
+val verifyKeystorePolicy by tasks.registering {
+    group = "verification"
+    description = "确认：ai_key 不再明文进 prefs、密钥走 AndroidKeyStore 封装、secrets 文件不在备份放行面里"
+    doLast {
+        val main = file("src/main/kotlin")
+        require(main.exists()) { "找不到主源码目录，这条核验没意义：$main" }
+        val kt = main.walkTopDown().filter { it.extension == "kt" }.toList()
+        val plaintextWrites = kt.flatMap { f ->
+            Regex("""putString\(\s*(KEY_AI_KEY|"ai_key")""").findAll(f.readText())
+                .map { "${f.name}:${it.value}" }.toList()
+        }
+        require(plaintextWrites.isEmpty()) {
+            "主源码把密钥明文写回了 SharedPreferences：$plaintextWrites（只能走 SecretVault.put）"
+        }
+        val readers = kt.flatMap { f ->
+            Regex("""getString\(\s*KEY_AI_KEY""").findAll(f.readText()).map { f.name }.toList()
+        }
+        require(readers.size <= 1) {
+            "ai_key 的明文读点超过一处（$readers）—— 除一次性迁移外不该再有人读它"
+        }
+        val vault = file("src/main/kotlin/com/carpet/satdemo/app/SecretVault.kt")
+        require(vault.exists()) { "缺 SecretVault.kt：密钥封装的口子没了" }
+        val vt = vault.readText()
+        require(vt.contains("AndroidKeyStore")) { "SecretVault 没接 AndroidKeyStore（判据①③靠它）" }
+        require(vt.contains("AES/GCM/NoPadding")) { "SecretVault 不是 AES-GCM 认证加密" }
+        require(!vt.contains("ENCRYPTION_PADDING_PKCS7")) { "GCM 模式下不该出现 PKCS7 填充" }
+        val rules = file("src/main/res/xml/backup_rules.xml").readText()
+        val extraction = file("src/main/res/xml/data_extraction_rules.xml").readText()
+        require(rules.contains("""path="secrets.xml"""")) {
+            "backup_rules.xml 没显式排除 secrets.xml：哪天 allowBackup 被顶回 true，密文就跟着上云"
+        }
+        require(extraction.contains("""<exclude domain="sharedpref" />""")) {
+            "data_extraction_rules.xml 不再整域排除 sharedpref：判据②（不走系统备份恢复）被破"
+        }
+        logger.lifecycle("凭据策略：ai_key 零明文写入 + Keystore 封装 + secrets 不在放行面 ✅")
+    }
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach { finalizedBy("verifyKeystorePolicy") }
 
 /**
  * **这条是给 V1.8 那次闪退补的**。根因是 `:core` 里用了 JDK 11 的 `java.net.http.HttpClient`

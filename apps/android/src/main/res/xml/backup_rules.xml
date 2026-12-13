@@ -10,6 +10,8 @@
     <exclude domain="database" path="chat.db" />
     <exclude domain="database" path="memory.db" />
     <exclude domain="sharedpref" path="demo.xml" />
+    <!-- Keystore 密文那一份（SecretVault）。放行面不因为它不是明文就放宽 -->
+    <exclude domain="sharedpref" path="secrets.xml" />
     <exclude domain="file" path="vitals.json" />
     <exclude domain="external" path="recent-photos" />
 </full-backup-content>
