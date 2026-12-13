@@ -24,6 +24,7 @@ import com.carpet.satdemo.core.ai.TurnFrom
 import com.carpet.satdemo.core.ai.TurnScene
 import com.carpet.satdemo.core.ai.TurnTrace
 import com.carpet.satdemo.core.devices.Device
+import com.carpet.satdemo.core.diagnostic.Redact
 import com.carpet.satdemo.core.engine.DemoEngine
 import com.carpet.satdemo.core.ephemeris.EphState
 import com.carpet.satdemo.core.ephemeris.EphemerisSource
@@ -226,6 +227,12 @@ class AppRuntime(
     }
 
     private val prefs = host.getSharedPreferences("demo", 0)
+
+    /**
+     * 隐私加固（2026-12-13）：AI 网关 key 用 Android Keystore 的 AES-GCM 密钥加密后落 prefs，
+     * 不再明文存 `ai_key`。密钥材料留在系统 Keystore（不可导出），prefs 里只有密文+IV。
+     */
+    private val secretStore = SecretStore(prefs)
 
     /** 车况养护推荐的那份状态。判据、勾选、录入都在这，规则本身在 `:core`。配置落盘走 DataStore */
     val maint = MaintStore(host.maintDataStore)
@@ -2169,19 +2176,28 @@ class AppRuntime(
      */
     private fun loadEndpoint(): AiEndpoint {
         val baked = AiEndpoint(BuildConfig.AI_BASE_URL, BuildConfig.AI_API_KEY, BuildConfig.AI_MODEL, disableThinking = true)
+
+        // 隐私加固：把历史明文 ai_key 收编进 Keystore，然后删掉明文键。只做一次，
+        // 之后 prefs 里再也找不到 `ai_key` 这个键（save 失败则保留明文不动，降级不丢配置）。
+        val legacyPlain = prefs.getString(KEY_AI_KEY, null)
+        if (!legacyPlain.isNullOrEmpty() && secretStore.save(legacyPlain)) {
+            prefs.edit().remove(KEY_AI_KEY).apply()
+        }
+
         // 我们发的是纯文本问答、不回收思维链；这家网关在思考模式下会要求把 thinking 回传，
-        // 不回传就 400。默认关掉思考，网关不认这一项时 provider 会去掉重发
+        // 不回传就 400。默认关掉思考，网关不认这一项时 provider 会去掉重发。
+        // 隐私加固：key 不再写进 prefs 的明文键，只经 secretStore 加密保存。
         if (baked.configured && prefs.getString(KEY_AI_SEED, null) != AI_SEED) {
             prefs.edit()
                 .putString(KEY_AI_URL, baked.baseUrl)
-                .putString(KEY_AI_KEY, baked.apiKey)
                 .putString(KEY_AI_MODEL, baked.model)
                 .putString(KEY_AI_SEED, AI_SEED)
                 .apply()
+            secretStore.save(baked.apiKey)
         }
         return AiEndpoint(
             baseUrl = prefs.getString(KEY_AI_URL, "") ?: "",
-            apiKey = prefs.getString(KEY_AI_KEY, "") ?: "",
+            apiKey = secretStore.load() ?: "",
             model = prefs.getString(KEY_AI_MODEL, "") ?: "",
             disableThinking = true,
         )
@@ -2603,11 +2619,11 @@ class AppRuntime(
                     // 12-06 问题 ⑤：手机麦同一条残缺闸（判据在 [SiliconFlowAsr.isFragment]）
                     val audioMs = wav.size / 32L // 16k/16bit/mono WAV ≈ 32 B/ms（头部 44B 忽略不计）
                     if (SiliconFlowAsr.isFragment(r.text, audioMs)) {
-                        runtime.log("语音输入转写像半句：「${r.text}」（${audioMs} ms）—— 当没听清，不生成回答")
+                        runtime.log("语音输入转写像半句：${Redact.text(r.text)}（${audioMs} ms）—— 当没听清，不生成回答")
                         withContext(Dispatchers.Main) { say("没听清，这句没说完整 —— 再说一遍？") }
                         return@launch
                     }
-                    runtime.log("语音输入：「${r.text}」")
+                    runtime.log("语音输入：${Redact.text(r.text)}")
                     withContext(Dispatchers.Main) { askAi(r.text, scene = scene) }
                 }
                 is SiliconFlowAsr.AsrResult.Rejected ->
@@ -2636,7 +2652,7 @@ class AppRuntime(
      * 到货后表现不对，先按它一次，能立刻分清是链路的问题还是这段逻辑的问题。
      */
     fun simulateScreenQuestion(text: String, source: DialogSource = DialogSource.asr) {
-        runtime.log("自检：模拟圆屏说「$text」（${source.name}）")
+        runtime.log("自检：模拟圆屏说话 ${Redact.length(text)}（${source.name}）")
         dialog.onScreenFrame(
             ScreenMessage(
                 t = MsgType.dialog,
@@ -2680,8 +2696,14 @@ class AppRuntime(
         val next = AiEndpoint(url.trim(), key.trim(), model.trim(), disableThinking = true)
         _endpoint.value = next
         aiProvider.setEndpoint(next)
-        prefs.edit().putString(KEY_AI_URL, next.baseUrl).putString(KEY_AI_KEY, next.apiKey)
-            .putString(KEY_AI_MODEL, next.model).apply()
+        // 隐私加固：URL/model 仍落 prefs（非机密），key 只经 Keystore 加密保存，
+        // 并显式删掉可能存在的历史明文键。
+        prefs.edit()
+            .putString(KEY_AI_URL, next.baseUrl)
+            .putString(KEY_AI_MODEL, next.model)
+            .remove(KEY_AI_KEY)
+            .apply()
+        secretStore.save(next.apiKey)
         runtime.log(if (next.configured) "模型端点已配：${next.model}" else "模型端点未配齐，回到本机规则")
         // 上一版换完端点旧报错还挂在首页上：用户以为新端点也没通，其实还没试过
         _aiError.value = null
@@ -2972,7 +2994,7 @@ class AppRuntime(
                         // 拿半句生成一个错误回答比「没听清」更误事 —— 残缺的转写走没听清，不进模型
                         val audioMs = seg.pcm.size / 32L // 16k/16bit/mono = 32 B/ms
                         if (SiliconFlowAsr.isFragment(r.text, audioMs)) {
-                            runtime.log("屏上转写像半句：「${r.text}」（${audioMs} ms 语音）—— 当没听清，不生成回答")
+                            runtime.log("屏上转写像半句：${Redact.text(r.text)}（${audioMs} ms 语音）—— 当没听清，不生成回答")
                             val line = "没听清，这句没说完整 —— 再说一遍？"
                             withContext(Dispatchers.Main) {
                                 say(line)

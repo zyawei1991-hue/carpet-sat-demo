@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  隐私加固（2026-12-13）：Android 12+ 的设备迁移规则。
+
+  为什么全禁：这台机上的 shared_prefs/demo.xml 与 databases/chat.db 装着车主和圆屏的
+  问答原文、AI key、停车点经纬度。车机不换机迁移、也不该让这些内容随厂商云备份离家。
+  Android 11 及以下的对应开关是 Manifest 的 allowBackup=false + fullBackupContent=false
+  （见 AndroidManifest.xml），两条路都堵死，不留下版本缝隙。
+
+  规则只做减法：root 整个域排除，等于 databases/、shared_prefs/、files/ 全部不迁。
+  将来若真要迁非隐私配置，按具体 domain + path 精确加回，不要放开 root。
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+        <exclude domain="file" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+        <exclude domain="file" />
+    </device-transfer>
+</data-extraction-rules>

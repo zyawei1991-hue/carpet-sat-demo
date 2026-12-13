@@ -1,6 +1,7 @@
 package com.carpet.satdemo.app
 
 import android.content.Context
+import java.io.File
 import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
@@ -100,7 +101,15 @@ abstract class ChatDatabase : RoomDatabase() {
         private var instance: ChatDatabase? = null
 
         fun get(context: Context): ChatDatabase = instance ?: synchronized(this) {
-            instance ?: Room.databaseBuilder(context, ChatDatabase::class.java, "chat.db")
+            // 隐私加固（2026-12-13）：问答原文不进设备备份。
+            // 直接传绝对路径：Room 把以 '/' 开头的 name 当绝对路径用（context.getDatabasePath
+            // 对绝对路径原样返回），因此 chat.db 落在 noBackupFilesDir —— 不随设备迁移/云备份走。
+            // 用绝对路径而非覆盖 getDatabaseDir()：后者是 API 29 才有的方法，minSdk 26 会在
+            // 老机上 NoSuchMethodError；绝对路径在 26~34 全版本一致。
+            // 配合 Manifest 的 allowBackup=false 是纵深防御两层：即便日后有人把 allowBackup
+            // 改回 true，这张装着问答原文的表也已经不在备份范围里。
+            val dbFile = File(context.noBackupFilesDir, "chat.db")
+            instance ?: Room.databaseBuilder(context, ChatDatabase::class.java, dbFile.absolutePath)
                 // ConversationLog 只从主 scope 动（见它的线程注释），写一条 <1ms，
                 // 同步写换"内存和库顺序天然一致"。不放开这个，Room 会在主线程上直接抛
                 .allowMainThreadQueries()

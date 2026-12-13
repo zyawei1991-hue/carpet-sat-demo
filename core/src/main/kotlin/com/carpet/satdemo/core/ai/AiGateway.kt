@@ -1,5 +1,6 @@
 package com.carpet.satdemo.core.ai
 
+import com.carpet.satdemo.core.diagnostic.Redact
 import com.carpet.satdemo.core.link.SosCopy
 import com.carpet.satdemo.core.vehicle.Reading
 import com.carpet.satdemo.core.vehicle.ReadingKey
@@ -275,7 +276,8 @@ class AiGateway(
     fun guard(text: String): String {
         val hit = SosCopy.BANNED.firstOrNull { text.contains(it) }
         if (hit == null) return text
-        log("模型输出踩线（$hit），已替换：${text.take(80)}")
+        // 隐私加固：踩线那条原文可能是车主刚说的话，只报命中词与长度，不留内容
+        log("模型输出踩线（$hit），已替换：${Redact.text(text)}")
         return "这句话我不能替平台说 —— 我只能确认卫星这一侧的状态。"
     }
 
