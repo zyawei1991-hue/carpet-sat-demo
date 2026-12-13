@@ -13166,10 +13166,10 @@ index 0000000..a5026ef
 +void carpet_nav_dump(void);
 diff --git a/esp32/components/muse/carpet/carpet_page.c b/esp32/components/muse/carpet/carpet_page.c
 new file mode 100644
-index 0000000..352835b
+index 0000000..7d76ffd
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_page.c
-@@ -0,0 +1,2749 @@
+@@ -0,0 +1,2761 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -13449,9 +13449,14 @@ index 0000000..352835b
 + * （carpet_mic_talk_request()，与点脸/周边生活同路），**不跳页**——App 按
 + * report_page 给 prompt（车联页唯一对话行=养车顾问无歧义；亲子页聊聊天/英语陪练
 + * 同 page=kids App 区分不了，先都按 kids prompt 凑合，chat.scene.* 报批后再分）。
-+ * 只读详情不删：**长按行打开**（外页长按已废止、行上长按空置，无冲突）。 */
++ * 只读详情不删：**长按行打开**（外页长按已废止、行上长按空置，无冲突）。
++ * 2026-12-13 导航方案一期（SCREEN-NAV-PROPOSAL-2026-12-13 方案 1，零协议）：「出行
++ * 导航」行点击从「跳 PG_NAV 空壳」改为**真开麦语音发起**（dialog_row_talk 同路）——
++ * 用户说"导航去 XX"，App ASR 识别意图后正常发起导航，nav state/shape 照常下来，
++ * PG_NAV 渲染链（state/shape/CRC）一字不动照常渲染。没有可视目的地确认是方案 1
++ * 已声明代价；点选目的地列表（nav.dests+nav_pick）是方案 2 报批项，二期再动。 */
 +static const row_def_t VEHICLE_ROWS[] = {
-+    { "出行导航", F_NONE,   PG_NAV  },
++    { "出行导航", F_DIALOG, PG_NONE },
 +    { "卫星通信", F_SAT,    PG_NONE },
 +    { "养车顾问", F_DIALOG, PG_NONE },
 +    { "呼救",     F_SOS,    PG_NONE },
@@ -14586,9 +14591,16 @@ index 0000000..352835b
 +{
 +    /* s_pg 就是行所在页（bench 口按 PAGE_DEFS[s_pg] 取行；真手指点行时控件树也
 +     * 只建在功能页上），页名直接读它——不看 s_tile（tile 翻页有滞后，会把页打成 ?）。 */
++    /* 方案 1（12-13 导航一期）：车联页的「出行导航」行也走这里——开麦即语音发起，
++     * 用户说"导航去 XX"，App 从语音识别意图后正常下发 nav 帧，PG_NAV 照常渲染。
++     * 日志里给 App 侧一个可 grep 的语义标记，便于联调对账。 */
++    bool nav_row = s_pg == PG_VEHICLE && !strcmp(def->name, "出行导航");
 +    carpet_mic_talk_request();
-+    ESP_LOGI(TAG, "%s 页「%s」→ 进对话（App 按 page=%s 给 prompt）",
-+             PAGE_NAMES[s_pg], def->name, PAGE_NAMES[s_pg]);
++    if (nav_row)
++        ESP_LOGI(TAG, "车联页「出行导航」→ 语音发起导航（说目的地；App ASR 意图后发 nav 帧）");
++    else
++        ESP_LOGI(TAG, "%s 页「%s」→ 进对话（App 按 page=%s 给 prompt）",
++                 PAGE_NAMES[s_pg], def->name, PAGE_NAMES[s_pg]);
 +}
 +
 +static void on_row_clicked(lv_event_t *e)
