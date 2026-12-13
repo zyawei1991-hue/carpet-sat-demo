@@ -66,6 +66,7 @@ import com.carpet.satdemo.core.maint.WorkOrderCodec
 import com.carpet.satdemo.core.vehicle.ReadingBoard
 import com.carpet.satdemo.core.vehicle.ReadingKey
 import com.carpet.satdemo.core.vehicle.TIRE_KEYS
+import com.carpet.satdemo.core.vehicle.ValueSource
 import com.carpet.satdemo.core.devices.Tone as CoreTone
 import com.carpet.satdemo.core.screen.ScreenLinkServer
 import kotlin.math.roundToInt
@@ -84,6 +85,14 @@ import kotlin.math.roundToInt
 
 @Composable
 fun VehicleStatusCard(s: CardScope) {
+    /**
+     * 手填信号在**这一层**订阅，不是只在下面那段折叠里读。
+     *
+     * 上面那几行数值是这里算出来的，而 `maint` 那份读数快照是同步 getter（不是 flow）——
+     * 只在子段里 `collectAsState` 的话，填完一个数只有子段重组，「累计里程」那行还停在桩值上。
+     * 第一轮 Robolectric 实拍就是红在那：点「满箱」之后屏上没有「满箱 · 你填的」。
+     */
+    val manualTick = s.app.maint.manualTick.collectAsState().value
     val b = s.board()
     val parked = s.status.snapshot?.sentinel?.armed == true
     val keys = listOf(ReadingKey.RangeKm, ReadingKey.FuelFraction, ReadingKey.OdometerKm) + TIRE_KEYS
@@ -97,17 +106,17 @@ fun VehicleStatusCard(s: CardScope) {
         )
         ValueRow("剩余续航", b.text(ReadingKey.RangeKm, "%.0f km"))
         val fuel = b.of(ReadingKey.FuelFraction)
-        ValueRow("油量", fuel?.value?.let { fuelLine(it) })
+        ValueRow("油量", fuel?.value?.let { fuelLine(it) + b.userNote(ReadingKey.FuelFraction) })
         // 四格表针只是把上面那行字**画**出来（quarter 刻度就是 fuelLine 的分母），
         // 不引入任何新判断；续航不敢画半圆仪表 —— 没有满量程的真数，画刻度就是编
         fuel?.let { FuelTicks(it.value) }
-        ValueRow("胎压", b.tireLine())
+        ValueRow("胎压", b.tireLine()?.plus(b.userNote(*TIRE_KEYS.toTypedArray())))
         // 四只轮各一颗点：实心绿=正常、黄=偏低（和 tireLine 的阈值同一条）、空心=没读到。
         // 结论仍由那行字给，点只负责"偏低的是哪只附近"扫读的直觉，不替代文字
         if (TIRE_KEYS.mapNotNull { b.of(it) }.isNotEmpty()) TireDots(b)
         // `%.0f` 不是笔误：读数是 Double，`%,d` 会在运行时抛 IllegalFormatConversionException，
         // 而这一行只在**有数**的时候才走到 —— 空态截图永远拍不到它
-        ValueRow("累计里程", b.text(ReadingKey.OdometerKm, "%,.0f km"))
+        ValueRow("累计里程", b.text(ReadingKey.OdometerKm, "%,.0f km")?.plus(b.userNote(ReadingKey.OdometerKm)))
         // 评审 #3：状态下面跟一条以小羊身份说的养车提示。话由数据来，不另编：
         // 有到期建议就念第一条的 headline（"该做的事"卡里那条），没有就按"清洁、
         // 有没有堵"这类万年有效的提醒说一句 —— 不写"该换机油了"这种没有数据撑着的具体判断
@@ -120,11 +129,129 @@ fun VehicleStatusCard(s: CardScope) {
                 modifier = Modifier.padding(top = Grid.x4),
             )
         }
+        // —— 手填段（工单 reczz28damGo0XkI）：摆在读数下面、待办上面。
+        // 它是上面那几行的**出处**，不是另一件事；放在「该做的事」之后会让人以为待办是另一套数算的。
+        VehicleManualSection(s, manualTick)
         // —— 养车待办段（评审 #6，1.29.55 三卡合一：整车状态+该做的事+能耗不再各占一张卡）——
         // 同一帧读数、同一张卡的三个视角，拆开读要上下翻三次。该做的事的完整勾选交互保留，
         // 能耗画在最后（纯示意，垫底）。
         VehicleServiceSection(s)
         VehicleEnergySection(s)
+    }
+}
+
+/**
+ * 车况卡的手填段（工单 `reczz28damGo0XkI`）。
+ *
+ * 为什么现在就要有这条路：合作方平台的口径已经称清（`docs/DIGITAL-KEY-EVAL-2026-11-25.md` §1）——
+ * 里程给的是**区间值**、油量只在带油感线的特定型号上有、**胎压接口根本没有**。
+ * 所以"手填"不是等不到接口时的临时遮羞布，是这三项长期的取数路径，接口进来后里程也只降级成校准入口。
+ *
+ * 三条纪律，都在这一段里说：
+ *  - **逐项覆盖**：填一项算一项，没填的照旧打「示意数据」；
+ *  - **说清是什么时候填的**：读数带着填写时刻，界面上念「N 天前填的」，不伪装成刚读到的；
+ *  - **续航不给填**：那条只有车厂接口是真的，让车主填一个数等于我们自己编一个再让他信。
+ */
+@Composable
+private fun VehicleManualSection(s: CardScope, tick: Int) {
+    val maint = s.app.maint
+    // tick 由上层订阅后传下来（上层也要订阅，否则上面那几行数值不重算）。
+    // 下面这几段文案读的是 DataStore 快照，填一次翻一格才有新的算
+    val filled = remember(tick) { maint.manualFilledCount() }
+    val odoPh = remember(tick) { odoPlaceholder(maint) }
+    val fuelPh = remember(tick) { fuelStatus(maint) }
+    val tirePhs = remember(tick) { TIRE_KEYS.map { tirePlaceholder(maint, it) } }
+    MaintFold(
+        "我填的读数",
+        if (filled == 0) "没接上车时照仪表盘抄" else "已填 $filled 项 · 打「你填的」标",
+    ) {
+        // 里程：整公里。占位里带着当前生效值 + 来历，所以不用再配一行标签
+        TextInputRow(placeholder = odoPh) { v ->
+            val kept = v.coerceIn(0, MaintStore.MAX_ODO_KM)
+            maint.setOdometerKm(kept)
+            s.app.say(
+                "记下了：累计里程 %,d km".format(kept) +
+                    if (v > MaintStore.MAX_ODO_KM) "（超过 999,999 km 装不进保养单，按上限记）" else ""
+            )
+        }
+        // 油量按四格点，不让人想小数：车主在加油站看到的本来就是表针刻度
+        Text(fuelPh, style = Type.Caption, color = Ink.TextMid)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(Grid.x4),
+        ) {
+            FUEL_LABELS.forEachIndexed { q, label ->
+                GhostAction(label) {
+                    maint.setFuelQuarter(q)
+                    s.app.say("记下了：油量 ${fuelLine(q / 4.0)}")
+                }
+            }
+        }
+        TIRE_KEYS.forEachIndexed { i, key ->
+            TextInputRow(placeholder = tirePhs[i]) { deci ->
+                maint.setTireDeci(key, deci)
+                s.app.say("记下了：${key.label} %.1f bar".format(deci.coerceIn(0, 99) / 10.0))
+            }
+        }
+        if (filled > 0) {
+            GhostAction("都改回示意") {
+                maint.clearManualReadings()
+                s.app.say("改回去了：这几项又按示意数据算，保养单也回到没填过里程的样子")
+            }
+        }
+        Text(
+            "剩余续航不给手填：只有车厂接口那条是真的，填一个数等于让我们自己编一个再让你信。",
+            style = Type.Caption,
+            color = Ink.Wait,
+        )
+        Text(
+            "胎压按 0.1 bar 填整数（2.5 bar 填 25）。填过的项之后，「该做的事」那几条的依据就换成你填的数",
+            style = Type.Caption,
+            color = Ink.TextLow,
+        )
+    }
+}
+
+private val FUEL_LABELS = listOf("见底", "1/4", "2/4", "3/4", "满箱")
+
+/** 「填于 N 天前」。同一天填的直说今天，别摆一个 0 天前 */
+private fun ageLabel(atMs: Long): String {
+    if (atMs <= 0L) return "今天填的"
+    val days = ((System.currentTimeMillis() - atMs) / 86_400_000L).toInt()
+    return if (days <= 0) "今天填的" else "$days 天前填的"
+}
+
+/** 这一组读数是不是**全部**都来自车主手填。掺着桩就不说「你填的」—— 那由卡顶那个「示意数据」标承担 */
+private fun ReadingBoard.userNote(vararg keys: ReadingKey): String {
+    val rs = keys.mapNotNull { of(it) }
+    return if (rs.isNotEmpty() && rs.all { it.source == ValueSource.User }) " · 你填的" else ""
+}
+
+/** 生效值从 [MaintStore.board] 拿，不在这里重算一遍取数规则 —— 两处各算一次迟早会算出两个数 */
+private fun odoPlaceholder(maint: MaintStore): String {
+    val b = maint.board(null, null, maint.quotaReal)
+    val shown = b.of(ReadingKey.OdometerKm)?.value?.roundToInt() ?: MaintStore.DEFAULT_ODOMETER_KM
+    return if (maint.odometerKm() != null) {
+        "累计里程 · 你填的 %,d km · %s（再填一次覆盖）".format(shown, ageLabel(maint.odometerAtMs()))
+    } else {
+        "累计里程 · 现在 %,d km（示意），照仪表盘上的总里程填".format(shown)
+    }
+}
+
+private fun fuelStatus(maint: MaintStore): String {
+    val q = maint.fuelQuarter() ?: return "油量 · 没填，现在按示意的 ${fuelLine(0.75)} 算"
+    val b = maint.board(null, null, maint.quotaReal)
+    val frac = b.of(ReadingKey.FuelFraction)?.value ?: (q / 4.0)
+    return "油量 · 你填的 ${fuelLine(frac)} · %s".format(ageLabel(maint.fuelAtMs()))
+}
+
+private fun tirePlaceholder(maint: MaintStore, key: ReadingKey): String {
+    val b = maint.board(null, null, maint.quotaReal)
+    val shown = b.of(key)?.value ?: 0.0
+    return if (maint.tireDeci(key) != null) {
+        "${key.label} · 你填的 %.1f bar · %s".format(shown, ageLabel(maint.tireAtMs()))
+    } else {
+        "${key.label} · 现在 %.1f bar（示意），按 0.1 bar 填：2.5 填 25".format(shown)
     }
 }
 

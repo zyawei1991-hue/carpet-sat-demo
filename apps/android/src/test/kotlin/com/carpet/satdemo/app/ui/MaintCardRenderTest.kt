@@ -150,6 +150,43 @@ class MaintCardRenderTest {
      * 这是 #32 那条教训的第二种犯法：上一种是空态截图看不见有数据的分支，
      * 这一种是"点下去之后"那个分支根本没被点开。
      */
+    /**
+     * 手填读数上屏（工单 `reczz28damGo0XkI`）。
+     *
+     * 这一段要称的是**接线**，不是样式：填完一个数，卡上那行必须当场换成「你填的」。
+     * DataStore 那份是同步 getter，Compose 订阅不到 —— 少了 MaintStore 自己翻的那格 tick，
+     * 这里点完「满箱」那行还是"3/4 箱"，测试红。
+     *
+     * 里程直接调 setter 不敲键盘：要验的是 tick → 重组这条链，键盘输入在 Robolectric 里
+     * 对 BasicTextField 的 semantics 不稳，失败了也说明不了产品的事。
+     */
+    @Test
+    @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
+    fun manualReadingRetagsTheRow() {
+        val app = mount()
+        compose.onNodeWithText("我填的读数").performScrollTo().performClick()
+        compose.waitForIdle()
+        // 那句"不给填"的话得真的在屏上，不是注释里说说
+        compose.onNode(hasText("剩余续航不给手填", substring = true)).assertExists()
+        compose.onNodeWithText("满箱").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("满箱 · 你填的")).assertExists()
+        app.maint.setOdometerKm(31_200)
+        compose.waitForIdle()
+        compose.onNode(hasText("31,200 km · 你填的")).assertExists()
+        // 手填两项不等于整张卡洗成"真数"：续航和胎压还是桩，那个标必须还挂着
+        assertTrue(
+            "还剩桩读数，卡顶的「示意数据」标不该被手填顶掉",
+            compose.onAllNodesWithText("示意数据 · 未接真源").fetchSemanticsNodes().isNotEmpty(),
+        )
+        compose.onNodeWithText("都改回示意").performClick()
+        compose.waitForIdle()
+        compose.onNode(hasText("满箱 · 你填的")).assertDoesNotExist()
+        compose.onNode(hasText("3/4 箱")).assertExists()
+        shoot("maint-411-manual")
+        app.release()
+    }
+
     private fun scrollToCard() {
         compose.onNodeWithText("该做的事").performScrollTo()
         compose.waitForIdle()
