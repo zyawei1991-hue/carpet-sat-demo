@@ -113,6 +113,12 @@ object MemoryRedlines {
         m.groups["p"]!!.value + "·****" + tail
     }
 
+    /**
+     * 这句话里**第一个**车牌的掩码形态（§5.2 同一把尺），给 L3 画像的 `plateMasked` 用。
+     * 返回的只会是掩码后的串，原号一个字符都不回传；句子里没有车牌就是 null。
+     */
+    fun firstMaskedPlate(text: String): String? = PLATE.find(text)?.value?.let { maskPlate(it) }
+
     /** 契约 §5.1 的类别名，给日志和家底页用（**不含命中原文**） */
     fun label(r: Redline): String = when (r) {
         Redline.Clean -> "干净"

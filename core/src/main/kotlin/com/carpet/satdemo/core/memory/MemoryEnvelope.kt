@@ -130,7 +130,11 @@ data class MemoryEntry(
     val visible: Boolean,
     /** 可单条删。**L3 六字段必须 true** */
     val deletable: Boolean,
-    /** 仅 L2：本摘要取代的旧摘要 id；首条 null */
+    /**
+     * 本条目取代的那一条的 id；首条为 null。
+     * L2 每轮滚动都带（契约 §2 原义）；**批 B 起 L3 也用**：称呼改口、家底页改值 = 新行指旧行后把旧行删掉，
+     * 库里同时只留一条现值，但"这条是从哪条改来的"留得下来。加的是**用法**，不是新列。
+     */
     val supersedes: String? = null,
 ) {
     /** 是不是"演示编造"。写入路径按这一条拒收（契约 §2.2） */

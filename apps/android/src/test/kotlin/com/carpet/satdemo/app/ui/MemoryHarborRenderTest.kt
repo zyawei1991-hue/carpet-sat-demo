@@ -3,10 +3,17 @@ package com.carpet.satdemo.app.ui
 import android.app.Application
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.carpet.satdemo.app.AppRuntime
@@ -17,7 +24,9 @@ import com.carpet.satdemo.core.ai.ReplySource
 import com.carpet.satdemo.core.ai.Turn
 import com.carpet.satdemo.core.ai.TurnFrom
 import com.carpet.satdemo.core.ai.TurnScene
+import com.carpet.satdemo.core.memory.MemoryEgress
 import com.carpet.satdemo.core.memory.MemoryKind
+import com.carpet.satdemo.core.memory.ProfileExtractor
 import com.carpet.satdemo.core.memory.SummaryCompressor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -212,6 +221,219 @@ class MemoryHarborRenderTest {
             oneRound(app, "行", "back1")
             assertFalse(app.memoryEgressHeldByKids())
             assertTrue(app.memoryAppendixNow().contains("香菜"))
+        } finally {
+            app.release()
+        }
+    }
+
+    // ── 批 B：家底页上的画像（实拍这一屏，不是把 core 的形状再测一遍）──────────────────
+    //
+    // 契约说 L3「看得见、删得掉、恒不上行」。看得见的是**这一屏**，所以每条都从真 AppRuntime
+    // + 真 Room + 真 prefs 走，再看 semantics 树里到底有没有那行字。
+
+    /**
+     * 同一个 Robolectric 沙箱里 [com.carpet.satdemo.app.MemoryDatabase] 是**进程单例**：
+     * 上一条用例写进 memory.db 的画像，下一条睁开眼就在。批 B 的断言数的是条数，
+     * 所以每条先走一遍真清空（顺带把上行开关拨回默认档），别把上一次的残留当本次的前置条件。
+     */
+    private fun cleanSlate(app: AppRuntime) {
+        SummaryCompressor.L2_KINDS.forEach { app.setMemoryEgress(it, false) }
+        app.clearAllChatAndMemory()
+        shadowOf(Looper.getMainLooper()).idle()
+        compose.waitForIdle()
+    }
+
+    /** 九句闲聊 + 三句亲口声明（称呼 / 常去 / 忌口），刚好满十轮，摘要与画像一起长出来 */
+    private val profileRounds = listOf(
+        "嗯嗯", "对呀", "行吧", "好的", "是啊", "知道了", "没问题", "没问题呀", "好吧",
+        "叫我王老板", "我常去怀柔农家院吃饭", "我不吃香菜",
+    )
+
+    /** 数这一屏上的开关（Switch 会带 ToggleableState）：画像段若长出开关，这个数就会比 L2 段多 */
+    /**
+     * 家底页里第 i 行画像是哪条：界面按**域分组**（车→家→生活）排，组内跟库里的写入序。
+     * createdAtMs 同毫秒时由 id 决定次序，所以测试不能按内容猜"第一条"，按同一套排序算出下标。
+     */
+    private fun rowIndex(app: AppRuntime, content: String): Int {
+        val shown = listOf(com.carpet.satdemo.core.ai.Domain.CAR, com.carpet.satdemo.core.ai.Domain.HOME, com.carpet.satdemo.core.ai.Domain.LIFE)
+            .flatMap { d -> app.memoryProfiles.value.filter { com.carpet.satdemo.core.ai.Domain.ofProfileKind(it.kind) == d } }
+        val i = shown.indexOfFirst { it.content == content }
+        assertTrue("家底页里没有这条画像「$content」（现有 ${shown.map { it.content }}）", i >= 0)
+        return i
+    }
+
+    private fun switches() = compose.onAllNodes(
+        SemanticsMatcher("带 ToggleableState 的节点") { n ->
+            n.config.any { it.key == SemanticsProperties.ToggleableState }
+        },
+    ).fetchSemanticsNodes().size
+
+    @Test
+    @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
+    fun `画像按域分组列在家底页，一条一项，车牌只剩掩码`() {
+        val app = AppRuntime(ctx)
+        try {
+            cleanSlate(app)
+            chatRounds(app, profileRounds)
+            oneRound(app, "我车牌沪A12345，习惯停在万象城", "hp1")
+            mountPrivacy(app)
+            shown("画像条目 4 条 · 逐条可删可改 · 恒不上行（不离开这台手机）")
+            shown("车域")
+            shown("生活域")
+            shown("王老板")
+            shown("怀柔农家院")
+            shown("不吃香菜")
+            shown("常停在万象城")
+            assertTrue(
+                "家底页把明文车牌念出来了",
+                compose.onAllNodesWithText("沪A12345", substring = true).fetchSemanticsNodes().isEmpty(),
+            )
+            assertEquals(4, app.memoryProfiles.value.size)
+            // 掩码形态留在条目里给人核对（点开「看来源」那一格念），明文一个字符都不落
+            val car = app.memoryProfiles.value.first { it.content == "常停在万象城" }
+            assertTrue("车牌没按 §5.2 掩码 → ${app.memoryProfileHint(car)}", app.memoryProfileHint(car).contains("沪A·****5"))
+        } finally {
+            app.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
+    fun `点开一条：来源念车主自己那句话，没定位就说没存位置`() {
+        val app = AppRuntime(ctx)
+        try {
+            cleanSlate(app)
+            chatRounds(app, profileRounds)
+            mountPrivacy(app)
+            compose.onAllNodesWithText("来源")[rowIndex(app, "王老板")].performClick()
+            compose.waitForIdle()
+            shownPart("说过：「叫我王老板」")
+            shownPart("存本机 · 恒不上行")
+            val place = app.memoryProfiles.value.first { it.content == "怀柔农家院" }
+            assertTrue(
+                "没定位时该说「只存名字，没存位置」，不许摆个坐标冒充 GPS → ${app.memoryProfileHint(place)}",
+                app.memoryProfileHint(place).contains("只存名字，没存位置"),
+            )
+        } finally {
+            app.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
+    fun `点删当场少一条，同一批旧句子不会把它捞回来`() {
+        val app = AppRuntime(ctx)
+        try {
+            cleanSlate(app)
+            chatRounds(app, profileRounds)
+            val before = app.memoryProfiles.value.size
+            mountPrivacy(app)
+            compose.onAllNodesWithText("删").onFirst().performClick()
+            compose.waitForIdle()
+            assertEquals("删一条就该少一条", before - 1, app.memoryProfiles.value.size)
+            assertFalse("库里没真删", app.memoryProfiles.value.any { it.content == "王老板" })
+            // 时间线又动一次（App 每次重喂整条窗口）：扫过的轮不许回头重扫
+            oneRound(app, "行", "hp2")
+            assertEquals("删掉的画像被同一批旧句子重新抽回来了", before - 1, app.memoryProfiles.value.size)
+            assertEquals(2, com.carpet.satdemo.app.RoomMemoryStore(ctx).profileCount())
+        } finally {
+            app.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
+    fun `改值：合法的新值当场换上，粘进密钥就当场拒收原条目不动`() {
+        val app = AppRuntime(ctx)
+        try {
+            cleanSlate(app)
+            chatRounds(app, profileRounds)
+            mountPrivacy(app)
+            compose.onAllNodesWithText("改")[rowIndex(app, "王老板")].performClick()
+            compose.waitForIdle()
+            shownPart("改这一条")          // 就地编辑：这一行的输入槽摊开在原位，不弹模态
+            compose.onNode(hasSetTextAction()).performTextClearance()
+            compose.onNode(hasSetTextAction()).performTextInput("王总")
+            compose.waitForIdle()
+            compose.onNodeWithText("保存").performClick()
+            compose.waitForIdle()
+            shown("王总")
+            assertEquals("改值＝取代旧条目，不该在库里多留一行", 3, app.memoryProfiles.value.size)
+            assertTrue(
+                "新条目没标取代谁",
+                app.memoryProfiles.value.any { it.content == "王总" && it.supersedes != null },
+            )
+
+            // 红线：把密钥粘进编辑框 → 当场说"没过红线"，原条目一个字没动
+            compose.onAllNodesWithText("改")[rowIndex(app, "王总")].performClick()
+            compose.waitForIdle()
+            compose.onNode(hasSetTextAction()).performTextClearance()
+            compose.onNode(hasSetTextAction()).performTextInput("王总 sk-abcdefghijklmnop1234")
+            compose.waitForIdle()
+            compose.onNodeWithText("保存").performClick()
+            compose.waitForIdle()
+            shown("这串内容没过记忆红线（凭据 / 健康数值 / 精确位置），原条目没改")
+            assertEquals("红线拒收后库里的行数变了", 3, app.memoryProfiles.value.size)
+            assertFalse("被拒收的明文密钥落进了画像", app.memoryProfiles.value.any { it.content.contains("sk-") })
+        } finally {
+            app.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
+    fun `画像段一枚开关都不给，四类全开时附录里也没有画像`() {
+        val app = AppRuntime(ctx)
+        try {
+            cleanSlate(app)
+            // 同一份 composition：先数没画像时的开关，再让画像长出来重数（setContent 只能一次）
+            mountPrivacy(app)
+            assertEquals("前置条件：这时还没有画像", 0, app.memoryProfiles.value.size)
+            val bare = switches()          // 只有 L2 那四枚
+            chatRounds(app, profileRounds)
+            assertEquals("画像是恒不上行的一层，这一段不该长出开关", bare, switches())
+            assertTrue("画像该出现在家底页", app.memoryProfiles.value.isNotEmpty())
+            assertEquals("默认档：L2 也不该有一个字上行", "", app.memoryAppendixNow())
+            SummaryCompressor.L2_KINDS.forEach { app.setMemoryEgress(it, true) }
+            shadowOf(Looper.getMainLooper()).idle()
+            compose.waitForIdle()
+            val allOn = app.memoryAppendixNow()
+            assertTrue("四类全开时摘要该上行，否则这条回归没测到东西：$allOn", allOn.contains("王老板"))
+            app.memoryProfiles.value.forEach { e ->
+                assertEquals("画像条目 ${e.content} 的出网档位不是 NEVER", MemoryEgress.NEVER, e.egress)
+            }
+            // 附录的字面只跟着 L2 摘要走：库里再多一条画像，上行的那一段一个字都不变。
+            // （不按"内容是否撞词"判 —— 同几句话本来就同时是摘要要点与画像条目，撞词不算泄漏）
+            val extra = ProfileExtractor.entry(
+                ProfileExtractor.ProfileFact(MemoryKind.REMINDER_PREF, "画像专用串·每天 07:30 带钥匙", "hp9"),
+                2_000L,
+            ) ?: throw AssertionError("画像专用串没生成信封")
+            com.carpet.satdemo.app.RoomMemoryStore(ctx).putProfile(extra)
+            assertEquals("多一条画像，上行附录的字面就变了（L3 混进了上行的口子）", allOn, app.memoryAppendixNow())
+            assertFalse("上行附录里出现了画像专用串", app.memoryAppendixNow().contains("画像专用串"))
+        } finally {
+            app.release()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
+    fun `清空所有对话把画像一起收掉（A-1 级联覆盖三层）`() {
+        val app = AppRuntime(ctx)
+        try {
+            cleanSlate(app)
+            chatRounds(app, profileRounds)
+            assertTrue("前置条件：家底页得有画像", app.memoryProfiles.value.isNotEmpty())
+            mountPrivacy(app)
+            compose.onNodeWithText("清空所有对话与记忆").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText("确认清空").performClick()
+            compose.waitForIdle()
+            assertEquals("「清空所有对话」漏了 L3", 0, app.memoryProfiles.value.size)
+            assertNull(app.memorySummary.value)
+            assertTrue(app.chat.value.isEmpty())
+            assertEquals("", app.memoryAppendixNow())
+            assertEquals(0, com.carpet.satdemo.app.RoomMemoryStore(ctx).profileCount())
         } finally {
             app.release()
         }

@@ -1,5 +1,7 @@
 package com.carpet.satdemo.core.ai
 
+import com.carpet.satdemo.core.memory.MemoryKind
+
 /**
  * 车 · 家 · 生活 —— **域是 [`TurnScene`] 的一个纯函数投影，不是新事实**（`docs/TWIN-DOMAIN-IA-2026-12-13.md` §2/§8 批 0）。
  *
@@ -37,5 +39,19 @@ enum class Domain(
          */
         fun isKidsFacing(scene: TurnScene?): Boolean =
             of(scene) == HOME && scene != TurnScene.english
+
+        /**
+         * **L3 画像条目的域归属**（批 B 家底页的分组口径，`docs/TWIN-MEMORY-IA-2026-12-13.md` §4/§9：
+         * 画像按域展示与检索，但**一条事实只有一行、多域引用不复制**）。
+         *
+         * 依旧是读取侧投影，**没有 `domains` 列**（批 A 定的那条在批 B 仍然成立：加一列等于多开一个上行面）。
+         * 分类照方案 §2 那张表，不新发明：车的归车，家里人的归家，其余（车主自己的称呼、口味、常去、提醒）归生活。
+         * `TURN` / `FACT_SUMMARY` 不是画像字段，落进兜底的生活域 —— 这个函数只该对 L3 的六个 kind 调。
+         */
+        fun ofProfileKind(kind: MemoryKind): Domain = when (kind) {
+            MemoryKind.VEHICLE_HABIT -> CAR
+            MemoryKind.FAMILY_ADDRESS -> HOME
+            else -> LIFE
+        }
     }
 }

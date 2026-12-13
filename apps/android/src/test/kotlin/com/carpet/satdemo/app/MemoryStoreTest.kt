@@ -18,10 +18,12 @@ import com.carpet.satdemo.core.memory.MemorySensitivity
 import com.carpet.satdemo.core.memory.MemorySource
 import com.carpet.satdemo.core.memory.MemoryStorage
 import com.carpet.satdemo.core.memory.MemoryStore
+import com.carpet.satdemo.core.memory.ProfileExtractor
 import com.carpet.satdemo.core.memory.SummaryCompressor
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -55,9 +57,13 @@ class MemoryStoreTest {
     private fun <T : Any> nn(e: T?, what: String = "读到 null"): T =
         e ?: throw AssertionError(what)
 
+    /**
+     * 批 B 起 L3 有真表，这个壳子不再"画像恒为零条"：
+     * 守卫（STUB / 错层 / 错 kind）与 [RoomMemoryStore] 同一份口径，否则库里测的是假想行为。
+     */
     private class DaoStore(val db: MemoryDatabase) : MemoryStore {
         private val dao = db.memoryDao()
-        private val mem = InMemoryMemoryStore()
+        private val pdao = db.profileDao()
 
         override fun putSummary(entry: MemoryEntry) {
             if (entry.stub || entry.layer != MemoryLayer.L2_SUMMARY) return
@@ -68,10 +74,27 @@ class MemoryStoreTest {
         override fun latestSummary(): MemoryEntry? =
             dao.latest(MemoryLayer.L2_SUMMARY.name)?.toEntry()
 
-        override fun profileCount(): Int = 0
-        override fun touch(id: String, nowMs: Long) = dao.touch(id, nowMs)
+        override fun putProfile(entry: MemoryEntry) {
+            if (entry.stub || entry.layer != MemoryLayer.L3_PROFILE || !entry.kind.isProfileField) return
+            if (entry.id.isBlank()) return
+            pdao.put(ProfileEntity.of(entry))
+        }
+
+        override fun profiles(): List<MemoryEntry> = pdao.all().map { it.toEntry() }
+
+        override fun deleteProfile(id: String): Boolean {
+            val hit = profiles().any { it.id == id }
+            if (hit) pdao.delete(id)
+            return hit
+        }
+
+        override fun profileCount(): Int = pdao.count()
+        override fun touch(id: String, nowMs: Long) {
+            dao.touch(id, nowMs)
+            pdao.touch(id, nowMs)
+        }
         override fun clearSummary() = dao.deleteLayer(MemoryLayer.L2_SUMMARY.name)
-        override fun clearProfile() = mem.clearProfile()
+        override fun clearProfile() = pdao.clear()
     }
 
     private fun turns(texts: List<String>) = texts.mapIndexed { i, t ->
@@ -161,16 +184,115 @@ class MemoryStoreTest {
     }
 
     @Test
-    fun `清空级联收干净 L2（L3 批 A 无表，恒为零条）`() {
+    fun `清空级联把 L2 与 L3 一起收干净（「清空所有对话」不许漏画像）`() {
         val store = DaoStore(db)
         val ledger = MemoryLedger(store, nowMs = { 1L })
         nn(ledger.onTurns(turns(summaryTexts())))
         nn(store.latestSummary())
+        assertTrue("这窗里亲口说的三条该落进画像表", store.profileCount() > 0)
         ledger.clearAll()
         assertNull(store.latestSummary())
         assertEquals(0, db.memoryDao().count(MemoryLayer.L2_SUMMARY.name))
-        // 批 A 画像表还没建：家底页要说"还没接"，靠的就是这个恒零
         assertEquals(0, store.profileCount())
+        assertEquals(0, db.profileDao().count())
+    }
+
+    // ── 批 B：L3 画像表 ──────────────────────────────────────────────────────────
+
+    /** 契约 §2.1 的 FREQUENT_PLACE 形状（网格 10 公里一格，不是门牌） */
+    private val placeStructured = """{"label":"怀柔农家院","grid":"40.5N/116.6E","precisionKm":10}"""
+
+    private fun profileFact(
+        kind: MemoryKind = MemoryKind.FREQUENT_PLACE,
+        text: String = "怀柔农家院",
+        structured: String? = if (kind == MemoryKind.FREQUENT_PLACE) placeStructured else null,
+    ) = nn(
+        ProfileExtractor.entry(ProfileExtractor.ProfileFact(kind, text, "t9", structured), 1_797_122_040_000L),
+        "画像候选没生成信封（形状或红线被改坏）",
+    )
+
+    @Test
+    fun `画像信封十七列落库再读回来一模一样`() {
+        val store = DaoStore(db)
+        val e = profileFact()
+        store.putProfile(e)
+        val back = nn(store.profiles().singleOrNull(), "写进去的画像读不回来")
+        assertEquals(e, back)   // 逐字段比：画像表少建一列、错一列都在这一条红
+        assertEquals(MemoryLayer.L3_PROFILE, back.layer)
+        assertEquals("画像可以出网 = 家底页那句「恒不上行」是假的", MemoryEgress.NEVER, back.egress)
+        assertEquals(MemoryRetention.UNTIL_DELETED, back.retention)
+        assertEquals(MemorySource.USER_EXPLICIT, back.source)
+        assertEquals(MemorySensitivity.PERSONAL, back.sensitivity)
+        assertEquals(MemoryStorage.LOCAL, back.storage)
+        assertTrue(back.toString(), back.visible && back.deletable && back.redacted)
+        assertEquals(listOf("t9"), back.provenance)
+    }
+
+    @Test
+    fun `画像单条删得掉，删完剩几条库里就是几条`() {
+        val store = DaoStore(db)
+        val a = profileFact(MemoryKind.FORM_OF_ADDRESS, "王老板")
+        val b = profileFact(MemoryKind.TASTE, "不吃香菜")
+        store.putProfile(a); store.putProfile(b)
+        assertEquals(2, db.profileDao().count())
+        assertTrue(store.deleteProfile(a.id))
+        assertEquals(listOf(b.id), store.profiles().map { it.id })
+        assertFalse("删不存在的条目也报成功", store.deleteProfile("L3_PROFILE/TASTE/deadbeef"))
+    }
+
+    @Test
+    fun `画像表只收 L3：STUB、错层、非六字段一律落不进去`() {
+        val store = DaoStore(db)
+        val e = profileFact()
+        store.putProfile(e)
+        store.putProfile(e.copy(id = "L3_PROFILE/TASTE/stub0001", source = MemorySource.STUB))
+        store.putProfile(e.copy(id = "L2_SUMMARY/TASTE/bad00001", layer = MemoryLayer.L2_SUMMARY))
+        store.putProfile(e.copy(id = "L3_PROFILE/FACT_SUMMARY/bad00002", kind = MemoryKind.FACT_SUMMARY))
+        assertEquals("画像表收进了不该收的行", listOf(e.id), store.profiles().map { it.id })
+        assertEquals("structured 那一列没原样回来", placeStructured, nn(store.profiles().single().structured))
+        assertEquals("画像的守卫不该顺手写摘要表", 0, db.memoryDao().count(MemoryLayer.L2_SUMMARY.name))
+    }
+
+    /**
+     * 批 B 把 `memory_profile` 加进同一个库（版本 1→2）。**这条测的是覆盖安装**：
+     * 库里有 v1 老摘要时，升级必须走加性迁移 —— 走 `fallbackToDestructiveMigration()` 的话
+     * 老用户升上来家底页是空的，那等于把"看得见删得掉"做成"看不见也没了"。
+     */
+    @Test
+    fun `覆盖安装：v1 老库升上来摘要行还在，画像表当场可写`() {
+        val file = ctx.getDatabasePath("memory-migrate.db")
+        file.parentFile?.mkdirs()
+        if (file.exists()) assertTrue(file.delete())
+        // 手工造一份 v1 形状的老库：只有 memory_summary，用户_version = 1
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(file, null).use { raw ->
+            raw.execSQL(
+                "CREATE TABLE `memory_summary` (`id` TEXT NOT NULL, `layer` TEXT NOT NULL, `kind` TEXT NOT NULL," +
+                    " `content` TEXT NOT NULL, `structured` TEXT, `source` TEXT NOT NULL," +
+                    " `createdAtMs` INTEGER NOT NULL, `lastUsedAtMs` INTEGER NOT NULL, `provenance` TEXT NOT NULL," +
+                    " `storage` TEXT NOT NULL, `egress` TEXT NOT NULL, `sensitivity` TEXT NOT NULL," +
+                    " `retention` TEXT NOT NULL, `redacted` INTEGER NOT NULL, `visible` INTEGER NOT NULL," +
+                    " `deletable` INTEGER NOT NULL, `supersedes` TEXT, PRIMARY KEY(`id`))"
+            )
+            raw.execSQL(
+                "INSERT INTO `memory_summary` VALUES ('L2_SUMMARY/FACT_SUMMARY/00000001','L2_SUMMARY','FACT_SUMMARY'," +
+                    "'· 常去：怀柔农家院',NULL,'DERIVED',1000,0,'t8,t9','LOCAL','GATED_C','PERSONAL','ROLLING',1,1,1,NULL)"
+            )
+            raw.version = 1
+        }
+        val opened = Room.databaseBuilder(ctx, MemoryDatabase::class.java, file.absolutePath)
+            .allowMainThreadQueries()
+            .addMigrations(MEMORY_MIGRATION_1_2)      // 注册了迁移就不该走 destructive 兜底
+            .build()
+        val store = DaoStore(opened)
+        val kept = nn(store.latestSummary(), "加性迁移把老摘要弄丢了（覆盖安装 = 清库）")
+        assertEquals("L2_SUMMARY/FACT_SUMMARY/00000001", kept.id)
+        assertEquals(listOf("t8", "t9"), kept.provenance)
+        assertEquals("库没升到 v2，画像表是建在哪", 2, opened.openHelper.readableDatabase.version)
+        val e = profileFact()
+        store.putProfile(e)
+        assertEquals("升上来的库里画像表写不进去", listOf(e.id), store.profiles().map { it.id })
+        opened.close()
+        file.delete()
     }
 
     @Test

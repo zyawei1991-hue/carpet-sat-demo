@@ -54,6 +54,7 @@ import com.carpet.satdemo.app.MaintStore
 import com.carpet.satdemo.core.ai.TurnFrom
 import com.carpet.satdemo.core.ai.TurnScene
 import com.carpet.satdemo.core.ai.Domain
+import com.carpet.satdemo.core.memory.MemoryEntry
 import com.carpet.satdemo.core.memory.MemoryKind
 import com.carpet.satdemo.core.memory.SummaryCompressor
 import com.carpet.satdemo.core.devices.Device
@@ -701,6 +702,7 @@ fun AvatarCard(s: CardScope) {
     val domain = s.app.chatDomain.collectAsState().value
     val lane = s.app.chatLane.collectAsState().value
     val facts = s.app.memoryFacts()
+    val profiles = s.app.memoryProfiles.collectAsState().value
     val up = s.app.memoryEgress.collectAsState().value
     InkCard(icon = MIcons.model, mock = false) {
         CardTitle("分身", trailing = if (proxy) "代答中" else "已暂停")
@@ -715,14 +717,18 @@ fun AvatarCard(s: CardScope) {
         ValueRow("今日代答", "还没接（A2A 代回消息未实装）", Tone.Wait)
         ValueRow(
             "它记得你这些",
-            if (facts.isEmpty()) "还没压出摘要（不满 10 轮）" else "${facts.size} 条要点",
+            when {
+                // 画像不等满十轮：车主亲口说一句就在家底页躺着，所以这里两个数分开报，不合成"共 N 条"
+                facts.isEmpty() && profiles.isEmpty() -> "还没压出摘要（不满 10 轮）"
+                else -> "${facts.size} 条要点 · ${profiles.size} 条画像"
+            },
             Tone.Neutral,
         )
         Text(
             if (s.app.memoryEgressHeldByKids())
-                "孩子在听这一窗（${domain.label}域）：四类全开也不上行 · 逐条开关在「我的 → 隐私中心」"
+                "孩子在听这一窗（${domain.label}域）：四类全开也不上行 · 画像一条都不出手机 · 逐条开关在「我的 → 隐私中心」"
             else
-                "记忆上行 ${up.size} / ${SummaryCompressor.L2_KINDS.size} 类（默认 0 类）· 逐条开关在「我的 → 隐私中心」",
+                "记忆上行 ${up.size} / ${SummaryCompressor.L2_KINDS.size} 类（默认 0 类）· 画像恒不上行 · 逐条开关在「我的 → 隐私中心」",
             style = Type.Caption,
             color = if (s.app.memoryEgressHeldByKids()) Ink.Wait else Ink.Sat,
             modifier = Modifier
@@ -883,10 +889,21 @@ private fun KidsToggleRow(title: String, hint: String, checked: Boolean, onChang
 private fun MemoryHarbor(s: CardScope) {
     val summary = s.app.memorySummary.collectAsState().value
     val up = s.app.memoryEgress.collectAsState().value
+    val profiles = s.app.memoryProfiles.collectAsState().value
     val facts = remember(summary) { s.app.memoryFacts() }
     var wipeOpen by rememberSaveable { mutableStateOf(false) }
 
-    CardTitle("它记得你这些", trailing = if (facts.isEmpty()) "还没压出摘要" else "${facts.size} 条要点")
+    CardTitle(
+        "它记得你这些",
+        trailing = buildString {
+            if (facts.isNotEmpty()) append("${facts.size} 条要点")
+            if (profiles.isNotEmpty()) {
+                if (isNotEmpty()) append(" · ")
+                append("${profiles.size} 条画像")
+            }
+            if (isEmpty()) append("还没压出摘要")
+        },
+    )
     Text(
         "聊满 10 轮在本机压一次（纯规则，不上传、不引模型）。下面每一类都要**显式打开**才会进模型上下文，默认全关。",
         style = Type.Caption,
@@ -912,9 +929,17 @@ private fun MemoryHarbor(s: CardScope) {
         facts.forEach { f -> ValueRow(SummaryCompressor.label(f.kind), f.text) }
         ValueRow("来自", "${summary?.provenance?.size ?: 0} 轮对话 · 存本机", Tone.Neutral)
     }
-    if (s.app.memoryProfileCount == 0) {
-        // 批 A 只落 L2。画像表（L3）还没建 —— 说"还没接"，不用 0 条冒充"一条没记"
-        Text("家人称呼、常用地点这类画像条目：还没接（批 B）", style = Type.Caption, color = Ink.Wait)
+    if (profiles.isEmpty()) {
+        // 批 A 只落 L2、库里没这张表时才会走到这句（批 B 之后是"说了才记"的空态提示）。
+        // 说"还没说过"，不说"0 条"——0 条会被读成"这功能没记东西"
+        Text(
+            "画像条目：你亲口说过「叫我X」「我常去X」「我不吃X」这类声明才会记一条，顺带提一句不算 · 恒不上行",
+            style = Type.Caption,
+            color = Ink.TextLow,
+        )
+    } else {
+        HairLine()
+        ProfileRows(s, profiles)
     }
     HairLine()
     Row(
@@ -954,6 +979,139 @@ private fun MemoryHarbor(s: CardScope) {
             },
             containerColor = Ink.Card,
         )
+    }
+}
+
+/**
+ * **L3 画像那一段**（记忆批 B）。三条界面上必须读得出的口径，缺一条这一段就只是装饰：
+ * ① **一条一项 + 按域分组**（IA §4）：车/家/生活三个小标题，一条事实只有下行，多域引用不复制；
+ *    域是读取侧投影（`Domain.ofProfileKind`），**库里没有 domains 这一列**（批 A 的定案在批 B 仍然成立）；
+ * ② **逐条 删｜改｜看来源**（契约 §4.3 / §5.3）：删是真删一行，改是"新条目取代旧条目"，
+ *    看来源念的是车主自己那句话；
+ * ③ **恒不上行**（契约 §4.2 L3 固定 `NEVER`）：这一段**没有开关**。上面那四枚逐条开关管的是
+ *    L2 摘要，画像这一层一个字都不出手机 —— 少承诺一个"可以点开"，比多摆四枚假开关诚实。
+ *    （IA §9 批 B 原文里的"per-field 显式上行开关"按同日定案 4 收回到 L2，此处按定案落。）
+ *
+ * 久未使用的条目只加一枚「久未用」标注、**不自动删也不重排行**（定案 3 + 契约 §5.3 注记：
+ * L3 的沉底 = 停止上行 + 标注，而上行本来就为 0；重排会让"我刚删的是哪条"对不上）。
+ */
+@Composable
+private fun ProfileRows(s: CardScope, profiles: List<MemoryEntry>) {
+    var opened by rememberSaveable { mutableStateOf<String?>(null) }
+    // 存 id 不存条目：改值是新条目取代旧条目，抓住旧对象会让这一行的文案停在改之前
+    var editing by remember { mutableStateOf<String?>(null) }
+
+    Text(
+        "画像条目 ${profiles.size} 条 · 逐条可删可改 · 恒不上行（不离开这台手机）",
+        style = Type.Caption,
+        color = Ink.TextMid,
+    )
+    listOf(Domain.CAR, Domain.HOME, Domain.LIFE).forEach { d ->
+        val rows = profiles.filter { Domain.ofProfileKind(it.kind) == d }
+        if (rows.isEmpty()) return@forEach      // 这一域一条都没记就不占一行标题
+        HairLine()
+        Text("${d.label}域", style = Type.Caption.copy(lineHeight = 21.sp), color = Ink.TextLow)
+        rows.forEach { e ->
+            ProfileRow(
+                s,
+                e,
+                open = opened == e.id,
+                editing = editing == e.id,
+                onToggle = { opened = if (opened == e.id) null else e.id },
+                onEditStart = { editing = it },
+                onEditEnd = { editing = null },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileRow(
+    s: CardScope,
+    e: MemoryEntry,
+    open: Boolean,
+    editing: Boolean,
+    onToggle: () -> Unit,
+    onEditStart: (String) -> Unit,
+    onEditEnd: () -> Unit,
+) {
+    val stale = s.app.memoryProfileStale(e)
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = Grid.x4)) {
+        if (editing) {
+            ProfileEditField(s, e, onDone = onEditEnd)
+            return@Column
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = Grid.x12)) {
+                // 值用正文字号、标签用小字：这一行是"记着的那件事"本身，不是又一行的说明
+                Text(e.content, style = Type.Body, color = Ink.TextHigh)
+                Text(SummaryCompressor.label(e.kind) + if (stale) " · 久未用（只标注，不自动删）" else "", style = Type.Caption, color = Ink.TextLow)
+            }
+            GhostAction("来源", onClick = onToggle)
+            GhostAction("改", onClick = { onEditStart(e.id) })
+            GhostAction("删", onClick = { s.app.deleteMemoryProfile(e.id) })
+        }
+        if (open) {
+            Text(s.app.memoryProfileSource(e), style = Type.Caption, color = Ink.TextLow)
+            Text(s.app.memoryProfileHint(e), style = Type.Caption, color = Ink.TextLow)
+        }
+    }
+}
+
+/**
+ * 改一条画像（契约 §1 L3「可改可删」）——**就地改**，不弹模态。
+ *
+ * 三点界面事实，一条都不许含糊：
+ * · 改的是**值**，不是删了重加 —— 落库是新条目取代旧条目（`supersedes` 指旧行），家底页仍是一行；
+ * · **改完照样过红线闸**：粘进密钥、门牌、健康数值会当场说"没过红线，原条目没改"，
+ *   而不是悄悄存下或悄悄丢弃（契约 §5.1「值不进日志」在这里的界面同调）；
+ * · 空值不算改（清空请用「删」）。
+ *
+ * 为什么不用 AlertDialog（上一版是模态）：**Robolectric 下「对话框里的输入框」永远闲不下来**
+ * （12-13 拆因：对话框 + BasicTextField 六种摆法、含关掉 decorFitsSystemWindows，全部 60 秒 AppNotIdle；
+ * 而同一枚输入框不在对话框里 —— 抢焦点、点击聚焦、打字 —— 都在 1 秒内 idle）。
+ * 那一格红的话，"改"这一条就只剩 API 单测、没有界面兑现。改成就地编辑既更符合"改这一行的值"这个动作本身
+ * （你要改的那句话一直看得见），也让家底页实拍能真把这一刀钉住。
+ */
+@Composable
+private fun ProfileEditField(s: CardScope, e: MemoryEntry, onDone: () -> Unit) {
+    var draft by remember(e.id) { mutableStateOf(e.content) }
+    var refused by remember(e.id) { mutableStateOf(false) }
+    val label = SummaryCompressor.label(e.kind)
+    Column(verticalArrangement = Arrangement.spacedBy(Grid.x8)) {
+        Text("改这一条$label · 本机留存、恒不上行", style = Type.Caption, color = Ink.TextMid)
+        Row(modifier = Modifier.fillMaxWidth().background(Ink.Sunk, RoundedCornerShape(Round.Chip))) {
+            BasicTextField(
+                value = draft,
+                onValueChange = { d -> draft = d; refused = false },
+                modifier = Modifier.weight(1f),
+                singleLine = true,
+                textStyle = Type.Body.copy(color = Ink.TextHigh),
+                cursorBrush = SolidColor(Ink.Sat),
+                decorationBox = { inner ->
+                    Box(modifier = Modifier.padding(horizontal = Grid.x12, vertical = Grid.x8)) {
+                        if (draft.isEmpty()) Text(label, style = Type.Body, color = Ink.TextLow)
+                        inner()
+                    }
+                },
+            )
+        }
+        if (refused) Text("这串内容没过记忆红线（凭据 / 健康数值 / 精确位置），原条目没改", style = Type.Caption, color = Ink.Alert)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Grid.x8, Alignment.End),
+        ) {
+            GhostAction("算了") { onDone() }
+            GhostAction("保存") {
+                val v = draft.trim()
+                refused = v.isNotEmpty() && !s.app.editMemoryProfile(e.id, v)
+                if (!refused) onDone()
+            }
+        }
     }
 }
 

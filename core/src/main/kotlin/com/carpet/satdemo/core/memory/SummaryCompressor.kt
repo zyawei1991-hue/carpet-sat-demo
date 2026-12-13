@@ -65,11 +65,17 @@ object SummaryCompressor {
     // ── 轮次与触发 ──────────────────────────────────────────────────────────────
 
     /**
-     * 轮数 = 出现过的**问句**轮次 id 去重数。分隔线不算（它是排版记号，不是一轮对话）。
+     * 时间线里**问句**的轮次 id，按出现顺序去重。分隔线不算（它是排版记号，不是一轮对话）。
      * 为什么不数 Turn 条数：一问一答是两条 Turn，数条数会把"10 轮"写成"20 条"，而验收文档说的是轮。
+     *
+     * L3 画像（批 B）的窗口切片也走这一份（`ProfileExtractor.extract` 的 `fromRound`）：
+     * 两层若各数各的轮，"扫到新窗口"和"满 10 轮"就会对不上，同一条声明可能被扫两次或一次都不扫。
      */
-    fun roundsOf(turns: List<Turn>): Int =
-        turns.filter { !it.divider && it.from == TurnFrom.Me }.map { it.turnId }.distinct().size
+    fun questionTurnIds(turns: List<Turn>): List<String> =
+        turns.filter { !it.divider && it.from == TurnFrom.Me }.map { it.turnId }.distinct()
+
+    /** 轮数 = [questionTurnIds] 的长度 */
+    fun roundsOf(turns: List<Turn>): Int = questionTurnIds(turns).size
 
     /**
      * 该不该压这一次。[lastRounds] = 上次压缩时已累计到第几轮（宿主内存里持着，不落盘）。

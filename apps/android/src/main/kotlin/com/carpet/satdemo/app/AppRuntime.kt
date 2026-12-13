@@ -34,6 +34,8 @@ import com.carpet.satdemo.core.memory.MemoryFact
 import com.carpet.satdemo.core.memory.MemoryKind
 import com.carpet.satdemo.core.memory.MemoryLedger
 import com.carpet.satdemo.core.memory.MemoryStore
+import com.carpet.satdemo.core.memory.ProfileCursor
+import com.carpet.satdemo.core.memory.ProfileExtractor
 import com.carpet.satdemo.core.memory.SummaryCompressor
 import com.carpet.satdemo.core.vitals.JsonFileVitalPersistence
 import com.carpet.satdemo.core.vitals.VitalStore
@@ -2299,22 +2301,92 @@ class AppRuntime(
     /** 唯一的那份对话时间线。圆屏和手机都只是它的两个入口 */
     val chat: StateFlow<List<Turn>> = dialog.log.turns
 
-    // ── 记忆层（批 A：L2 摘要）────────────────────────────────────────────────────
+    // ── 记忆层（批 A：L2 摘要 · 批 B：L3 画像）─────────────────────────────────────
     /**
-     * 摘要的账本 + 落盘（`MemoryDatabase.kt`）。批 A 只落 L2，`memory_profile` 那张表留批 B ——
-     * 但接口从第一天就是三层形状，批 B 建表时这一段的调用方一行都不用改。
+     * L3 抽取游标的落点：prefs 里只存**一个整数**（已扫到过第几轮），画像内容一个字节都不存 ——
+     * 值在 `memory.db`，prefs 的敏感面维持在"一个数"那么大（同 [KEY_MEMORY_EGRESS] 的口径）。
+     * 为什么要持久化：车主在家底页删掉一条画像后，重启不该把同一句话再抽回来（"删得掉"那条承诺）。
+     */
+    private val profileCursor: ProfileCursor = object : ProfileCursor {
+        override fun rounds(): Int = prefs.getInt(KEY_PROFILE_ROUNDS, 0)
+        override fun setRounds(rounds: Int) {
+            prefs.edit().putInt(KEY_PROFILE_ROUNDS, rounds).apply()
+        }
+    }
+
+    /**
+     * 摘要的账本 + 落盘（`MemoryDatabase.kt`）。批 A 落 L2，批 B 起 `memory_profile` 也有了 ——
+     * 接口从第一天就是三层形状，建表时这一段的调用方一行都没改。
      * [MemoryStore] 一起留着：家底页要说"库里现在几条"，那得是库的答案，不是内存的答案。
      */
     private val memory: Pair<MemoryLedger, MemoryStore> =
-        memoryLedgerWithDb(host, log = { line -> runtimeRef?.log(line) })
+        memoryLedgerWithDb(
+            host,
+            log = { line -> runtimeRef?.log(line) },
+            profileCursor = profileCursor,
+            // 「常去地点」带的是说那句话时的那**一格**（约 10 公里）。没定位就是 null，不编一个点冒充 GPS
+            profileGrid = { currentPosition()?.let { ProfileExtractor.coarseGrid(it.latitude.degrees, it.longitude.degrees) } },
+        )
 
     private val memoryLedger: MemoryLedger get() = memory.first
 
-    /** 家底页订阅这一条：压出新摘要、作废、清空都跟着换文案（批 B 的画像计数走 [memoryProfileCount]） */
+    /** 家底页订阅这一条：压出新摘要、作废、清空都跟着换文案（批 B 的画像走 [memoryProfiles]） */
     val memorySummary: StateFlow<MemoryEntry?> get() = memoryLedger.summary
 
-    /** 画像表条数。批 A 恒为 0 —— 家底页据此写"还没接"，不写"0 条"冒充"一条没记" */
+    /** **L3 画像的全部条目**（批 B）。家底页按域分组逐条列，改/删之后这一沓当场跟着换 */
+    val memoryProfiles: StateFlow<List<MemoryEntry>> get() = memoryLedger.profiles
+
+    /** 画像表条数。批 A 恒为 0（那时无表）；批 B 起是库里的真数，家底页据此说"记了 N 条" */
     val memoryProfileCount: Int get() = memory.second.profileCount()
+
+    /** 家底页"看来源"那一格的人话（网格精度 / 掩码车牌 / 提醒钟点），从条目的 structured 现解 */
+    fun memoryProfileHint(e: MemoryEntry): String = ProfileExtractor.structuredHint(e.kind, e.structured)
+
+    /**
+     * 这条画像是不是**久未使用**（owner 12-13 定案 3 + 契约 §5.3 注记：L3 的沉底 = 只停止上行 + 家底页标注，
+     * **不自动删**）。L3 本来就 `egress=NEVER`，所以"停止上行"对它是既成事实 ——
+     * 界面上要兑现的只剩标注那一半，这条函数就是那一半的判据。
+     */
+    fun memoryProfileStale(e: MemoryEntry): Boolean = memoryLedger.isProfileStale(e)
+
+    /**
+     * 家底页"看来源"那一格（契约 §2 `provenance` 的用途：答得出"这条是从哪句来的"）。
+     * 回显的是**车主自己那句话**（L1 台账里本来就在对话页明文显示着，不是新暴露），
+     * 那句话已经不在了（滚出台账窗口）就只报轮数，不编一句"原话"。
+     */
+    fun memoryProfileSource(e: MemoryEntry): String {
+        val tid = e.provenance.firstOrNull() ?: return "来源轮次已滚出台账"
+        val line = chat.value.firstOrNull { it.turnId == tid && it.from == TurnFrom.Me }?.text?.trim()
+        val tail = " · 存本机 · 恒不上行"
+        if (line.isNullOrEmpty()) return "来自 1 轮对话（那句话已滚出台账）" + tail
+        val q = if (line.length > 24) line.take(24) + "…" else line
+        return "说过：「$q」" + tail
+    }
+
+    /** 单条删（契约 §4.3）。删完这一条不会被同一轮重新抽回来，判据在 [ProfileCursor] */
+    fun deleteMemoryProfile(id: String): Boolean = memoryLedger.deleteProfile(id).also {
+        runtime.log(if (it) "画像已删一条，家底页当场少一行" else "这条画像没删掉（库里没有这个 id）")
+    }
+
+    /**
+     * 改值（契约 §1「可改可删」）。**改完的值再过一次红线闸**：把密钥或门牌粘进编辑框落不了库，
+     * 原条目保留不动 —— 宁可不改，也不许把一条踩线的值以"车主说的"名义留在画像里。
+     */
+    fun editMemoryProfile(id: String, text: String): Boolean {
+        val before = memoryLedger.profileEntries().firstOrNull { it.id == id }?.content
+        val next = memoryLedger.editProfile(id, text)
+        return when {
+            next != null -> {
+                runtime.log("画像改值（${SummaryCompressor.label(next.kind)}）· 改值同样过红线闸")
+                true
+            }
+            before == text.trim() -> true
+            else -> {
+                runtime.log("改后的内容没过记忆红线（凭据/健康数值/精确位置），保留原条目没改")
+                false
+            }
+        }
+    }
 
     /**
      * 逐条上行开关（owner 12-13 定案 4：**默认全关，0 条上行**）。
@@ -3468,6 +3540,13 @@ class AppRuntime(
          * 这把 prefs 的敏感面维持在"四个枚举名"那么大。
          */
         private const val KEY_MEMORY_EGRESS = "memory_egress_kinds"
+
+        /**
+         * L3 画像的抽取游标（批 B）：**已扫到过第几轮**，一个整数。
+         * 存它是为了"删掉的画像不许在重启后被同一句话重新抽回来"（见 `ProfileCursor` 的注释）。
+         * 这里不存任何画像内容 —— 内容只在 `memory.db`。
+         */
+        private const val KEY_PROFILE_ROUNDS = "memory_profile_rounds"
 
         /** 分身页「让分身代答」总开关（批 0）：默认开 = 沿用现有行为，关掉=只入账不代答 */
         private const val KEY_AVATAR_PROXY = "avatar_proxy"
