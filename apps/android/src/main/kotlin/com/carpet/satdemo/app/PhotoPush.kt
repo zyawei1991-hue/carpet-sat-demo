@@ -90,11 +90,6 @@ class PhotoPush(
         Thread(r, "photo-push").apply { isDaemon = true }
     }
 
-    init {
-        // 上一次进程推成的那几张接回来（#13 落盘）：没有这一步，落盘只是占地方
-        restoreRecent()
-    }
-
     /** 最近一次推图的结果，相册卡直接读它 —— 失败原因必须在页面上分得出来，不许只剩"没反应" */
     private val _last = MutableStateFlow<PhotoReport?>(null)
     val last: StateFlow<PhotoReport?> = _last
@@ -135,6 +130,16 @@ class PhotoPush(
      * 「敏感信息只在本机」的口径不变：它没出本机，只是换了个地方待。
      */
     private val recent = ArrayDeque<ByteArray>()
+
+    // 12-14 修复（P0）：restoreRecent() 依赖 recent 字段，Kotlin 按声明顺序初始化，
+    // init 必须放在 recent 之后。原先 init 写在最前，构造时 recent 尚未赋值，
+    // restoreRecent() 里 synchronized(recent) 抛 NPE 被 runCatching 静默吞掉，
+    // 导致"进程死后重发"实际恢复 0 张（PhotoPushRecheckTest 3 红复现）。
+    init {
+        // 上一次进程推成的那几张接回来（#13 落盘）：没有这一步，落盘只是占地方
+        restoreRecent()
+    }
+
     val recentCount: Int get() = recent.size
 
     private fun remember(jpeg: ByteArray) {
