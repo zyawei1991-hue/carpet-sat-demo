@@ -1,0 +1,40 @@
+package com.carpet.satdemo.app.ui
+
+import com.carpet.satdemo.app.AppRuntime
+import com.carpet.satdemo.core.protocol.NavFlags
+import com.carpet.satdemo.core.protocol.NavState
+
+/**
+ * 批次 C 四项「判据项抽屉内可见化」的纯函数层（12-07 四能力块，口径＝抽屉内可见 + 可证伪）。
+ *
+ * 纪律（与 1.29.60 一致）：
+ * - 只把 AppRuntime **已有**的状态流翻成抽屉里的一行字，不新写解析、不改协议、不动渲染层；
+ * - 每一档失败指向不同的下一步，不许并成一句「失败了」；
+ * - 偏航/到达时宁可空一格，也不报旧路口（road / 动作码先清）。
+ * 全部纯 JVM，可单测；MapView /SDK 不进这一层。
+ */
+
+// —— ① 搜索三态分因（块 2：没查成 / 查成但半径内没有 / 有结果）——
+enum class SearchPhase { Idle, Searching, NoResult, Found, Failed }
+
+/**
+ * 分类用的判据只认 AppRuntime 已经写好的两根流：候选数量 + 那一句 note。
+ * `note` 以「没找到」开头＝查成了但没结果；其余非空 note＝分因失败行；正在算时 note 未落地。
+ */
+fun searchPhase(note: String?, count: Int, planning: Boolean): SearchPhase = when {
+    count > 0 -> SearchPhase.Found
+    note != null && note.startsWith("没找到") -> SearchPhase.NoResult
+    note != null -> SearchPhase.Failed
+    planning -> SearchPhase.Searching
+    else -> SearchPhase.Idle
+}
+
+/** 抽屉里那一行搜索反馈。Idle 不显示（没搜过就不摆空行）。失败行原样用 AppRuntime 的分因文案，不另造。 */
+fun searchFeedbackLine(phase: SearchPhase, note: String?, count: Int): String? = when (phase) {
+    SearchPhase.Idle -> null
+    SearchPhase.Searching -> "在查地点…"
+    SearchPhase.NoResult -> note
+    SearchPhase.Found -> if (note != null) "找到 $count 个地方，$note" else "找到 $count 个地方，点一条才去"
+    SearchPhase.Failed -> note
+}
+
