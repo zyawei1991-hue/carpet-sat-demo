@@ -61,3 +61,6 @@ fun navGuidanceLine(nav: NavState?): String? {
     return if (road != null) "$dist · $road" else dist
 }
 
+// —— ④ 拉高德兜底（块 4：装高德 / 浏览器兜底 / 没人接，三档各一句 + 诚实边界）——
+/** 交给高德那一格：状态来自 AppRuntime 已有的 amapNav（三档结果 + 失败分因），没按过就不显示。 */
+fun amapLaunchLine(status: String?): String? = status?.takeIf { it.isNotBlank() }?.let { "交给高德：$it" }

@@ -93,4 +93,18 @@ class TravelDrawerFeedbackTest {
         assertEquals("即刻", now)
         assertNull(navGuidanceLine(null))
     }
+
+    // ④ 拉高德兜底：装高德 / 浏览器兜底 / 没人接，三档各一句 + 诚实边界
+    @Test
+    fun amapLaunchThreeOutcomesAreDistinctAndHonest() {
+        val opened = amapLaunchLine("已交给高德 App 导航去「X」；圆屏那一拍仍是我们自己算的路线")!!
+        val browser = amapLaunchLine("这台手机没人接导航链接（高德没装、浏览器也打不开）：卡上这条路线照走")!!
+        val rejected = amapLaunchLine("发出去那一下失败了（系统拒了这条 Intent）：卡上这条路线照走")!!
+        assertEquals(3, listOf(opened, browser, rejected).distinct().size)
+        // 诚实边界：不冒充「高德说的话」
+        assertTrue(opened.contains("我们自己算的"))
+        assertTrue(browser.contains("没人接"))
+        assertNull(amapLaunchLine(null))
+        assertNull(amapLaunchLine("  "))
+    }
 }
