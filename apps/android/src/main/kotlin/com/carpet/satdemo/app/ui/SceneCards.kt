@@ -51,6 +51,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.carpet.satdemo.app.AppRuntime
 import com.carpet.satdemo.app.MaintStore
+import com.carpet.satdemo.app.ScreenOtaStore
+import com.carpet.satdemo.core.screen.OtaFailReason
+import com.carpet.satdemo.core.screen.OtaPhase
 import com.carpet.satdemo.core.ai.TurnFrom
 import com.carpet.satdemo.core.ai.TurnScene
 import com.carpet.satdemo.core.ai.Domain
@@ -1366,6 +1369,13 @@ fun DeviceManagerCard(s: CardScope) {
                 "① 常用：手机开 2.4GHz 热点，圆屏出厂就找手机（屏上什么都不用填）。\n" +
                 "② 同一个路由器：手机和圆屏连同一个 Wi-Fi 也行，第一次要在屏上「设置→WI-FI→接入点」把高级折叠里的接入点地址原样打进去（之后屏自己记住，不用再填）。\n" +
                 "拨不通先看两点：路由器有没有开「AP 隔离」（开了两台设备互相看不见，换 ① 或关掉它）；手机上是不是同时开着热点。",
+        )
+        // ── 圆屏固件 OTA（1.29.69 一期）：查版本 / 升级 / 重试，进度只给阶段不给百分比
+        ScreenOtaSection(
+            store = s.app.screenOta,
+            onCheck = { s.app.screenOtaCheck() },
+            onUpgrade = { s.app.screenOtaUpgrade() },
+            onRetry = { s.app.screenOtaRetry() },
         )
         // ── 高级折叠（评审 #8）：接入开关 / 接入点 / 白名单 / 配对细节整包收进来。
         // 普通用户连接只走上面「配对新圆屏」一格，这一折叠默认不开 ──

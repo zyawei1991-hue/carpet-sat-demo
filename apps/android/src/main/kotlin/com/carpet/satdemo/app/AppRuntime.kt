@@ -223,6 +223,87 @@ class AppRuntime(
     private val prefs = host.getSharedPreferences("demo", 0)
 
     /**
+     * 圆屏固件 OTA（1.29.69 一期）。状态机/加密/握手在 core（OtaFlow / PairingHandshake），
+     * 这里只供三样东西：manifest 的 okhttp 取数口子、BLE 传输的持有、1s 时钟。
+     */
+    val screenOta = ScreenOtaStore(fetchManifest = { url -> fetchScreenOtaManifest(url) })
+
+    private var otaBle: ScreenOtaBle? = null
+
+    @Volatile
+    private var otaTickerStarted = false
+
+    @Volatile
+    private var otaBleReady = false
+
+    @Volatile
+    private var otaBleConnecting = false
+
+    private fun fetchScreenOtaManifest(url: String): ScreenOtaStore.ManifestResult = try {
+        val req = okhttp3.Request.Builder().url(url).build()
+        (routeClient ?: okhttp3.OkHttpClient().also { routeClient = it }).newCall(req).execute().use { resp ->
+            if (resp.isSuccessful) ScreenOtaStore.ManifestResult.Ok(resp.body?.string().orEmpty())
+            else ScreenOtaStore.ManifestResult.Err(com.carpet.satdemo.core.screen.OtaFailReason.MANIFEST_UNREACHABLE)
+        }
+    } catch (_: Exception) {
+        ScreenOtaStore.ManifestResult.Err(com.carpet.satdemo.core.screen.OtaFailReason.MANIFEST_UNREACHABLE)
+    }
+
+    /** 查版本（stable.json vs hello.fw）——网络在 IO 线程 */
+    fun screenOtaCheck() {
+        scope.launch(Dispatchers.IO) { screenOta.check() }
+    }
+
+    fun screenOtaRetry() {
+        scope.launch(Dispatchers.IO) { screenOta.retryTapped() }
+    }
+
+    /**
+     * 「升级」入口：BLE 没连先扫连（按 Service UUID 过滤），ble-ready 那一刻接着走
+     * 配对（用户短按屏上物理键）→ pairing_confirmed 后自动补发 device.ota
+     * （排队逻辑在 [ScreenOtaStore.upgradeTapped]，READY 只有 120s，确认后立刻发、不等）。
+     */
+    fun screenOtaUpgrade() {
+        if (otaBleReady) {
+            screenOta.upgradeTapped()
+            return
+        }
+        if (otaBleConnecting) return
+        otaBleConnecting = true
+        runtime.log("OTA：扫描圆屏（按 Service UUID 过滤，10s 窗口）")
+        ScreenOtaBle.scanForScreen(
+            host,
+            onFound = { dev ->
+                val b = ScreenOtaBle(
+                    context = host,
+                    onMessage = { raw -> screenOta.onBleMessage(raw) },
+                    onState = { st ->
+                        runtime.log("OTA BLE：$st")
+                        when {
+                            st == "ble-ready" -> {
+                                otaBleReady = true
+                                otaBleConnecting = false
+                                screenOta.upgradeTapped()
+                            }
+                            st.startsWith("ble-") -> {
+                                otaBleReady = false
+                                if (st == "ble-disconnected") otaBleConnecting = false
+                            }
+                        }
+                    },
+                )
+                screenOta.onSendBle = { frame -> b.send(frame) }
+                otaBle = b
+                b.connect(dev)
+            },
+            onMiss = {
+                otaBleConnecting = false
+                runtime.log("OTA：没扫到圆屏（确认屏已上电、在附近，再点一次升级）")
+            },
+        )
+    }
+
+    /**
      * 凭据存放口子（工单 `reczz28ksPtWittM`）：模型密钥**不再进 `demo.xml` 明文**。
      *
      * 三条判据（owner 12-13 拍）落在这里：卸载重装需重填（钥匙在 Keystore，卸载即没，不自恢复）、
@@ -3394,6 +3475,19 @@ class AppRuntime(
      */
     internal fun wireCommands() {
         runtime.onDialog = { msg -> dialog.onScreenFrame(msg) }
+        // OTA 版本门：hello.fw 是唯一真相（「ws 连上了」不算数，要 fw ≥ manifest latest）
+        runtime.onScreenHello = { hello -> screenOta.onScreenHello(hello.fw) }
+        // OTA 状态机的时钟（3s/180s/300s 超时 + 配对 120s 窗口）：1s 一圈，
+        // store 在空闲时自己直接回，不会空转状态
+        if (!otaTickerStarted) {
+            otaTickerStarted = true
+            scope.launch {
+                while (true) {
+                    kotlinx.coroutines.delay(1000)
+                    screenOta.tick()
+                }
+            }
+        }
         // 屏（重）连上来补发两样东西（12-06 问题 ②③）：
         // ① 这一轮的路线几何 —— 起导航只广播一次，重连的屏手里没有那条线；
         // ② 最近推成过的照片 —— 屏断电相册就空了，以前只能用户手点「重推」，

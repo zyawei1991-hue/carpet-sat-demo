@@ -1,0 +1,231 @@
+package com.carpet.satdemo.app
+
+import com.carpet.satdemo.core.screen.OtaEvent
+import com.carpet.satdemo.core.screen.OtaFailReason
+import com.carpet.satdemo.core.screen.OtaFlow
+import com.carpet.satdemo.core.screen.OtaPhase
+import com.carpet.satdemo.core.screen.ble.PairingEvent
+import com.carpet.satdemo.core.screen.ble.PairingHandshake
+import com.carpet.satdemo.core.screen.ble.ScreenOtaBleProtocol
+import com.carpet.satdemo.core.screen.ble.ScreenOtaBleReply
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
+
+/**
+ * 圆屏固件 OTA 的 App 侧编排（1.29.69 一期）。
+ *
+ * 职责边界：状态机在 core（[OtaFlow]，纯逻辑）、加密/握手在 core（[PairingHandshake]）、
+ * 这里只做三件事 —— 拉 manifest、按用户动作发命令、把回执/hello/时钟翻译成事件喂状态机。
+ * **IO 全部走注入**（[fetchManifest] / [onSendBle]），这个类不建线程、不碰网络，
+ * 所以能在单测里拿假输入打全链。
+ *
+ * 配对纪律（屏侧 v5）：device.ota 只在配对确认后 120s 内受理 —— 点「升级」时还没确认就先走
+ * 配对（用户短按屏上物理键），确认后**立即**把命令发出去，不等、不排队。
+ */
+class ScreenOtaStore(
+    /** 拉 stable.json（AppRuntime 好 okhttp 去做，做完把原文交回来） */
+    private val fetchManifest: (String) -> ManifestResult,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) {
+
+    sealed class ManifestResult {
+        data class Ok(val json: String) : ManifestResult()
+        data class Err(val reason: OtaFailReason) : ManifestResult()
+    }
+
+    /** 配对会话在 UI 上的投影 */
+    sealed class PairingUi {
+        data object Idle : PairingUi()
+        data object Handshaking : PairingUi()
+        /** 屏在等用户短按物理键 */
+        data object NeedButtonPress : PairingUi()
+        /** 已确认，READY 120s 窗口内可发敏感命令 */
+        data class Active(val untilMs: Long) : PairingUi()
+        data class Failed(val reason: String) : PairingUi()
+    }
+
+    private val _phase = MutableStateFlow<OtaPhase>(OtaPhase.Idle)
+    val phase: StateFlow<OtaPhase> = _phase
+
+    private val _pairing = MutableStateFlow<PairingUi>(PairingUi.Idle)
+    val pairing: StateFlow<PairingUi> = _pairing
+
+    /** 屏当前固件（hello.fw 原文）。null = 还没见过来电，版本门无从谈起 */
+    var screenFw: String? = null
+        private set
+
+    /** 发一帧到屏（明文或信封 JSON；0xFE 分片在传输层做） */
+    var onSendBle: (String) -> Unit = {}
+
+    private var handshake: PairingHandshake? = null
+    private var pendingUpgradeUrl: String? = null // 点了升级但要先配对：确认后自动补发
+    private var manifestUrl: String = DEFAULT_MANIFEST_URL
+
+    // ---- 用户动作 ----
+
+    /** 查版本。屏没连上（fw 未知）直接如实报 SCREEN_OFFLINE，不查了也比不了 */
+    fun check(url: String = manifestUrl) {
+        manifestUrl = url
+        _phase.value = OtaPhase.Checking
+        val fw = screenFw
+        if (fw == null) {
+            _phase.value = OtaPhase.Failed(OtaFailReason.SCREEN_OFFLINE)
+            return
+        }
+        when (val r = fetchManifest(url)) {
+            is ManifestResult.Ok -> {
+                val m = parseManifest(r.json)
+                if (m == null) {
+                    _phase.value = OtaFlow.reduce(OtaPhase.Checking, OtaEvent.ManifestError(OtaFailReason.BAD_MANIFEST))
+                } else {
+                    _phase.value = OtaFlow.reduce(
+                        OtaPhase.Checking,
+                        OtaEvent.ManifestOk(fw, m.latest, m.url, m.sha256, m.notes),
+                    )
+                }
+            }
+            is ManifestResult.Err -> _phase.value = OtaFlow.reduce(OtaPhase.Checking, OtaEvent.ManifestError(r.reason))
+        }
+    }
+
+    /** 点「升级」：配对已确认就立刻发；没确认先配对（要按屏上物理键），确认后自动补发 */
+    fun upgradeTapped(url: String? = null) {
+        val target = url ?: (_phase.value as? OtaPhase.UpdateAvailable)?.url ?: return
+        val hs = handshake
+        if (hs != null && hs.isConfirmed()) {
+            fireUpgrade(target)
+        } else {
+            // 3s 受理计时从**真发出去**才起（[fireUpgrade] 里发 UpgradeTapped）——
+            // 不然用户在屏上按个键的功夫就被判 NOT_DELIVERED，那是冤案
+            pendingUpgradeUrl = target
+            startPairing()
+        }
+    }
+
+    private fun fireUpgrade(target: String) {
+        _phase.value = OtaFlow.reduce(_phase.value, OtaEvent.UpgradeTapped(clock()))
+        sendOta(target)
+    }
+
+    fun retryTapped() {
+        _phase.value = OtaFlow.reduce(_phase.value, OtaEvent.RetryTapped(clock()))
+        if (_phase.value is OtaPhase.Checking) check()
+    }
+
+    /** 走 BLE 配对握手（发明文 hello）；用户要在屏上短按物理键 */
+    fun startPairing() {
+        val hs = PairingHandshake(now = clock)
+        handshake = hs
+        _pairing.value = PairingUi.Handshaking
+        onSendBle(hs.clientHello())
+    }
+
+    // ---- 外部喂进来的事实 ----
+
+    /** ws hello 到了（含 fw）。hello 隐含"链接回来了"——Rebooting→Verifying 靠它，版本门收口也靠它 */
+    fun onScreenHello(fw: String) {
+        screenFw = fw
+        _phase.value = OtaFlow.reduce(_phase.value, OtaEvent.LinkUp(clock()))
+        _phase.value = OtaFlow.reduce(_phase.value, OtaEvent.HelloFw(fw, clock()))
+    }
+
+    /** ws 掉线/上线（DemoRuntime 那侧的链接事件） */
+    fun onLinkDropped() {
+        _phase.value = OtaFlow.reduce(_phase.value, OtaEvent.LinkDropped(clock()))
+    }
+
+    fun onLinkUp() {
+        _phase.value = OtaFlow.reduce(_phase.value, OtaEvent.LinkUp(clock()))
+    }
+
+    /** 1Hz 时钟（AppRuntime 的 tick 圈捎带）—— 超时判定只走这里；没流程在天上时直接回 */
+    fun tick() {
+        if (!OtaFlow.inFlight(_phase.value) && _pairing.value is PairingUi.Idle) return
+        val at = clock()
+        _phase.value = OtaFlow.reduce(_phase.value, OtaEvent.Tick(at))
+        val ui = _pairing.value
+        if (ui is PairingUi.Active && at >= ui.untilMs) {
+            handshake?.reset()
+            _pairing.value = PairingUi.Idle // 120s 过了：屏会拒命令，重新配对要用户再按一次键
+        }
+    }
+
+    /** BLE notify 收到一帧（明文 JSON 或 pairing_encrypted 信封） */
+    fun onBleMessage(raw: String) {
+        val hs = handshake
+        if (hs == null) {
+            // 没在配对：裸的 ota_* 回执（未加密链路）也认，别摔了
+            feedReply(ScreenOtaBleProtocol.parseReply(raw))
+            return
+        }
+        for (ev in hs.onMessage(raw)) {
+            when (ev) {
+                is PairingEvent.ReadyToSendFinished -> hs.clientFinished()?.let { onSendBle(it) }
+                PairingEvent.ConfirmRequired -> _pairing.value = PairingUi.NeedButtonPress
+                is PairingEvent.Confirmed -> {
+                    _pairing.value = PairingUi.Active(clock() + PairingHandshake.READY_TTL_MS)
+                    // 点过升级在等这一刻：确认后立刻发，不等不排队（READY 只有 120s）
+                    pendingUpgradeUrl?.let { fireUpgrade(it); pendingUpgradeUrl = null }
+                }
+                is PairingEvent.DecryptedPlain -> feedReply(ScreenOtaBleProtocol.parseReply(ev.inner))
+                is PairingEvent.ScreenError -> feedReply(ScreenOtaBleReply.CommandError(ev.kind))
+                PairingEvent.SessionReset -> {
+                    _pairing.value = PairingUi.Failed("会话重置（counter 不符或解密失败），重新配对")
+                    pendingUpgradeUrl = null
+                }
+                is PairingEvent.Failed -> {
+                    _pairing.value = PairingUi.Failed(ev.reason)
+                    pendingUpgradeUrl = null
+                }
+                PairingEvent.ProofUnverified -> Unit // 如实记录在 docs，UI 不冒充"已验"
+                is PairingEvent.Unparsed -> feedReply(ScreenOtaBleProtocol.parseReply(ev.raw))
+            }
+        }
+    }
+
+    // ---- 内部 ----
+
+    private fun sendOta(url: String) {
+        val hs = handshake
+        val cmd = ScreenOtaBleProtocol.deviceOta(url)
+        val framed = hs?.sealCommand(cmd) ?: cmd // 没配对会话就发明文（回执多半是 error_pairing_confirm_required，如实进状态机）
+        onSendBle(framed)
+    }
+
+    private fun feedReply(reply: ScreenOtaBleReply) {
+        if (reply is ScreenOtaBleReply.Unparsed) return // 认不出的不改变状态，别猜
+        _phase.value = OtaFlow.reduce(_phase.value, OtaEvent.BleReply(reply, clock()))
+    }
+
+    data class Manifest(val latest: String, val url: String, val sha256: String?, val size: Long?, val notes: String?)
+
+    companion object {
+        const val DEFAULT_MANIFEST_URL = "https://ota.example.com/carpet/stable.json"
+
+        /**
+         * stable.json 五字段：latest / url / sha256 / size / notes。
+         * latest、url 必须在且版本号解析得出来；sha256 是**整包 bin 的文件哈希**（App 缓存/对比用，
+         * 屏自己验签名链）—— 缺了照样能升级，只是没法做缓存对账，如实留 null。
+         */
+        fun parseManifest(json: String): Manifest? {
+            return try {
+                val o = JSONObject(json)
+                val latest = o.getString("latest")
+                val url = o.getString("url")
+                // 版本解析不了就不当 manifest 用（BAD_MANIFEST 与"已是最新"是两件事）
+                com.carpet.satdemo.core.screen.ScreenFwVersion.parse(latest) ?: return null
+                if (!url.startsWith("https://")) return null // 屏只认 HTTPS
+                Manifest(
+                    latest = latest,
+                    url = url,
+                    sha256 = o.optString("sha256").ifBlank { null },
+                    size = if (o.has("size")) o.getLong("size") else null,
+                    notes = o.optString("notes").ifBlank { null },
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+}

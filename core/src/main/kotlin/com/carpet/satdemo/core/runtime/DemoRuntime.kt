@@ -137,6 +137,13 @@ class DemoRuntime(
      */
     var onScreenReady: ((screenId: String, version: Int) -> Unit)? = null
 
+    /**
+     * hello 整段闸走完后把**整份 HelloPayload** 递出去（与 [onScreenReady] 并列、不动它的签名）。
+     * OTA 版本验证要的是 `hello.fw`（git describe 串）——「ws 连上了」不算数，
+     * 必须拿到 fw 与 manifest latest 对版本。
+     */
+    var onScreenHello: ((hello: com.carpet.satdemo.core.protocol.HelloPayload) -> Unit)? = null
+
     /** 每一批出站消息都过这里。演示驱动器用它录成 jsonl，回放给展示端 UI 看 */
     var onSend: (List<ScreenMessage>) -> Unit = {}
 
@@ -210,6 +217,7 @@ class DemoRuntime(
         )
         pushState()
         onScreenReady?.invoke(hello.screenId, ver)
+        onScreenHello?.invoke(hello)
     }
 
     /**
