@@ -38,3 +38,11 @@ fun searchFeedbackLine(phase: SearchPhase, note: String?, count: Int): String? =
     SearchPhase.Failed -> note
 }
 
+// —— ② 算路六张脸（块 3：key 无效 / 日配额 / 流控 / 无路 / 结构错 / 网络不通）——
+/** 算路那一格：失败行原样给（六分因已在 AMapRoute.Reason.line 里分开），规划中给一句，其余不给。 */
+fun routeStatusLine(plan: AppRuntime.RoutePlan): String? = when (plan) {
+    is AppRuntime.RoutePlan.Planning -> "在算路线…"
+    is AppRuntime.RoutePlan.Failed -> plan.line
+    else -> null
+}
+

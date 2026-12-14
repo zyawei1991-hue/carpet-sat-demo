@@ -46,4 +46,23 @@ class TravelDrawerFeedbackTest {
         assertEquals(SearchPhase.Found, searchPhase("按离你最近排", 3, planning = false))
         assertEquals(SearchPhase.Idle, searchPhase(null, 0, planning = false))
     }
+
+    // ② 算路六张脸：六种失败各一句下一步，不并成「算路失败」
+    @Test
+    fun routeSixFacesPointToSixDifferentNextSteps() {
+        val reasons = listOf(
+            AMapRoute.Reason.INVALID_KEY, AMapRoute.Reason.DAILY_QUOTA, AMapRoute.Reason.QPS_LIMIT,
+            AMapRoute.Reason.NO_ROUTE, AMapRoute.Reason.STEPS_EMPTY, AMapRoute.Reason.NETWORK,
+        )
+        val lines = reasons.map { routeStatusLine(AppRuntime.RoutePlan.Failed(it.line("probe=1", "42")))!! }
+        assertEquals(6, lines.distinct().size)
+        assertTrue(lines[0].contains("Android 平台"))
+        assertTrue(lines[1].contains("提额"))
+        assertTrue(lines[2].contains("42"))
+        assertTrue(lines[3].contains("没有可行车"))
+        assertTrue(lines[4].contains("extensions=all"))
+        assertTrue(lines[5].contains("网络不通"))
+        assertEquals("在算路线…", routeStatusLine(AppRuntime.RoutePlan.Planning))
+        assertNull(routeStatusLine(AppRuntime.RoutePlan.Idle))
+    }
 }
