@@ -38,13 +38,19 @@ object YuchengProtocol {
      * 一条记录出两条读数、共用同一测量时刻（见 [parseBloodPressure]）。
      */
     fun parse(rec: RawRecord): List<VitalReading> = when (rec.type) {
-        TYPE_STEP -> metric(rec, VitalKind.Steps, "step", "sportStep", "stepValue")
+        TYPE_STEP -> metric(rec, VitalKind.Steps, "step", "sportStep", "stepValue", timeKeys = TIME_KEYS_STEP)
         TYPE_SLEEP -> parseSleep(rec)
-        TYPE_HEART_RATE -> metric(rec, VitalKind.HeartRate, "heartRate", "heartValue")
+        TYPE_HEART_RATE -> metric(rec, VitalKind.HeartRate, "heartRate", "heartValue", timeKeys = TIME_KEYS_HEART)
         TYPE_BLOOD_PRESSURE -> parseBloodPressure(rec)
         TYPE_COMBINED -> parseCombined(rec)
         else -> emptyList() // 5/6/7 等未收类型：不产出，不猜测
     }
+
+    // 时间字段别名（Phase A 补强）：照抄 YuchengRingPlugin.appendHealthRecords 各 case 的
+    // getResolvedTime 别名表，真机固件可能只给其一。步数 case0 多一个 sportStartTime，
+    // 心率 case2 多一个 heartStartTime —— 12-14 对照老工程补齐，避免真机只给这两键时丢读数。
+    private val TIME_KEYS_STEP = arrayOf("startTimeStamp", "startTime", "endTimeStamp", "endTime", "sportStartTime")
+    private val TIME_KEYS_HEART = arrayOf("startTimeStamp", "startTime", "endTimeStamp", "endTime", "heartStartTime")
 
     /**
      * 血压：一条记录拆成收缩压+舒张压两条读数，**共用同一个测量时刻**。
@@ -95,10 +101,17 @@ object YuchengProtocol {
     }
 
     /** 单字段指标：取第一个 >0 的别名字段，配记录自带时间戳 */
-    private fun metric(rec: RawRecord, kind: VitalKind, vararg keys: String): List<VitalReading> {
-        val at = resolvedTime(rec, "startTimeStamp", "startTime", "endTimeStamp", "endTime")
+    private fun metric(
+        rec: RawRecord,
+        kind: VitalKind,
+        vararg keys: String,
+        timeKeys: Array<String> = DEFAULT_TIME_KEYS,
+    ): List<VitalReading> {
+        val at = resolvedTime(rec, *timeKeys)
         return metricOf(rec, kind, at, *keys)?.let { listOf(it) } ?: emptyList()
     }
+
+    private val DEFAULT_TIME_KEYS = arrayOf("startTimeStamp", "startTime", "endTimeStamp", "endTime")
 
     private fun metricOf(rec: RawRecord, kind: VitalKind, seconds: Long, vararg keys: String): VitalReading? {
         val value = keys.firstNotNullOfOrNull { number(rec, it) } ?: return null
@@ -125,10 +138,10 @@ object YuchengProtocol {
     private fun timeOf(rec: RawRecord, key: String): Long =
         number(rec, key)?.let { normalizeTimestampSeconds(it.toLong()) } ?: 0L
 
-    /** Number 或数字字符串都收（有的固件把值塞成 String） */
+    /** Number 或数字字符串都收（有的固件把值塞成 String）；NaN/Infinity 两种形态都挡掉 */
     private fun number(rec: RawRecord, key: String): Double? = when (val v = rec.fields[key]) {
         is Number -> v.toDouble().takeIf { !it.isNaN() && !it.isInfinite() }
-        is String -> v.trim().toDoubleOrNull()
+        is String -> v.trim().toDoubleOrNull()?.takeIf { !it.isNaN() && !it.isInfinite() }
         else -> null
     }
 
