@@ -65,4 +65,32 @@ class TravelDrawerFeedbackTest {
         assertEquals("在算路线…", routeStatusLine(AppRuntime.RoutePlan.Planning))
         assertNull(routeStatusLine(AppRuntime.RoutePlan.Idle))
     }
+
+    // ③ 偏航 / 到达清空：先空动作码与路名，宁可空一格也不报旧路口
+    private fun nav(flags: Int, road: String? = "文一西路"): NavState = NavState(
+        maneuver = NavManeuver.turn_right, segM = 30, routeM = 1200, etaMin = 3,
+        flags = flags, road = road, shapeId = "s-1",
+    )
+
+    @Test
+    fun yawAndArrivedNeverEchoTheOldRoad() {
+        val yaw = navGuidanceLine(nav(NavFlags.YAWING))!!
+        val arrived = navGuidanceLine(nav(NavFlags.ARRIVED))!!
+        assertTrue(yaw.contains("重新规划"))
+        assertTrue(arrived.contains("已到达"))
+        // 关键：偏航/到达那两格绝不能带着旧路口的路名出来
+        assertFalse(yaw.contains("文一西路"))
+        assertFalse(arrived.contains("文一西路"))
+        assertEquals(2, listOf(yaw, arrived).distinct().size)
+    }
+
+    @Test
+    fun normalGuidanceShowsDistanceAndRoadAndZeroMeansNow() {
+        val line = navGuidanceLine(nav(0))!!
+        assertTrue(line.contains("30 米"))
+        assertTrue(line.contains("文一西路"))
+        val now = navGuidanceLine(nav(0, road = null).copy(segM = 0))!!
+        assertEquals("即刻", now)
+        assertNull(navGuidanceLine(null))
+    }
 }

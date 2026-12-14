@@ -46,3 +46,18 @@ fun routeStatusLine(plan: AppRuntime.RoutePlan): String? = when (plan) {
     else -> null
 }
 
+// —— ③ 偏航 / 到达清空（块 4：先空动作码与路名，不报旧路口）——
+/**
+ * 导航指引那一行。偏航/到达两档**只**说自己在重新规划/已到达，绝不带 road —— 这正是「先空一格」。
+ * 0 米＝即刻转弯（不是「不知道」）。
+ */
+fun navGuidanceLine(nav: NavState?): String? {
+    if (nav == null) return null
+    val flags = nav.flags
+    if (flags and NavFlags.ARRIVED != 0) return "已到达：这一格不再报旧路口"
+    if (flags and NavFlags.YAWING != 0) return "偏航，重新规划中：动作与路名先空着，不报旧路口"
+    val dist = if (nav.segM <= 0) "即刻" else "${nav.segM} 米"
+    val road = nav.road?.takeIf { it.isNotBlank() }
+    return if (road != null) "$dist · $road" else dist
+}
+
