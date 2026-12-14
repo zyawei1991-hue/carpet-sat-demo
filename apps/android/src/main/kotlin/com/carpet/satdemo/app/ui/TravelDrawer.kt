@@ -192,8 +192,25 @@ internal fun TravelDrawer(
                             app.openAmapNav(ready.destLabel)
                         }
                     }
-                    val candNote = app.destCandidatesNote.collectAsState().value
-                    candNote?.let { Text(it, style = Type.Caption, color = Ink.TextLow) }
+                }
+                // —— 批次 C：四项判据的抽屉内可见回执（纯函数；状态全部读 AppRuntime 既有流，不新写链路）——
+                val routePlan = app.routePlan.collectAsState().value
+                val candNote = app.destCandidatesNote.collectAsState().value
+                val candCount = app.destCandidates.collectAsState().value.size
+                val navState = app.navState.collectAsState().value
+                val amapNav = app.amapNav.collectAsState().value
+                searchFeedbackLine(
+                    searchPhase(candNote, candCount, routePlan is AppRuntime.RoutePlan.Planning),
+                    candNote, candCount,
+                )?.let { Text(it, style = Type.Caption, color = Ink.TextMid, modifier = Modifier.testTag("drawer-search-feedback")) }
+                routeStatusLine(routePlan)?.let {
+                    Text(it, style = Type.Caption, color = Ink.TextMid, modifier = Modifier.testTag("drawer-route-status"))
+                }
+                navGuidanceLine(navState)?.let {
+                    Text(it, style = Type.Caption, color = Ink.TextMid, modifier = Modifier.testTag("drawer-nav-guidance"))
+                }
+                amapLaunchLine(amapNav)?.let {
+                    Text(it, style = Type.Caption, color = Ink.TextLow, modifier = Modifier.testTag("drawer-amap-launch"))
                 }
                 // —— B. 车辆操作段 ——
                 DrawerSectionLabel("车辆操作")
