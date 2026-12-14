@@ -3477,6 +3477,8 @@ class AppRuntime(
         runtime.onDialog = { msg -> dialog.onScreenFrame(msg) }
         // OTA 版本门：hello.fw 是唯一真相（「ws 连上了」不算数，要 fw ≥ manifest latest）
         runtime.onScreenHello = { hello -> screenOta.onScreenHello(hello.fw) }
+        // OTA 侧的联调定位日志（1.29.70：device_proof ProofUnverified 等），只进控制台
+        screenOta.onLog = { runtime.log(it) }
         // OTA 状态机的时钟（3s/180s/300s 超时 + 配对 120s 窗口）：1s 一圈，
         // store 在空闲时自己直接回，不会空转状态
         if (!otaTickerStarted) {

@@ -58,6 +58,9 @@ class ScreenOtaStore(
     /** 发一帧到屏（明文或信封 JSON；0xFE 分片在传输层做） */
     var onSendBle: (String) -> Unit = {}
 
+    /** 日志口子（默认不响；AppRuntime 接 runtime.log）。只为联调定位，不参与控制流 */
+    var onLog: (String) -> Unit = {}
+
     private var handshake: PairingHandshake? = null
     private var pendingUpgradeUrl: String? = null // 点了升级但要先配对：确认后自动补发
     private var manifestUrl: String = DEFAULT_MANIFEST_URL
@@ -178,7 +181,7 @@ class ScreenOtaStore(
                     _pairing.value = PairingUi.Failed(ev.reason)
                     pendingUpgradeUrl = null
                 }
-                PairingEvent.ProofUnverified -> Unit // 如实记录在 docs，UI 不冒充"已验"
+                PairingEvent.ProofUnverified -> onLog("OTA 配对：device_proof 未验签（ProofUnverified，fleet 根公钥未配置，放行不冒充已验）")
                 is PairingEvent.Unparsed -> feedReply(ScreenOtaBleProtocol.parseReply(ev.raw))
             }
         }
@@ -201,7 +204,8 @@ class ScreenOtaStore(
     data class Manifest(val latest: String, val url: String, val sha256: String?, val size: Long?, val notes: String?)
 
     companion object {
-        const val DEFAULT_MANIFEST_URL = "https://ota.example.com/carpet/stable.json"
+        const val DEFAULT_MANIFEST_URL =
+            "https://raw.githubusercontent.com/zyawei1991-hue/carpet-sat-demo/ota-test-pkgs/stable.json"
 
         /**
          * stable.json 五字段：latest / url / sha256 / size / notes。
