@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.graphics.Bitmap
@@ -98,7 +99,7 @@ class ScreenMirrorRenderTest {
     @Test
     @Config(qualifiers = "w384dp-h1600dp-xhdpi")
     fun `终端离线圆里不再亮工程字段`() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         app.pairScreen("desk-01")
         val status = DemoRuntime.Status(
             running = true,
@@ -121,7 +122,7 @@ class ScreenMirrorRenderTest {
     }
 
     private fun shootHome(name: String, payload: StatePayload?, clients: Int, page: ScreenPage? = null) {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         app.pairScreen("desk-01")
         val status = DemoRuntime.Status(
             running = true,

@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.graphics.Bitmap
@@ -207,7 +208,7 @@ class VehicleScreenRenderTest {
     }
 
     private fun shootPage(name: String, payload: StatePayload?) {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         app.pairScreen("desk-01")
         val status = DemoRuntime.Status(
             running = true,

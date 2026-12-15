@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -39,7 +40,7 @@ class CopyIncrementAuditTest {
     val compose = createAndroidComposeRule<ComponentActivity>()
 
     private fun boot(): AppRuntime {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         app.allowScreen("desk-01")
         // 走一拍，把 DemoRuntime 的首帧状态算出来（各 Tab Ready 的输入源）
         runBlocking { app.runtime.tickOnce() }

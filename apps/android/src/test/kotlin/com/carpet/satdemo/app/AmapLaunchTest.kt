@@ -37,7 +37,7 @@ class AmapLaunchTest {
 
     @Test
     fun openWithoutAnyTargetSaysWhatIsMissingInsteadOfFiringAnIntent() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider())
         try {
             assertNull(app.amapNav.value)
             app.openAmapNav("")

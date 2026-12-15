@@ -21,7 +21,7 @@ class VehicleFactsTest {
 
     @Test
     fun `对话事实表带着车况读数，桩数据带着来历说`() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider())
         val ctx = app.aiContext()
         assertTrue("宿主没盖读数，事实表里车况那一段是空的", ctx.vehicle.isNotEmpty())
         assertTrue("里程没进表", ctx.vehicle.any { it.key == ReadingKey.OdometerKm })

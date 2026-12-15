@@ -35,11 +35,11 @@ class AiKeyVaultTest {
     @Test
     fun `老机器上那把明文 key 一次性进 vault 并从 demo 里抹掉`() {
         val vault = InMemorySecretVault()
-        AppRuntime(ctx(), secretVault = vault)          // 第一次起来把 ai_seed 写好，后续不再被烧包的端点顶掉
+        AppRuntime(ctx(), secretVault = vault, aiProviderOverride = FakeAiProvider())          // 第一次起来把 ai_seed 写好，后续不再被烧包的端点顶掉
         val prefs = demoPrefs()
         prefs.edit().putString("ai_key", "sk-legacy-plain-9f2").commit()
 
-        AppRuntime(ctx(), secretVault = vault)          // 模拟老机器升级后第一次启动
+        AppRuntime(ctx(), secretVault = vault, aiProviderOverride = FakeAiProvider())          // 模拟老机器升级后第一次启动
 
         assertEquals(
             "明文没被读进 vault（迁移没做完）",
@@ -59,10 +59,10 @@ class AiKeyVaultTest {
     @Test
     fun `端点初值从 vault 读，不再从 prefs 读`() {
         val vault = InMemorySecretVault()
-        val first = AppRuntime(ctx(), secretVault = vault)
+        val first = AppRuntime(ctx(), secretVault = vault, aiProviderOverride = FakeAiProvider())
         first.setAiEndpoint("https://example.test/v1", "sk-persist-4a1", "")
 
-        val again = AppRuntime(ctx(), secretVault = vault)   // 覆盖安装口径：同包同签名，钥匙与密文都还在
+        val again = AppRuntime(ctx(), secretVault = vault, aiProviderOverride = FakeAiProvider())   // 覆盖安装口径：同包同签名，钥匙与密文都还在
 
         assertEquals(
             "新实例没把 vault 里那把读回来（覆盖安装后现场得重配 key）",
@@ -75,7 +75,7 @@ class AiKeyVaultTest {
     @Test
     fun `Keystore 存不住时只在内存里留着，一个字节都不落盘`() {
         val vault = InMemorySecretVault(available = false)
-        val app = AppRuntime(ctx(), secretVault = vault)
+        val app = AppRuntime(ctx(), secretVault = vault, aiProviderOverride = FakeAiProvider())
 
         app.setAiEndpoint("https://example.test/v1", "sk-volatile-77c", "")
 
@@ -96,7 +96,7 @@ class AiKeyVaultTest {
     @Test
     fun `密钥那串字符不进运行日志`() {
         val vault = InMemorySecretVault()
-        val app = AppRuntime(ctx(), secretVault = vault)
+        val app = AppRuntime(ctx(), secretVault = vault, aiProviderOverride = FakeAiProvider())
 
         app.setAiEndpoint("https://example.test/v1", "sk-not-in-log-1d9", "")
 
@@ -108,7 +108,7 @@ class AiKeyVaultTest {
     @Test
     fun `卸载重装后需要重填（不自恢复）`() {
         val vault = InMemorySecretVault()
-        val seed = AppRuntime(ctx(), secretVault = vault)
+        val seed = AppRuntime(ctx(), secretVault = vault, aiProviderOverride = FakeAiProvider())
         seed.setAiEndpoint("https://example.test/v1", "sk-wiped-2b8", "")
         assertEquals("前置条件没成立：先要有值才谈得上被抹", "sk-wiped-2b8", vault.get("ai_key"))
 
@@ -116,7 +116,7 @@ class AiKeyVaultTest {
         demoPrefs().edit().clear().commit()
         vault.clear("ai_key")
 
-        val fresh = AppRuntime(ctx(), secretVault = vault)
+        val fresh = AppRuntime(ctx(), secretVault = vault, aiProviderOverride = FakeAiProvider())
         val afterKey = fresh.fallbackEndpoint.value.apiKey
 
         // 断言里一律**不打印 key 本身**：这台机器 local.properties 里有真值，

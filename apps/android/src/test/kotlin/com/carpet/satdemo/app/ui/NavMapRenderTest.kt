@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.graphics.Bitmap
@@ -66,7 +67,7 @@ class NavMapRenderTest {
             amapKey = "test-amap-key",
             mapBytesFetcher = { fakeTile() },
             embeddedDigitalKey = null,
-        )
+        aiProviderOverride = FakeAiProvider())
         try {
             compose.runOnIdle { app.startDemoNav() }
             compose.waitForIdle()

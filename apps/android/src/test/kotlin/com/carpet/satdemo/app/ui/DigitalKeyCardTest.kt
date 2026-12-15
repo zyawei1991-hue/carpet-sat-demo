@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.graphics.Bitmap
@@ -58,7 +59,7 @@ class DigitalKeyCardTest {
     @Test
     fun unconfiguredCardStatesWhereTheConfigComesFromAndOwnsTheImporter() {
         configFile.delete()
-        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider())
         try {
             compose.setContent {
                 CarpetTheme { DigitalKeyCard(CardScope(app, app.status.value)) }
@@ -79,7 +80,7 @@ class DigitalKeyCardTest {
     /** 配置导入后卡上的措辞必须当场换掉——还写着"未接入"就等于告诉用户刚才那一下没生效 */
     @Test
     fun importedConfigFlipsTheCardWithoutEchoingTheKey() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider())
         try {
             configFile.delete()
             compose.setContent {
@@ -105,7 +106,7 @@ class DigitalKeyCardTest {
     @Test
     fun sceneActionsDropsTheRemovedEngineStopAction() {
         configFile.delete()
-        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider())
         try {
             compose.setContent {
                 CarpetTheme { SceneActions(listOf("寻车", "报一下车况"), app) }
@@ -125,7 +126,7 @@ class DigitalKeyCardTest {
     /** 寻车优先念合作方定位：那是"车现在在哪"，手机记的车位只是"我上次停在哪" */
     @Test
     fun findCarPrefersThePartnerPositionOverTheManualSpot() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider())
         try {
             compose.setContent { CarpetTheme { androidx.compose.material3.Text("ready") } }
             compose.runOnIdle { app.findCar() }
@@ -136,7 +137,7 @@ class DigitalKeyCardTest {
             app.release()
         }
         // 走真那条自检路（假 transport，不出网）拿到定位，再问一次寻车
-        val wired = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { credentials ->
+        val wired = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider()) { credentials ->
             XinyeDigitalKeyClient(credentials, transport = { request ->
                 when (request.url.encodedPath) {
                     "/api/auth" -> response(

@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import androidx.activity.ComponentActivity
@@ -46,7 +47,7 @@ class SatMessageChatTest {
         amapAndroidKey = "",
         mapBytesFetcher = { null },
         embeddedDigitalKey = null,
-    )
+    aiProviderOverride = FakeAiProvider())
 
     /** runtime 的发送在 Default 派发上跑，测试里既有的口径：轮询等落账，不等超时的运气 */
     private fun awaitUntil(what: () -> Boolean) {

@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.net.Uri
@@ -47,7 +48,7 @@ class SatPhotoChatTest {
         amapAndroidKey = "",
         mapBytesFetcher = { null },
         embeddedDigitalKey = null,
-    )
+    aiProviderOverride = FakeAiProvider())
 
     private fun awaitUntil(what: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)

@@ -43,7 +43,7 @@ class RoutePlanningTest {
                   "polyline":"116.486247,39.990704;116.486247,39.991604"}]}]}}"""
 
     private fun app(fetcher: ((String) -> String)? = null, key: String = "test-key") =
-        AppRuntime(ApplicationProvider.getApplicationContext(), amapKey = key, routeFetcher = fetcher)
+        AppRuntime(ApplicationProvider.getApplicationContext(), amapKey = key, routeFetcher = fetcher, aiProviderOverride = FakeAiProvider())
 
     /**
      * Robolectric 里没有 GPS。算路的起点必须是**真定位**，不许拿杭州默认点冒充，

@@ -21,7 +21,7 @@ class ModelSwitchTest {
 
     @Test
     fun `换模型名只动模型，端点与密钥原样留着`() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider())
         // 这里测的是"换档这条动作"，所以读 [fallbackEndpoint] 那一条；
         // `aiEndpoint` 报的是此刻真正在答的后端 —— 装了扣子的包里它是扣子，不随本机换档动（下面钉住这条）
         val before = app.fallbackEndpoint.value
@@ -46,7 +46,7 @@ class ModelSwitchTest {
 
     @Test
     fun `端点没配齐时列清单不留假结果`() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider())
         app.setAiEndpoint("", "", "")
         app.loadAiModels()
         assertTrue("端点空着却列出了模型", app.aiModels.value.isEmpty())

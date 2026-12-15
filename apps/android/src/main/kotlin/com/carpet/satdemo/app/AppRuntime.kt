@@ -175,6 +175,20 @@ class AppRuntime(
     private val embeddedDigitalKey: XinyeCredentials? = bakedDigitalKey(),
     /** 凭据 vault。null = 真机走 AndroidKeyStore；测试注 [InMemorySecretVault] 称迁移与降级两条 */
     private val secretVault: SecretVault? = null,
+    /**
+     * 停止测试烧积分（台账 reczz28ltkazICI5）：模型后端的注入口。
+     *
+     * **null = 生产装配，与改动前逐字一致**：配了扣子用扣子，否则退回 OpenAI 兼容端点。
+     * 真机调用点 [CarpetApp.appRuntime] 不传这个参数，所以生产链路一点没动 ——
+     * BuildConfig 里那套真 token / 地址仍在，AiGateway 的装配口径也在。
+     *
+     * 非 null 只在 test 源集出现：注入一个 canned 响应的假 provider，
+     * 让单测里的 askAi / probeModel 全程零真实扣子外呼（token 烤进测试构建时，
+     * 一句 ask 就是一次真请求、烧积分还挂 12 秒 —— 此前靠"别在测试里 ask"的纪律兜着）。
+     * 放在 [digitalKeyClientFactory] 之前，是因为后者必须保持最后一个参数：
+     * 那批数字钥匙单测靠 `AppRuntime(ctx) { credentials -> … }` 的尾随 lambda 写法。
+     */
+    private val aiProviderOverride: AiProvider? = null,
     /** 必须放最后：那批数字钥匙单测全靠 `AppRuntime(ctx) { credentials -> … }` 的尾随 lambda 写法 */
     private val digitalKeyClientFactory: ((XinyeCredentials) -> XinyeDigitalKeyClient)? = null,
 ) {
@@ -2182,8 +2196,13 @@ class AppRuntime(
     /** 工程模式/首页要能说出"这句到底是谁写的"：配了扣子这一路就标扣子 */
     val cozeConfigured: Boolean get() = cozeProvider.live
 
-    /** 实际喂给网关的 provider：配了扣子用扣子，否则退回原来的 OpenAI 兼容端点。装配期定死，demo 不做运行时热切 */
-    private val activeProvider: AiProvider = if (cozeProvider.live) cozeProvider else aiProvider
+    /**
+     * 实际喂给网关的 provider：配了扣子用扣子，否则退回原来的 OpenAI 兼容端点。装配期定死，demo 不做运行时热切。
+     *
+     * 测试注入了假 provider 时优先用它（[aiProviderOverride]），生产为 null 因而这一行等价于原装配 ——
+     * 这正是"生产链路不动、只换 test 源集"的那道闸：外呼与否由构造参数决定，不由测试纪律决定。
+     */
+    private val activeProvider: AiProvider = aiProviderOverride ?: (if (cozeProvider.live) cozeProvider else aiProvider)
 
     /**
      * 界面上「当前接的是哪个模型」那一格的数据源。**按真正生效的后端报**：
@@ -2786,6 +2805,24 @@ class AppRuntime(
     fun probeModel(quiet: Boolean = false) {
         if (_aiProbing.value) return
         probedOnce = true
+        // 测试注入了假 provider：自检也走那只 canned 桩，绝不碰真扣子 / 真端点。
+        // 生产这条分支永不进入（aiProviderOverride 恒为 null），下面的真链路一字未改。
+        if (aiProviderOverride != null) {
+            val fake = aiProviderOverride!!
+            _aiProbing.value = true
+            _aiError.value = null
+            scope.launch {
+                val answer = fake.complete(
+                    facts = "（自检请求，不是真实车况）",
+                    history = emptyList(),
+                    question = "只回两个字：在。",
+                )
+                _aiProbing.value = false
+                _aiError.value = fake.lastError
+                runtime.log("模型自检（测试假 provider）：${if (answer != null) "通了" else "未回"}")
+            }
+            return
+        }
         // 配了扣子：自检问的是扣子那一路，不是原来那条 OpenAI 兼容端点（后者此时可能压根没配）
         if (cozeConfigured) {
             _aiProbing.value = true

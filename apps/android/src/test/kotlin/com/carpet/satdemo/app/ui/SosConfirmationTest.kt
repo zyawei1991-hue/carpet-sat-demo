@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.os.Looper
@@ -113,7 +114,7 @@ class SosConfirmationTest {
         }
     }
 
-    private fun activatedApp(): AppRuntime = AppRuntime(ApplicationProvider.getApplicationContext()).also {
+    private fun activatedApp(): AppRuntime = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider()).also {
         it.setFlag(it.flags.value.copy(sosActivated = true))
     }
 

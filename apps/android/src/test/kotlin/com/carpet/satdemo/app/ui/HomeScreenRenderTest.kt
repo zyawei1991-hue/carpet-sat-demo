@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.graphics.Bitmap
@@ -46,7 +47,7 @@ class HomeScreenRenderTest {
 
     @Test
     fun renderFourTabs() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         // 白名单里先放一台：空首页拍出来全是"--"，看不出密度和挤压问题
         app.pairScreen("desk-01")
         compose.setContent { CarpetTheme { CarpetRoot(app) } }
@@ -72,7 +73,7 @@ class HomeScreenRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun renderWholeHome() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         app.pairScreen("desk-01")
         compose.setContent { CarpetTheme { CarpetRoot(app) } }
         compose.waitForIdle()
@@ -102,7 +103,7 @@ class HomeScreenRenderTest {
     @Test
     @Config(qualifiers = "w384dp-h836dp-xhdpi")
     fun renderSosConfirmation() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         try {
             app.pairScreen("desk-01")
             app.setFlag(app.flags.value.copy(sosActivated = true))
@@ -120,7 +121,7 @@ class HomeScreenRenderTest {
 
     /** 首屏 + 我的页：真机照片里出问题的是这两张，其余页同一套原语 */
     private fun shootBothTabs(prefix: String) {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         app.pairScreen("desk-01")
         compose.setContent { CarpetTheme { CarpetRoot(app) } }
         compose.waitForIdle()
@@ -139,7 +140,7 @@ class HomeScreenRenderTest {
     @Test
     @Config(qualifiers = "w384dp-h3400dp-xhdpi")
     fun renderMate60DeepStates() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         app.pairScreen("desk-01")
         app.setAiEndpoint("https://example.invalid/v1", "sk-test", "gpt-test")
         compose.setContent { CarpetTheme { CarpetRoot(app) } }

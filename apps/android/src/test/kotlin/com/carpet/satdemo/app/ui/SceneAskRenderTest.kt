@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.graphics.Bitmap
@@ -61,7 +62,7 @@ class SceneAskRenderTest {
     @Test
     @Config(qualifiers = "w384dp-h836dp-xhdpi")
     fun vehiclePageAskBar() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         app.pairScreen("desk-01")
         // 另一页先问一句：这一页不该看见它
         app.askAi("娃在屏上说了啥", scene = TurnScene.family)
@@ -76,7 +77,7 @@ class SceneAskRenderTest {
     @Test
     @Config(qualifiers = "w384dp-h836dp-xhdpi")
     fun familyPageAskBar() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         app.pairScreen("desk-01")
         app.askAi("车在哪", scene = TurnScene.vehicle)
         compose.setContent { CarpetTheme { FamilyTab(app, status(app, ScreenPage.kids)) } }
@@ -96,7 +97,7 @@ class SceneAskRenderTest {
     @Test
     @Config(qualifiers = "w384dp-h836dp-xhdpi")
     fun homePageShowsEveryScene() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         app.pairScreen("desk-01")
         app.askAi("车在哪", scene = TurnScene.vehicle)
         compose.setContent { CarpetTheme { HomeShell(app, status(app, ScreenPage.kids)) } }

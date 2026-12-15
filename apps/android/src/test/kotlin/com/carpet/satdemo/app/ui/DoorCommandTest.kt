@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.graphics.Bitmap
@@ -91,7 +92,7 @@ class DoorCommandTest {
     }
 
     private fun app(partner: Partner): AppRuntime =
-        AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { partner.client(it) }
+        AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider()) { partner.client(it) }
 
     @Test
     fun doorCommandStaysLocalUntilIrreversibleIsGranted() {
@@ -212,7 +213,7 @@ class DoorCommandTest {
     @Test
     fun cardHidesDoorButtonsWhenUnconfigured() {
         configFile.delete()
-        val bare = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
+        val bare = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider())
         try {
             compose.setContent { CarpetTheme { DigitalKeyCard(CardScope(bare, bare.status.value)) } }
             compose.waitForIdle()
@@ -228,7 +229,7 @@ class DoorCommandTest {
     @Test
     fun cardShowsDoorButtonsWhenConfigured() {
         configFile.writeText(validConfig)
-        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider())
         try {
             compose.setContent { CarpetTheme { DigitalKeyCard(CardScope(app, app.status.value)) } }
             compose.waitForIdle()
@@ -291,7 +292,7 @@ class DoorCommandTest {
         configFile.writeText(validConfig)
         // 第一套（UNLOCK DOOR）回执给未识别文案；第二套（UNLOCK）回成功 —— 靠 uuid 分开两条
         val partner = Partner()
-        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { credentials ->
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider()) { credentials ->
             XinyeDigitalKeyClient(credentials, transport = { request ->
                 when {
                     request.url.encodedPath.endsWith("/auth") -> stubResponse(

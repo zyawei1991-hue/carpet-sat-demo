@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -39,7 +40,7 @@ class PrivacyCardRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun allThreeRowsPresentAndDefaultOn() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         try {
             mount(app)
             compose.onNodeWithText("隐私中心").assertExists()
@@ -59,7 +60,7 @@ class PrivacyCardRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun tappingRowWritesPrefsAndFlipsCopy() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         try {
             mount(app)
             // A 关掉
@@ -88,14 +89,14 @@ class PrivacyCardRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun prefsSurviveRuntimeRebuild() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         try {
             app.setKidsFilter(false)
             app.setKidsQuiet(false)
         } finally {
             app.release()
         }
-        val app2 = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app2 = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         try {
             assertFalse("上一次关掉的分级，重启后还是关的", app2.kidsFilter)
             assertFalse("上一次关掉的静默，重启后还是关的", app2.kidsQuiet)
@@ -111,7 +112,7 @@ class PrivacyCardRenderTest {
     @Test
     @Config(qualifiers = "w360dp-h2600dp-xhdpi")
     fun outboundNoteSurvivesNarrowViewport() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         try {
             mount(app)
             compose.onNodeWithText(outboundNote).assertExists()

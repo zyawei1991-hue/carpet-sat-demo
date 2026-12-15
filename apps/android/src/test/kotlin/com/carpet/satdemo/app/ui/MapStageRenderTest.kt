@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.graphics.Bitmap
@@ -58,7 +59,7 @@ class MapStageRenderTest {
         amapAndroidKey = androidKey,
         mapBytesFetcher = { fakeTile() },
         embeddedDigitalKey = null,
-    )
+    aiProviderOverride = FakeAiProvider())
 
     @Test
     fun mapCardOffersTheFullScreenEntry() {

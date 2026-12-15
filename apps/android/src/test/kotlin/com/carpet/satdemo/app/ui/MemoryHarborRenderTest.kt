@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.os.Looper
@@ -99,7 +100,7 @@ class MemoryHarborRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun `家底页在隐私中心里，四类默认全关`() {
-        val app = AppRuntime(ctx)
+        val app = AppRuntime(ctx, aiProviderOverride = FakeAiProvider())
         try {
             mountPrivacy(app)
             shown("它记得你这些")
@@ -116,7 +117,7 @@ class MemoryHarborRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun `压出摘要后逐条列在卡上，点开一类才上行`() {
-        val app = AppRuntime(ctx)
+        val app = AppRuntime(ctx, aiProviderOverride = FakeAiProvider())
         try {
             chatRounds(app, tenRounds)
             assertNotNullish(app.memorySummary.value)
@@ -139,7 +140,7 @@ class MemoryHarborRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun `A-1 清空所有对话把三层一起收掉`() {
-        val app = AppRuntime(ctx)
+        val app = AppRuntime(ctx, aiProviderOverride = FakeAiProvider())
         try {
             chatRounds(app, tenRounds)
             assertTrue("前置条件：台账里得有对话", app.chat.value.isNotEmpty())
@@ -160,7 +161,7 @@ class MemoryHarborRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun `新开话题只废摘要，记录保留（不跨窗）`() {
-        val app = AppRuntime(ctx)
+        val app = AppRuntime(ctx, aiProviderOverride = FakeAiProvider())
         try {
             chatRounds(app, tenRounds)
             val before = app.chat.value.size
@@ -203,7 +204,7 @@ class MemoryHarborRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun `红线1 滞回到亲子道时四类全开也不上行`() {
-        val app = AppRuntime(ctx)
+        val app = AppRuntime(ctx, aiProviderOverride = FakeAiProvider())
         try {
             chatRounds(app, tenRounds)
             app.setMemoryEgress(MemoryKind.TASTE, true)
@@ -271,7 +272,7 @@ class MemoryHarborRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun `画像按域分组列在家底页，一条一项，车牌只剩掩码`() {
-        val app = AppRuntime(ctx)
+        val app = AppRuntime(ctx, aiProviderOverride = FakeAiProvider())
         try {
             cleanSlate(app)
             chatRounds(app, profileRounds)
@@ -300,7 +301,7 @@ class MemoryHarborRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun `点开一条：来源念车主自己那句话，没定位就说没存位置`() {
-        val app = AppRuntime(ctx)
+        val app = AppRuntime(ctx, aiProviderOverride = FakeAiProvider())
         try {
             cleanSlate(app)
             chatRounds(app, profileRounds)
@@ -322,7 +323,7 @@ class MemoryHarborRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun `点删当场少一条，同一批旧句子不会把它捞回来`() {
-        val app = AppRuntime(ctx)
+        val app = AppRuntime(ctx, aiProviderOverride = FakeAiProvider())
         try {
             cleanSlate(app)
             chatRounds(app, profileRounds)
@@ -344,7 +345,7 @@ class MemoryHarborRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun `改值：合法的新值当场换上，粘进密钥就当场拒收原条目不动`() {
-        val app = AppRuntime(ctx)
+        val app = AppRuntime(ctx, aiProviderOverride = FakeAiProvider())
         try {
             cleanSlate(app)
             chatRounds(app, profileRounds)
@@ -383,7 +384,7 @@ class MemoryHarborRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun `画像段一枚开关都不给，四类全开时附录里也没有画像`() {
-        val app = AppRuntime(ctx)
+        val app = AppRuntime(ctx, aiProviderOverride = FakeAiProvider())
         try {
             cleanSlate(app)
             // 同一份 composition：先数没画像时的开关，再让画像长出来重数（setContent 只能一次）
@@ -419,7 +420,7 @@ class MemoryHarborRenderTest {
     @Test
     @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
     fun `清空所有对话把画像一起收掉（A-1 级联覆盖三层）`() {
-        val app = AppRuntime(ctx)
+        val app = AppRuntime(ctx, aiProviderOverride = FakeAiProvider())
         try {
             cleanSlate(app)
             chatRounds(app, profileRounds)

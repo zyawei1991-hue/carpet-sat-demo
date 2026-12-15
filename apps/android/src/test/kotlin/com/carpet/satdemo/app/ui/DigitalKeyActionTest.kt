@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.graphics.Bitmap
@@ -58,7 +59,7 @@ class DigitalKeyActionTest {
     @Test
     fun configuredFileChangesOnlyTheKeyStatus() {
         configFile.writeText(validConfig)
-        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider())
         try {
             compose.setContent { CarpetTheme { SceneActions(listOf("寻车", "报一下车况"), app) } }
             compose.waitForIdle()
@@ -75,7 +76,7 @@ class DigitalKeyActionTest {
 
     @Test
     fun configImportRejectsInvalidAndOversizedFilesWithoutReplacingGoodConfig() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null)
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider())
         try {
             assertTrue(app.importDigitalKeyText(validConfig))
             assertEquals(validConfig, configFile.readText())
@@ -92,7 +93,7 @@ class DigitalKeyActionTest {
     fun configImportSelfCheckIsReadOnlyAndNeverSendsAnInstruction() {
         configFile.writeText(validConfig + "\nimei=863082071686561\n")
         val paths = mutableListOf<String>()
-        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null) { credentials ->
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), embeddedDigitalKey = null, aiProviderOverride = FakeAiProvider()) { credentials ->
             assertEquals("863082071686561", credentials.imei)
             XinyeDigitalKeyClient(credentials, transport = { request ->
                 paths += request.url.encodedPath

@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.graphics.Bitmap
@@ -46,7 +47,7 @@ class PageAuditRenderTest {
     private val outDir = File("build/screenshots").apply { mkdirs() }
 
     private fun boot(): AppRuntime {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext<Application>())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext<Application>(), aiProviderOverride = FakeAiProvider())
         app.allowScreen("desk-01")
         runBlocking { app.runtime.tickOnce() }
         return app

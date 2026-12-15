@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import androidx.activity.ComponentActivity
@@ -96,7 +97,7 @@ class UnlockAfterUnrecognizedLockTest {
         val app = AppRuntime(
             ApplicationProvider.getApplicationContext(),
             embeddedDigitalKey = null,
-        ) { partner.client(it) }
+        aiProviderOverride = FakeAiProvider()) { partner.client(it) }
         try {
             compose.setContent { Text("ready") }
             compose.runOnIdle { app.setAiGranted(PermissionTier.Irreversible) }

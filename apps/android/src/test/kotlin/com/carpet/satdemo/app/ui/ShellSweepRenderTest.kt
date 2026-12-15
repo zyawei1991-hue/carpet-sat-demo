@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.app.Application
 import android.graphics.Bitmap
@@ -42,7 +43,7 @@ class ShellSweepRenderTest {
     private val outDir = File("build/screenshots").apply { mkdirs() }
 
     private fun boot(): AppRuntime {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext<Application>())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext<Application>(), aiProviderOverride = FakeAiProvider())
         // 用 allowScreen 而不是 pairScreen：后者会 say() 一句"已把 desk-01 放进白名单"，
         // 于是每一张截图底部都压着一条 Snackbar —— 那是 harness 自己按的钮，不是 App 的缺陷。
         // 上一版我没认出来，差点把"每条消息被截成两行"当成一条真 bug 报上去

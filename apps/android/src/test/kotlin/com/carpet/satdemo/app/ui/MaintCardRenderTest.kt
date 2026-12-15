@@ -1,4 +1,5 @@
 package com.carpet.satdemo.app.ui
+import com.carpet.satdemo.app.FakeAiProvider
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -64,7 +65,7 @@ class MaintCardRenderTest {
     )
 
     private fun mount(fontScale: Float? = null): AppRuntime {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), aiProviderOverride = FakeAiProvider())
         val status = DemoRuntime.Status(
             running = true, phase = LinkPhase.CELL, snapshot = live(), clients = 1, localIp = "192.168.1.9",
         )
