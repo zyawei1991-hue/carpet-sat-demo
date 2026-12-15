@@ -204,8 +204,14 @@ class ScreenOtaStore(
     data class Manifest(val latest: String, val url: String, val sha256: String?, val size: Long?, val notes: String?)
 
     companion object {
+        /**
+         * stable.json 的默认地址（12-15 镜像切换）：raw.githubusercontent 国内直连时好时坏
+         *（12-15 上午实测 curl 直接挂住超时），换成 jsDelivr 系镜像 cdn.jsdmirror.com
+         *（12-14 夜实测 json 1.27s、bin Range 206/0.73s 全场最快）。jsDelivr 的分支文件有 5 分钟
+         * 边缘缓存（max-age=300）—— stable.json 改完头几分钟老内容可能还在，属已知口径。
+         */
         const val DEFAULT_MANIFEST_URL =
-            "https://raw.githubusercontent.com/zyawei1991-hue/carpet-sat-demo/ota-test-pkgs/stable.json"
+            "https://cdn.jsdmirror.com/gh/zyawei1991-hue/carpet-sat-demo@ota-test-pkgs/stable.json"
 
         /**
          * stable.json 五字段：latest / url / sha256 / size / notes。
