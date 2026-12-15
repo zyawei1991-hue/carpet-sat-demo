@@ -1,6 +1,6 @@
 {
   "latest": "1000.0.0",
-  "url": "https://raw.githubusercontent.com/zyawei1991-hue/carpet-sat-demo/ota-test-pkgs/muse-gadget-1000.0.0.bin",
+  "url": "https://cdn.jsdmirror.com/gh/zyawei1991-hue/carpet-sat-demo@ota-test-pkgs/muse-gadget-1000.0.0.bin",
   "sha256": "2286f41df233d9edeafe83f3e6bb3a80832e3c8e2a6df39325454ecde62da805",
   "size": 4132864,
   "notes": "OTA 一期联调测试包（与现固件同源，仅版本号提升）"
