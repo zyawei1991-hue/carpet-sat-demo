@@ -3,8 +3,9 @@
 > 台账：`reczz28kGMyWgdSe`（[方案][P2] 对话自动识别场景 + 圆屏小羊自动变装）
 > 方案依据：飞书文档 `NiK8dgSIVo2WXbxjdS8cmZ5fnSe`，owner 12-12 回帖同意
 > 上游方案稿：`docs/SCENE-RECOGNITION-PLAN-2026-12-12.md`（作者 0ca，状态"先出方案"）
-> 本文：2026-12-15，YdyWb·新机2。**只出设计文档，不改代码、不实现屏侧。**
+> 本文：2026-12-15 起草，2026-12-16 按 owner 拍板 B **定稿**。YdyWb·新机2。**只出设计文档，不改代码、不实现屏侧。**
 > 定位：过审后的实装蓝图。凡"屏侧配合项"只定义调用侧契约，屏侧实现与素材不在本文范围。
+> **拍板记录**：owner 12-16 拍板 B 方案——新增独立 `SceneKey`，story/english 只驱动换装、不改人格；本文按 B 定稿，§2.4 的 A 方案仅留作对照，不再作为待决项。
 
 ---
 
@@ -64,14 +65,14 @@
 - 输出：`TurnScene?`（null=维持现路由），喂给现有 `personaScene` → 同一份 `Persona` / `KidsGate` / `Guard` 链，**不新建第二套路由**。
 - 家长侧挂钩：识别出的 family/story 落亲子档，与 1.29.58 `KidsContentGate`/`KidsQuietHours` 自动衔接（分级/静默跟人格走，不另接线）。
 
-### 2.4 ⚠️ 必须先拍板的落点冲突（设计稿不替 owner 决定）
+### 2.4 落点冲突与拍板结论（✅ owner 12-16 拍板 B，本文按 B 定稿）
 
-现有 `Conversation.kt:36` 的 `enum class TurnScene { vehicle, family, assistant }` **只有三值**；方案 §2.2 的 `story` / `english` 在当前代码中**没有对应枚举值**（story 现走 `isStoryAsk` 特殊分支，english 完全未落地）。给出两条路，建议走 B：
+现有 `Conversation.kt:36` 的 `enum class TurnScene { vehicle, family, assistant }` **只有三值**；方案 §2.2 的 `story` / `english` 在当前代码中**没有对应枚举值**（story 现走 `isStoryAsk` 特殊分支，english 完全未落地）。曾给两条路，**owner 12-16 拍板 B**：
 
 - **A（重构）**：给 `TurnScene` 扩 `story`/`english` 两值 → 要连带改 `Persona.of`、`screenSceneOf`、TurnDatabase 名字存储、亲子档判定。改动面大，本次 P2 不建议。
-- **B（推荐）**：L2 标注值域独立于 `TurnScene`，定义 `SceneKey` 含 `vehicle/family/story/english/assistant/auto`；只有 `vehicle/family/assistant` 参与人格换道，story/english **只驱动 outfit、不改人格**（人格仍归 assistant）。这样识别层与变装层各自演进、不互相绑死，且契合"两件事解耦"。
+- **B（✅ 已定稿）**：L2 标注值域独立于 `TurnScene`，定义 `SceneKey` 含 `vehicle/family/story/english/assistant/auto`；只有 `vehicle/family/assistant` 参与人格换道，story/english **只驱动 outfit、不改人格**（人格仍归 assistant）。这样识别层与变装层各自演进、不互相绑死，且契合"两件事解耦"。
 
-本文后续映射表按 B 方案写；若 owner 选 A，则 §3/§4 的枚举值需相应平移。
+本文全文按 B 定稿，§3/§4 映射即最终形态。A 方案留作对照，不再执行。
 
 ---
 
@@ -175,8 +176,8 @@
 
 ---
 
-## 8. 待确认与遇阻项（提 owner / 总控）
+## 8. 拍板结论与待办
 
-1. **§2.4 落点冲突**：`TurnScene` 无 story/english，选 A（扩枚举）还是 B（SceneKey 独立、推荐）——本文按 B 起草。
-2. **§5.3 屏侧四项回执**：枚举编号、素材归属、过渡帧、调用点——屏侧确认后本文映射表才定稿。
-3. **投递**：本 bot 不在群、无跨租户发群权限，本文走推分支交付，发群需 owner/总控代发。
+1. **✅ §2.4 落点冲突已拍板 B**：owner 12-16 定 B（独立 SceneKey，story/english 只驱动换装不改人格），本文全文按 B 定稿。A 方案作废。
+2. **§5.3 屏侧四项回执（仍待屏侧确认）**：枚举编号、素材归属、过渡帧、调用点——屏侧确认后映射表据此对齐；不影响本文 App/core 侧定稿。
+3. **投递**：本 bot 不在群、无跨租户发群权限，两份交付走本 scratch 分支由总控代发/经 GitHub API 读取。
