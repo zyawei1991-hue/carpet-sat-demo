@@ -137,6 +137,24 @@ class LocalRuleProvider : AiProvider {
 }
 
 /**
+ * 真出网的护栏（2026-12-15 扣子积分止损）。Gradle 的 test 任务给测试 JVM 打
+ * `carpet.demo.blockRealAi=1`（core 与 app 两个 build.gradle.kts），带真凭据的请求在测试进程里
+ * **一发都不许出门** —— 12-14 三轮闸门就是漏在这条线上，测试构建把真 token 烤进 BuildConfig，
+ * 每轮全量跑都真打扣子，一天积分烧光。
+ *
+ * 护栏只站在**真 transport**（[OpenAiCompatProvider] 的 post/get/streamPost、[CozeProvider] 的 streamPost）
+ * 里面：注了假 transport / 假 provider 的测试照常跑，注入那一跳碰都不碰。真机没有这个属性，
+ * 行为一个字节不变。拦下来的那次会往 stderr 打一行 —— 测完 grep「blockRealAi」就知道有没有测试
+ * 试图真出网（零命中 = 连尝试都没有）。
+ */
+internal fun assertRealAiNetworkAllowed() {
+    if (System.getProperty("carpet.demo.blockRealAi") == "1") {
+        System.err.println("[blockRealAi] 真出网被拦：测试进程里这跳该注假 transport / 假 provider")
+        throw IllegalStateException("单测进程禁真出网（carpet.demo.blockRealAi=1）：这跳该注假 transport / 假 provider")
+    }
+}
+
+/**
  * OpenAI 兼容端点。
  *
  * ⚠️ **HTTP 传输走 OkHttp（Android 自带、JDK 也能跑），不是 JDK 11 那个 `java.net.http.HttpClient`**。
@@ -686,6 +704,7 @@ class OpenAiCompatProvider(
             readMs: Long,
             onLine: (String) -> Unit,
         ) {
+            assertRealAiNetworkAllowed() // 测试进程禁真出网（见函数注释）
             val builder = Request.Builder().url(url).post(body.toRequestBody("application/json".toMediaType()))
             headers.forEach { (k, v) -> builder.header(k, v) }
             val call = client.newBuilder()
@@ -753,6 +772,7 @@ class OpenAiCompatProvider(
             .build()
 
         private fun exchange(builder: Request.Builder, headers: Map<String, String>, readMs: Long): String {
+            assertRealAiNetworkAllowed() // 测试进程禁真出网（post/get 都从这走，见函数注释）
             headers.forEach { (k, v) -> builder.header(k, v) }
             val call = client.newBuilder()
                 .readTimeout(readMs.coerceIn(1_000, 60_000), TimeUnit.MILLISECONDS)

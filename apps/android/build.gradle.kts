@@ -290,6 +290,9 @@ tasks.withType<Test> {
     // 走阿里云镜像；首次拉完落 ~/.m2 后面就快了
     systemProperty("robolectric.dependency.repo.url", "https://maven.aliyun.com/repository/public")
     systemProperty("robolectric.dependency.repo.id", "aliyun")
+    // 扣子积分止损（2026-12-15）：测试 JVM 禁真出网 —— 带真 token 的请求一发都不许出门。
+    // 见 core 的 assertRealAiNetworkAllowed()；测试要答话就注假 provider（AppRuntime.modelProvider）
+    systemProperty("carpet.demo.blockRealAi", "1")
 }
 
 tasks.register("verifyCleartextPolicy") {

@@ -334,6 +334,7 @@ class CozeProvider(
             readMs: Long,
             onLine: (String) -> Unit,
         ) {
+            assertRealAiNetworkAllowed() // 测试进程禁真出网（见 Providers.kt 同名护栏；扣子这跳就是烧积分那跳）
             val builder = Request.Builder().url(url).post(body.toRequestBody("application/json".toMediaType()))
             headers.forEach { (k, v) -> builder.header(k, v) }
             val call = client.newBuilder().readTimeout(readMs.coerceIn(1_000, 60_000), TimeUnit.MILLISECONDS)

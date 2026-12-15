@@ -26,6 +26,9 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // 扣子积分止损（2026-12-15）：测试 JVM 禁真出网（core 的 assertRealAiNetworkAllowed() 看这个属性）。
+    // 单测一律注假 transport —— CozeProviderTest/ProvidersStreamTest 本来就是这么写的
+    systemProperty("carpet.demo.blockRealAi", "1")
     testLogging {
         events("passed", "failed", "skipped")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

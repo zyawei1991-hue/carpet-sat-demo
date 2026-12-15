@@ -175,6 +175,14 @@ class AppRuntime(
     private val embeddedDigitalKey: XinyeCredentials? = bakedDigitalKey(),
     /** 凭据 vault。null = 真机走 AndroidKeyStore；测试注 [InMemorySecretVault] 称迁移与降级两条 */
     private val secretVault: SecretVault? = null,
+    /**
+     * 模型源注入口（2026-12-15 扣子积分止损）：注一个假 [AiProvider]，对话与端点自检就都问它 ——
+     * **带真 token 的请求一发不出网**，而 askAi → DialogBridge → AiGateway → provider 这条真链路照旧走。
+     * 12-14 三轮闸门白烧了一天扣子积分：测试构建把真 token 烤进 BuildConfig，每轮全量跑真扣子请求。
+     * 生产不注（null）：真源仍是装配期定死的扣子 / OpenAI 兼容端点，行为一个字节不变。
+     * **必须放在 [digitalKeyClientFactory] 前面** —— 那个是最后一个参数，数字钥匙单测全靠尾随 lambda 写法。
+     */
+    private val modelProvider: AiProvider? = null,
     /** 必须放最后：那批数字钥匙单测全靠 `AppRuntime(ctx) { credentials -> … }` 的尾随 lambda 写法 */
     private val digitalKeyClientFactory: ((XinyeCredentials) -> XinyeDigitalKeyClient)? = null,
 ) {
@@ -2182,8 +2190,8 @@ class AppRuntime(
     /** 工程模式/首页要能说出"这句到底是谁写的"：配了扣子这一路就标扣子 */
     val cozeConfigured: Boolean get() = cozeProvider.live
 
-    /** 实际喂给网关的 provider：配了扣子用扣子，否则退回原来的 OpenAI 兼容端点。装配期定死，demo 不做运行时热切 */
-    private val activeProvider: AiProvider = if (cozeProvider.live) cozeProvider else aiProvider
+    /** 实际喂给网关的 provider：注了假源（[modelProvider]）用假的，否则配了扣子用扣子，再否则退回 OpenAI 兼容端点。装配期定死，demo 不做运行时热切 */
+    private val activeProvider: AiProvider = modelProvider ?: if (cozeProvider.live) cozeProvider else aiProvider
 
     /**
      * 界面上「当前接的是哪个模型」那一格的数据源。**按真正生效的后端报**：
@@ -2792,16 +2800,18 @@ class AppRuntime(
             _aiError.value = null
             scope.launch {
                 runtime.log("模型自检：用扣子 Bot 发一句最小请求")
-                val answer = cozeProvider.complete(
+                // 注了假源（[modelProvider]）自检也问假的：这跳是真 token 出网的口子之一（12-15 止损）
+                val probe: AiProvider = modelProvider ?: cozeProvider
+                val answer = probe.complete(
                     facts = "（自检请求，不是真实车况）",
                     history = emptyList(),
                     question = "只回两个字：在。",
                 )
                 _aiProbing.value = false
-                _aiError.value = cozeProvider.lastError
+                _aiError.value = probe.lastError
                 runtime.log(
                     if (answer != null) "模型自检：扣子通了，回了「${answer.take(24)}」"
-                    else "模型自检：扣子没通 —— ${cozeProvider.lastError ?: "原因未知"}",
+                    else "模型自检：扣子没通 —— ${probe.lastError ?: "原因未知"}",
                 )
             }
             return
@@ -2819,7 +2829,9 @@ class AppRuntime(
         _aiError.value = null
         scope.launch {
             runtime.log("模型自检：用 ${_endpoint.value.model} 发一句最小请求")
-            val answer = aiProvider.complete(
+            // 同扣子那一档：注了假源（[modelProvider]）自检也问假的，真 token 的请求一发不出网
+            val probe: AiProvider = modelProvider ?: aiProvider
+            val answer = probe.complete(
                 facts = "（自检请求，不是真实车况）",
                 history = emptyList(),
                 question = "只回两个字：在。",
@@ -2836,10 +2848,10 @@ class AppRuntime(
                 prefs.edit().putString(KEY_AI_URL, next.baseUrl).apply()
                 runtime.log("模型自检：地址已按网关口径改成 $fixed")
             }
-            _aiError.value = aiProvider.lastError
+            _aiError.value = probe.lastError
             runtime.log(
                 if (answer != null) "模型自检：通了，回了「${answer.take(24)}」"
-                else "模型自检：没通 —— ${aiProvider.lastError ?: "原因未知"}",
+                else "模型自检：没通 —— ${probe.lastError ?: "原因未知"}",
             )
         }
     }

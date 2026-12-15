@@ -11,7 +11,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.carpet.satdemo.app.AppRuntime
+import com.carpet.satdemo.app.FakeAiProvider
 import java.io.File
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -139,11 +141,20 @@ class HomeScreenRenderTest {
     @Test
     @Config(qualifiers = "w384dp-h3400dp-xhdpi")
     fun renderMate60DeepStates() {
-        val app = AppRuntime(ApplicationProvider.getApplicationContext())
+        // 端点填齐就立刻发一次自检 —— 那是一次真模型请求。注假源（12-15 扣子积分止损）：
+        // 自检照发、链路照走，但烧的是假源不是扣子积分，断言那跳真到了 provider
+        val fake = FakeAiProvider()
+        val app = AppRuntime(ApplicationProvider.getApplicationContext(), modelProvider = fake)
         app.pairScreen("desk-01")
         app.setAiEndpoint("https://example.invalid/v1", "sk-test", "gpt-test")
         compose.setContent { CarpetTheme { CarpetRoot(app) } }
         compose.waitForIdle()
+        val deadline = System.currentTimeMillis() + 5_000
+        while (fake.calls.isEmpty() && System.currentTimeMillis() < deadline) {
+            compose.waitForIdle()
+            Thread.sleep(20)
+        }
+        assertEquals("端点自检该走到 provider（假源），实际：${fake.calls}", listOf("只回两个字：在。"), fake.calls.toList())
         shoot("deep-home")
         app.setTab(AppRuntime.Tab.Me)
         compose.waitForIdle()
