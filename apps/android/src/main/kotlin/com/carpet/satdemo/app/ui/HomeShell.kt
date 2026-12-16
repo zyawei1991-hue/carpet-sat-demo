@@ -3,6 +3,7 @@
 package com.carpet.satdemo.app.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -256,6 +257,23 @@ private fun PetCard(
     }
     val called = app.petCalled()
 
+    // 会话式消息发送（reczz28dbAZs6PIy，owner 12-16 A 口径）：照片意图就地拉系统 Picker，
+    // 和「我的」页相册卡同一个 setAlbumPick 门；不给发送另起页面、不动发送链路。
+    val photoPick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) app.setAlbumPick(uri)
+    }
+    // 输入框统一出口：认出"看照片/发条消息"就走发送门，其余照旧问 AI（VM 里分类）。
+    // 无论哪条路，提交后都清输入框 —— 和改动前的行为一致，别让车主重复按发送
+    fun submitDraft() {
+        if (draft.isBlank()) return
+        vm.submit(
+            draft,
+            tutorMode,
+            onPickPhoto = { photoPick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+        )
+        draft = ""
+    }
+
     InkCard(level = Level.Raised, tone = when {
         st.serverError != null -> Tone.Alert
         online -> Tone.Ok
@@ -339,9 +357,9 @@ private fun PetCard(
                 online -> "跟${called}说一句"
                 else -> "它不在场；话可以先写下来"
             },
-            onSubmit = { if (draft.isNotBlank()) { vm.ask(draft, tutorMode); draft = "" } },
+            onSubmit = { submitDraft() },
             trailing = {
-                IconButton(onClick = { if (draft.isNotBlank()) { vm.ask(draft, tutorMode); draft = "" } }) {
+                IconButton(onClick = { submitDraft() }) {
                     Icon(MIcons.send, contentDescription = "发送", tint = Ink.Sat)
                 }
                 VoiceMicButton(
@@ -360,6 +378,10 @@ private fun PetCard(
             // 开关是一颗选中的 Chip，不是新页面也不是新卡片：陪练是「它」的一种说话方式，
             // 开着时底下那些快捷问句也进陪练，不给用户留"这句走的是哪个模式"的猜谜
             Chip("英语陪练", selected = tutorMode) { tutorMode = !tutorMode }
+            // 会话式消息发送第一批（reczz28dbAZs6PIy）：两颗发送 Chip 只把命令写进输入框，
+            // 真正发送仍走同一个 submitDraft 出口 —— 不绕过意图路由、不另起页面
+            Chip("给它看张照片", selected = false) { draft = "给它看张照片" }
+            Chip("发条报平安", selected = false) { draft = "给它发条消息：报平安" }
             listOf("有信号吗", "卫星什么时候来", "额度还剩多少", "车在哪").forEach { q ->
                 Chip(q, selected = false) { vm.ask(q, tutorMode) }
             }
