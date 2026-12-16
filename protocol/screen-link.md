@@ -160,6 +160,21 @@
   块 2048 字节（照片没有实时节拍，比语音的 2560 大也行），每帧编码后 ≤3800 字节的纪律同一条。
   照片从手机相册**现选现推，不打包进 APK**。老固件收到只是丢帧，不掉线。
   屏侧的 JPEG 解码 + 轮播见 11-11 清单 §8.3。
+- **`event{kind:"photo_saved"}`（2026-12-15 屏侧已实装，协同单 §8 的加性修订，**许可位 ≥5**）**：
+  屏收齐一张照片后**上行**一条 event，payload = {album_id, ok, w, h, bytes}。
+  `ok=true` = 组帧齐且 SOF 扫描拿到宽高；`ok=false` = 组帧齐但 JPEG 结构坏了
+  （真解码在屏上 UI 渲染时才做，SOF 扫描是收齐那一刻能拿到的最强"解码成功"代理）。
+  骑在**现有 `t=event` 通道**上：不新开 `t`、不升档。
+  **许可位 = `ack.protocols` 报 ≥5 才发**（屏侧 on_ack 喂标志、断线清零）——
+  屏侧实核：App 的 `EventPayload.kind` 是 kotlinx 严格枚举（ScreenLink.kt L562），
+  老 App 收到 `photo_saved` 的 decode 失败处理是 `close("bad contract")`
+  （ScreenLinkServer.kt L132）——**「老 App 收到只丢这一条」的原判不成立**，
+  实情是整条链路被关掉、屏走退避重连，每推一张照片断一次。
+  所以 photo_saved 与 App 的 EventKind 补值**同一版上线**（App `CONTRACT_VERSION` 升 5），
+  与 mic_chunk 的 v4 闸同一个形状：**App 先发版，屏侧安全默认不发**。
+  App（v5+）拿它把「已写进发送通道」和「屏真的收齐了」钉成一句实证。
+  屏没连线/对面没申报 5 时这条不上线（只记屏侧日志）——照片本身不受影响，
+  这是遥测不是收图的必要条件。
 
 ## 上行音频通道（契约 v4 · 屏侧已实现并装机，手机侧待实现）
 
@@ -174,6 +189,14 @@
      → 手机转写 → dialog{dir:"up", turn_id:同一个, text:转写出来的那句}    这句是屏该显示的
      → 手机照旧答 dialog{dir:"down"}（+ 可选 audio_chunk）
 ```
+
+- **收口两键（2026-12-15 屏侧已实装，协同单 §7.4 的加性修订）**：`mic_chunk` 的
+  **最后一块** args 里可选带 `spoke_end_ts`（收口决策点的 epoch 毫秒，**ms 墙钟**，屏侧
+  SNTP ntp.aliyun.com 同步后才带——没同步上就整键缺席，App 按现状口径走，屏侧不装假数据）
+  和 `stop_by`（`vad_timeout` = 免按键自适应底噪判停；`release` = 按住松手，**优先级高于
+  判停**——免按键模式下人提前按键收口记的是 release；`capped` = 撞 8 秒采集上限）。
+  名字照协调单 §7.1 的建议表，语义没动；App 的 `TurnTrace.asrDone(turnId, spokeEndMs, finalSignal)`
+  拿 `spoke_end_ts` 就能当场出 TTFS / TTFA。老后台 App 多收两个键只会忽略。
 
 - **形状在 2026-11-11 落定时改成了"整段采完、松手再发"，不再是每 80 ms 一帧。** 三个理由，按分量排：
   1. **ASR 本来就不是流式的**（`SiliconFlowAsr.transcribe` 一次 POST 一整段 WAV），一路streaming 换不来任何延迟，

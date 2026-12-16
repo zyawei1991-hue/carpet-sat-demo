@@ -247,9 +247,10 @@
             "sentinel_motion",
             "link_switched", "sat_visible",
             "downlink_msg",
-            "track_reset"
+            "track_reset",
+            "photo_saved"
           ],
-          "description": "sat_visible=卫星进入过境窗口，可发 SOS，展示端应弹提示；downlink_msg=收到 MCI 下行。注意 sos_acked 指的是**卫星应答**（MCQ COMPLETE），平台回执是另一件事，只能靠 state.sos.level==acked 表达 —— 见 §6.1 红线一"
+          "description": "sat_visible=卫星进入过境窗口，可发 SOS，展示端应弹提示；downlink_msg=收到 MCI 下行。注意 sos_acked 指的是**卫星应答**（MCQ COMPLETE），平台回执是另一件事，只能靠 state.sos.level==acked 表达 —— 见 §6.1 红线一。photo_saved=屏收齐一张照片的上行实证（2026-12-15 加性值，屏->App，payload {album_id, ok, w, h, bytes}，见 screen-link.md 相册那节）。**许可位：只在 ack.protocols 报 ≥5 时发**——App 的 EventPayload.kind 是 kotlinx 严格枚举，老 App 收到 decode 失败 = close(\"bad contract\") 整条断链，屏侧已实装此闸"
         },
         "event_id": { "type": "string", "maxLength": 39, "description": "全局唯一，不是进程内唯一：展示端的去重环形缓冲跨重连不清空，所以发送方每次启动带一个唯一前缀（App 用 evt-<boot>-<n>，屏用 scr-<boot>-<n>）。≤39 字符是屏侧 EVENT_ID_MAX 减一，超了会被截断成两个 id 共用一段。展示端 ack 时回填，App 据此判断哪些事件展示端没收到" },
         "payload": { "type": "object", "description": "kind 相关的负载，见下方各 kind 定义" },

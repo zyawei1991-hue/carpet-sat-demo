@@ -10081,10 +10081,10 @@ index 0000000..8bec4d4
 +#endif
 diff --git a/esp32/components/muse/carpet/carpet_link.c b/esp32/components/muse/carpet/carpet_link.c
 new file mode 100644
-index 0000000..b76278f
+index 0000000..5922675
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_link.c
-@@ -0,0 +1,1817 @@
+@@ -0,0 +1,1865 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -10184,6 +10184,12 @@ index 0000000..b76278f
 + * briefly stale value only costs one frame of the page. */
 +static volatile bool s_linked;
 +static volatile int s_negotiated;
++/* photo_saved 事件许可位（只链路任务读写）：对面的 ack.protocols 报了 ≥5 才为 true ——
++ * App 的 EventPayload.kind 是 kotlinx 严格枚举，老枚举收到 photo_saved 是整条连接
++ * close("bad contract")，不是丢一条。许可判断在 on_ack，清零在 on_disconnected。
++ * 台架 >phototest 走同一条路但串口那行 @photo event=… 照出（印在 carpet_photo.c，
++ * 不看闸）；只有**上线**这一半被闸挡住 —— 没申报 5 时 App 侧少一条实证，照片不受影响。 */
++static volatile bool s_photo_event_cap;
 +static TaskHandle_t s_gate;
 +
 +/* 最新一帧 state 的**副本**：组件在回调返回后就把那棵原树释放了。
@@ -11128,6 +11134,7 @@ index 0000000..b76278f
 +{
 +    const cJSON *p = cJSON_GetObjectItemCaseSensitive(ack, "protocols");
 +    int says4 = 0;
++    int says5 = 0;
 +    char plist[40];
 +    size_t pn = 0;
 +    plist[0] = '\0';
@@ -11136,6 +11143,7 @@ index 0000000..b76278f
 +        cJSON_ArrayForEach(it, p) {
 +            if (!cJSON_IsNumber(it)) continue;
 +            if (it->valueint >= 4) says4 = 1;
++            if (it->valueint >= 5) says5 = 1;
 +            int w = snprintf(plist + pn, sizeof(plist) - pn, "%s%d", pn ? "," : "", it->valueint);
 +            if (w < 0 || (size_t)w >= sizeof(plist) - pn) break;
 +            pn += (size_t)w;
@@ -11144,6 +11152,14 @@ index 0000000..b76278f
 +    /* 这一行**无条件打**，开/不开都留证据。`v` 仍然印出来，但它是"键不存在"的兜底 1，
 +     * 不是判据 —— 印它是为了让下一个人一眼看出"这个字段没上线"，别再去拿它当许可。 */
 +    bool open = says4;
++    /* photo_saved 的许可位跟着这里记（见 s_photo_event_cap）：同一张 ack 表，
++     * 报了 ≥5 才说明对面的 EventKind 枚举里有 photo_saved 这个值。 */
++    if (says5) {
++        s_photo_event_cap = true;
++        ESP_LOGI(TAG, "对面申报 5：photo_saved 事件许可位开");
++    } else {
++        s_photo_event_cap = false;
++    }
 +    ESP_LOGI(TAG, "ack：protocols=[%s]（envelope v=%d，契约规定它不上线，不作判据）⇒ 上行%s",
 +             plist[0] ? plist : "没报", v, open ? "开" : "不开");
 +    if (open) {
@@ -11158,6 +11174,8 @@ index 0000000..b76278f
 +{
 +    s_linked = false;
 +    s_negotiated = 0;
++    /* 许可位跟着连接走：重连后新 ack 会重新喂，断线期间不该有任何事件出去。 */
++    s_photo_event_cap = false;
 +    /* 半截语音留着，重连之后新答句一开口就会撞上旧缓冲（seq 从 0 起，旧那段还没放完）。
 +     * 文字那句不清：断线时念到一半的那句本来就该继续念完。 */
 +    carpet_audio_abort("链路断了");
@@ -11752,6 +11770,36 @@ index 0000000..b76278f
 +    fflush(stdout);
 +}
 +
++/* 相册收齐的上行实证（口径见 carpet_link.h 那段账）。payload 的所有权交给组件
++ * （组帧失败/没连线它自己 delete）。kind="photo_saved" 走现有 t=event 通道。
++ * **闸在 s_photo_event_cap**：对面 ack.protocols 没报 ≥5 时一条都不发、只留一行日志 ——
++ * 发给老枚举 App 的代价不是丢一条事件，是整条链路 close("bad contract")。 */
++void carpet_link_photo_saved(const char *album, bool ok, uint16_t w, uint16_t h, size_t bytes)
++{
++    if (!s_photo_event_cap) {
++        ESP_LOGI(TAG, "photo_saved 不发：对面没申报 5（photo_saved 许可位关）album=%s ok=%d %ux%u %u 字节",
++                 album ? album : "", (int)ok, w, h, (unsigned)bytes);
++        return;
++    }
++    cJSON *payload = cJSON_CreateObject();
++    if (!payload) return;
++    cJSON_AddStringToObject(payload, "album_id", album ? album : "");
++    cJSON_AddBoolToObject(payload, "ok", ok);
++    cJSON_AddNumberToObject(payload, "w", w);
++    cJSON_AddNumberToObject(payload, "h", h);
++    cJSON_AddNumberToObject(payload, "bytes", (double)bytes);
++    esp_err_t err = screen_link_send_event("photo_saved", payload, 30000);
++    if (err == ESP_OK) {
++        ESP_LOGI(TAG, "photo_saved 已上线：album=%s ok=%d %ux%u %u 字节",
++                 album ? album : "", (int)ok, w, h, (unsigned)bytes);
++    } else {
++        /* 没连线/发送失败：台架下只看串口这行，真链路上 App 侧会少一条实证 ——
++         * 照片本身不受影响（这条是遥测，不是收图的必要条件）。 */
++        ESP_LOGW(TAG, "photo_saved 没发出去（%s）：album=%s ok=%d %ux%u %u 字节",
++                 esp_err_to_name(err), album ? album : "", (int)ok, w, h, (unsigned)bytes);
++    }
++}
++
 +void carpet_link_bench_nav_off(void)
 +{
 +    if (!s_lock) return;
@@ -11904,10 +11952,10 @@ index 0000000..b76278f
 +#endif /* CONFIG_MUSE_CARPET_CARDS */
 diff --git a/esp32/components/muse/carpet/carpet_link.h b/esp32/components/muse/carpet/carpet_link.h
 new file mode 100644
-index 0000000..d8053ab
+index 0000000..abcf3dd
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_link.h
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,250 @@
 +/*
 + * 车联（Screen-Link）在 Muse 里的启动闸门与状态存放。
 + *
@@ -12138,16 +12186,32 @@ index 0000000..d8053ab
 + * 验 audio_volume handler 全链；出声/静音配合 >audio <秒> 的 @audio cfg vol= 回读。 */
 +void carpet_link_bench_command(const char *cmd, const char *args_json);
 +
++/*
++ * 相册收齐的上行实证（协同单 §8：App 只能证明自己写进了发送通道，这条把"屏真的收齐了"
++ * 钉成一句）。挂在**现有 t=event 通道**里，kind="photo_saved"，payload
++ * {album_id, ok, w, h, bytes} —— 不加新 t、不加契约档位。
++ * **许可位 = ack.protocols 报 ≥5**（s_photo_event_cap，on_ack 里喂）：App 侧
++ * EventPayload.kind 是 kotlinx 严格枚举，decode 失败 = `close("bad contract")`
++ * （ScreenLinkServer.kt:132 实核 —— COORD §8「老 App 收到只丢这一条」的原判**不成立**，
++ * 实情是整条链路被关掉、屏走 1s/2s/5s/10s/30s 退避重连，每推一张照片断一次）。
++ * photo_saved 要和 App 的 EventKind 补值**同一版上线**（CONTRACT_VERSION 升 5），
++ * 所以屏只在对面申报 5 时才发 —— 与 mic_chunk 的 v4 闸同一个形状：App 先发版，屏侧安全默认不发。
++ * ok=true = 组帧齐且 SOF 扫描拿到宽高（屏侧"解码成功"的最近代理：真解码在 UI 渲染时才做）；
++ * ok=false = 组帧齐但 JPEG 结构坏了。App 拿它把「已推过去」和「屏画出来了」钉成一句实证。
++ * 在链路任务里调（photo 拼装就在那条线上）；没连线/对面没申报 5 时只记日志，照片不受影响。
++ */
++void carpet_link_photo_saved(const char *album, bool ok, uint16_t w, uint16_t h, size_t bytes);
++
 +/* 台架：>navtest 造 state.nav + 三帧 nav_shape，走真实 on_state/on_command（带 nojump 就不代跳页，
 + * 专称屏自己发现路线自动跳导航页）；>nav off 造 nav=null。 */
 +void carpet_link_bench_nav(bool explicit_jump);
 +void carpet_link_bench_nav_off(void);
 diff --git a/esp32/components/muse/carpet/carpet_mic.c b/esp32/components/muse/carpet/carpet_mic.c
 new file mode 100644
-index 0000000..3f74eaf
+index 0000000..f1966e3
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_mic.c
-@@ -0,0 +1,542 @@
+@@ -0,0 +1,592 @@
 +/*
 + * 契约 v4 上行「对着屏说话」的屏侧那半：攒段 → 组帧 → 发。
 + *
@@ -12161,6 +12225,7 @@ index 0000000..3f74eaf
 +#include <math.h>
 +#include <stdio.h>
 +#include <string.h>
++#include <sys/time.h>
 +
 +#include "cJSON.h"
 +#include "esp_heap_caps.h"
@@ -12223,6 +12288,9 @@ index 0000000..3f74eaf
 +    size_t bytes;
 +    char turn[MIC_TURN_MAX];
 +    uint32_t blocks;
++    bool has_stop;                    /* 收口标记有效（见 carpet_mic_mark_stop） */
++    char stop_by[12];                 /* vad_timeout / release / capped */
++    int64_t spoke_end_ms;             /* 收口决策点的 epoch 毫秒 */
 +} send_job_t;
 +
 +/* ---------------- 状态 ---------------- */
@@ -12247,6 +12315,12 @@ index 0000000..3f74eaf
 +static char s_turn[MIC_TURN_MAX];
 +static uint32_t s_boot_tag;
 +static uint32_t s_turn_n;
++
++/* 收口标记（§7.4）：采集任务在决策点 mark，同任务的 end() 取走进 job。
++ * 都在采集任务上下文里一写一读，不配锁。 */
++static char s_stop_by[12];
++static int64_t s_stop_epoch_ms;
++static bool s_stop_marked;
 +
 +/* 只给串口回读用，所以不配锁：全是"最后一次是多少"那种数，读错了不改行为。 */
 +static uint32_t s_turns;              /* 交进发送队列的段数 */
@@ -12496,6 +12570,9 @@ index 0000000..3f74eaf
 +    s_last_err[0] = '\0';
 +    snprintf(s_turn, sizeof(s_turn), "m-%06lx-%lu", (unsigned long)(s_boot_tag & 0xffffffUL),
 +             (unsigned long)(++s_turn_n));
++    s_stop_marked = false;
++    s_stop_by[0] = '\0';
++    s_stop_epoch_ms = 0;
 +    return true;
 +}
 +
@@ -12530,6 +12607,17 @@ index 0000000..3f74eaf
 +    return s_cur >= 0 && s_seg[s_cur].len >= MIC_MAX_BYTES;
 +}
 +
++void carpet_mic_mark_stop(const char *stop_by)
++{
++    if (s_cur < 0 || !stop_by || !stop_by[0]) return;
++    struct timeval tv;
++    gettimeofday(&tv, NULL);
++    int64_t ms = (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
++    strlcpy(s_stop_by, stop_by, sizeof(s_stop_by));
++    s_stop_epoch_ms = ms;
++    s_stop_marked = true;
++}
++
 +void carpet_mic_end(bool send)
 +{
 +    if (s_cur < 0) return;
@@ -12539,11 +12627,20 @@ index 0000000..3f74eaf
 +    if (!send || bytes == 0) {
 +        sg->busy = false;                             /* 太短或作废：立刻还回去 */
 +        s_cur = -1;
++        s_stop_marked = false;
 +        return;
 +    }
 +    send_job_t job = { .idx = s_cur, .bytes = bytes, .turn = { 0 } };
 +    job.blocks = (uint32_t)((bytes + MIC_BLOCK - 1) / MIC_BLOCK);
 +    strlcpy(job.turn, s_turn, sizeof(job.turn));
++    /* 墙钟没同步上（SNTP 还没到，time() 在 2024 前）就不带键 —— App 按现状口径走，
++     * 不装假数据（和钟面回落 "--:--" 同一条红线）。 */
++    job.has_stop = s_stop_marked && s_stop_epoch_ms > (int64_t)1704067200 * 1000;
++    if (job.has_stop) {
++        strlcpy(job.stop_by, s_stop_by, sizeof(job.stop_by));
++        job.spoke_end_ms = s_stop_epoch_ms;
++    }
++    s_stop_marked = false;
 +    s_last_peak = s_cur_peak;
 +    s_cur = -1;                                       /* 这只归发送任务，busy 先留着 */
 +    s_turns++;
@@ -12560,7 +12657,8 @@ index 0000000..3f74eaf
 + * （它在非法 cmd、组帧失败、发不完这些路上都已经把 args 释放掉了）。
 + * 返回 false = 这一帧没上线。 */
 +static bool send_block(const char *turn, uint32_t seq, size_t seg_bytes, size_t n,
-+                       const uint8_t *pcm, char *b64, size_t b64_cap)
++                       const uint8_t *pcm, char *b64, size_t b64_cap,
++                       const send_job_t *job)
 +{
 +    size_t olen = 0;
 +    if (mbedtls_base64_encode((unsigned char *)b64, b64_cap, &olen, pcm, n) != 0
@@ -12579,6 +12677,12 @@ index 0000000..3f74eaf
 +    cJSON_AddNumberToObject(args, "total", (double)seg_bytes);
 +    cJSON_AddNumberToObject(args, "rate", MIC_RATE);
 +    cJSON_AddStringToObject(args, "b64", b64);
++    /* 收口两键（协同单 §7.4）：只挂**最后一块**，可选键 —— 老后台 App 多收两个键只会忽略，
++     * 新 App 的 TurnTrace 靠它出 TTFS/TTFA。加性修订：不动下行、不加档位。 */
++    if (job && job->has_stop && seq + 1 == job->blocks) {
++        cJSON_AddNumberToObject(args, "spoke_end_ts", (double)job->spoke_end_ms);
++        cJSON_AddStringToObject(args, "stop_by", job->stop_by);
++    }
 +    if (screen_link_send_command("mic_chunk", args) != ESP_OK) {
 +        if (!s_last_err[0]) strlcpy(s_last_err, "帧没发出去", sizeof(s_last_err));
 +        return false;
@@ -12603,10 +12707,17 @@ index 0000000..3f74eaf
 +        int64_t t0 = esp_timer_get_time();
 +        bool ok = b64 != NULL;
 +
++        /* 收口标记一行，发送前后都在（台架没连线也看得见）：mark 的时刻/类型对不对，
++         * 串口一行就有答案，不必等 App 在线。 */
++        if (job.has_stop) {
++            printf("@mic spoke_end turn=%s stop_by=%s ts=%lld\n",
++                   job.turn, job.stop_by, (long long)job.spoke_end_ms);
++            fflush(stdout);
++        }
 +        for (uint32_t blk = 0; ok && blk < job.blocks; blk++) {
 +            size_t off = (size_t)blk * MIC_BLOCK;
 +            size_t n = job.bytes - off < (size_t)MIC_BLOCK ? job.bytes - off : (size_t)MIC_BLOCK;
-+            ok = send_block(job.turn, blk, job.bytes, n, sg->buf + off, b64, MIC_B64_BYTES);
++            ok = send_block(job.turn, blk, job.bytes, n, sg->buf + off, b64, MIC_B64_BYTES, &job);
 +            if (ok) {
 +                sent++;
 +                s_frames_ok++;
@@ -12687,15 +12798,18 @@ index 0000000..3f74eaf
 +        carpet_mic_feed(chunk, n);
 +        done += n;
 +    }
++    /* 台架也走真收口姿势（release）：end(true) 的 job 里就有 spoke_end_ts/stop_by，
++     * 没连线也能在串口称"最后一块的 args 长什么样"（sender_task 那行 @mic spoke_end）。 */
++    carpet_mic_mark_stop("release");
 +    carpet_mic_end(true);
-+    printf("@mictest 造了 %d 秒并交进发送队列（>mic 看发了几帧）\n", seconds);
++    printf("@mictest 造了 %d 秒并交进发送队列（>mic 看发了几帧；@mic spoke_end 行 = 收口两键已挂）\n", seconds);
 +}
 diff --git a/esp32/components/muse/carpet/carpet_mic.h b/esp32/components/muse/carpet/carpet_mic.h
 new file mode 100644
-index 0000000..b53938a
+index 0000000..117a9b7
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_mic.h
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,135 @@
 +/*
 + * 契约 v4 的上行：「对着屏说话」。
 + *
@@ -12794,6 +12908,14 @@ index 0000000..b53938a
 +/* 这一段撞没撞到 8 秒上限。采集循环每圈问一次，到点自己停 —— 而不是把多出来的
 + * 声音交进来再从这里丢掉（那样屏上念的"录了几秒"和真送出去的对不上）。 */
 +bool carpet_mic_full(void);
++
++/* 收口标记（协同单 §7.4，App 侧 TurnTrace.asrDone 等的就是这一格）：
++ * 采集循环在**收口决策点**调 —— 免按键判停处传 "vad_timeout"、按住松手处传 "release"、
++ * 撞 8 秒上限传 "capped"。mark 记下当时墙钟（epoch ms），end(true) 组发送任务时把它
++ * 带在**最后一块** mic_chunk 的 args 里（spoke_end_ts / stop_by，可选键）。
++ * 墙钟没同步上（SNTP 未到、time() 还在 2024 前）就不带键 —— App 按现状口径走，不装假数据。
++ * 只在采集任务里调；没在采集中的调用是空操作。 */
++void carpet_mic_mark_stop(const char *stop_by);
 +
 +/* 松手。send=true 就把这一段交给发送任务；false（太短、被判不可用）直接扔。
 + * 段缓冲什么时候还回来由发送任务说了算，这里不等它。 */
@@ -16034,10 +16156,10 @@ index 0000000..42323a6
 +#endif /* CONFIG_MUSE_CARPET_CARDS */
 diff --git a/esp32/components/muse/carpet/carpet_photo.c b/esp32/components/muse/carpet/carpet_photo.c
 new file mode 100644
-index 0000000..4d6726d
+index 0000000..5ef73dc
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_photo.c
-@@ -0,0 +1,429 @@
+@@ -0,0 +1,465 @@
 +/*
 + * 契约的相册通道（见 carpet_photo.h 头上那段账）。形状照抄 carpet_audio：
 + * 链路任务收帧 → 校验 → base64 解码 → 拼装 → 收齐进环；LVGL 任务只借字节。
@@ -16061,6 +16183,7 @@ index 0000000..4d6726d
 +#include "freertos/task.h"
 +#include "mbedtls/base64.h"
 +
++#include "carpet_link.h"
 +#include "carpet_page.h"
 +
 +static const char *TAG = "carpet_photo";
@@ -16099,6 +16222,26 @@ index 0000000..4d6726d
 + * 旧字节挂这里；UI 换源（photo_show 的 set_src）后 carpet_photo_commit 放掉。
 + * 上一张没 commit 前又来一张同 id：宁丢不冒 —— 免得把 UI 还指着的那张放掉。 */
 +static uint8_t *s_zombie;
++
++/* 收齐待报（协同单 §8 的上行实证）：store_locked 在锁内只记下这一格，锁外的
++ * carpet_photo_on_chunk 统一发 —— send 走 ws 回调任务的 socket，不能压着照片锁做。 */
++static struct {
++    bool pending;
++    char album[40];
++    bool ok;
++    uint16_t w, h;
++    size_t bytes;
++} s_report;
++
++static void report_stage(const slot_t *sl)
++{
++    /* SOF 扫描是纯字节解析，锁内做掉；"解码成功"的最近代理 —— 真解码在 UI 渲染时才做，
++     * 宽高拿不到的坏图在这里就 ok=false 报出去（§8：失败原因必须可分辨）。 */
++    s_report.pending = true;
++    snprintf(s_report.album, sizeof s_report.album, "%s", sl->album);
++    s_report.bytes = sl->size;
++    s_report.ok = carpet_photo_jpeg_size(sl->buf, sl->size, &s_report.w, &s_report.h);
++}
 +
 +static void reset_asm_locked(void)
 +{
@@ -16145,6 +16288,7 @@ index 0000000..4d6726d
 +            sl->gen = ++s_gen;
 +            s_asm.buf = NULL;   /* 过户了，reset 不许再 free */
 +            s_photos++;
++            report_stage(sl);
 +            printf("@photo 收齐 album=%s %u 字节（环里第 %u 张，同 id 替换原槽）\n",
 +                   sl->album, (unsigned)sl->size, (unsigned)s_photos);
 +            fflush(stdout);
@@ -16174,6 +16318,7 @@ index 0000000..4d6726d
 +    sl->pinned = false;
 +    s_asm.buf = NULL;   /* 过户了，reset 不许再 free */
 +    s_photos++;
++    report_stage(sl);
 +    printf("@photo 收齐 album=%s %u 字节（环里第 %u 张）\n",
 +           sl->album, (unsigned)sl->size, (unsigned)s_photos);
 +    fflush(stdout);
@@ -16256,6 +16401,19 @@ index 0000000..4d6726d
 +    bool complete = s_asm.wrote >= s_asm.cap;
 +    if (complete) store_locked();
 +    xSemaphoreGive(s_lock);
++    /* 收齐的实证这一刻才发（锁外）：photo_saved 走现有 t=event 通道。
++     * 单链路任务串行收帧，pending 不会打架；**上线与否看 carpet_link 的许可位**
++     * （对面 ack.protocols 报 ≥5 才发，老枚举 App 收到这条是整条链路 close）——
++     * 串口这行 @photo event=… 照出，台架没连线也能称拼装+SOF 扫描这一段。 */
++    if (s_report.pending) {
++        s_report.pending = false;
++        carpet_link_photo_saved(s_report.album, s_report.ok, s_report.w, s_report.h,
++                                s_report.bytes);
++        printf("@photo event=photo_saved album=%s ok=%d %ux%u %u 字节\n",
++               s_report.album, (int)s_report.ok, s_report.w, s_report.h,
++               (unsigned)s_report.bytes);
++        fflush(stdout);
++    }
 +    return true;
 +}
 +
@@ -19832,7 +19990,7 @@ index a671bbc..9ab9a1e 100644
  void muse_ui_bench_demo(bool enabled);
  #endif
 diff --git a/esp32/components/muse/muse_voice.c b/esp32/components/muse/muse_voice.c
-index 000104e..785e5f3 100644
+index 000104e..6d04927 100644
 --- a/esp32/components/muse/muse_voice.c
 +++ b/esp32/components/muse/muse_voice.c
 @@ -38,6 +38,12 @@
@@ -19881,7 +20039,7 @@ index 000104e..785e5f3 100644
  }
  
  /* Consume through the requested edge, leaving later edges for the next
-@@ -414,6 +428,262 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
+@@ -414,6 +428,272 @@ static bool record(bool barge_in, size_t *held, char *why, size_t cap)
  
  static void go_idle(const char *caption);
  
@@ -20071,8 +20229,10 @@ index 000104e..785e5f3 100644
 +    size_t limit = carpet_mic_limit_frames();
 +    size_t stop_at = limit;
 +    bool released = false;
++    bool read_fail = false;
 +    while (n + MUSE_AUDIO_CHUNK <= stop_at) {
 +        if (muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK) != ESP_OK) {
++            read_fail = true;
 +            break;
 +        }
 +        muse_state_set_level(muse_audio_level(s_chunk, MUSE_AUDIO_CHUNK));
@@ -20113,8 +20273,12 @@ index 000104e..785e5f3 100644
 +        /* 采集比实时慢 60~80 毫秒，人在最后一个字上就松了手，所以松手之后再补一小截。
 +         * 和 record() 同一个数，两边念出来的"录了多久"才对得上。
 +         * 免按键那条也认按下：开车时想提前把这句发出去，按一下就行，不用等那 700 毫秒。 */
-+        if (!released && (got_event(MUSE_PTT_UP) || end_now)) {
++        bool ptt_up = got_event(MUSE_PTT_UP);
++        if (!released && (ptt_up || end_now)) {
 +            released = true;
++            /* 收口两键（协同单 §7.4）：松手优先于判停 —— 免按键模式提前按键收口，
++             * App 那边要分"判早了"还是"人自己收的"，stop_by 就是干这个的。 */
++            carpet_mic_mark_stop(ptt_up ? "release" : "vad_timeout");
 +            stop_at = n + TAIL_FRAMES < limit ? n + TAIL_FRAMES : limit;
 +        }
 +    }
@@ -20128,6 +20292,10 @@ index 000104e..785e5f3 100644
 +        go_idle(hands_free ? "没听清，再说一次" : "按住说话，松开发出去");
 +        return;
 +    }
++    /* 兜底收口：循环跑满（没松手、没判停）= 撞 8 秒上限。判停/松手那两处 mark 过的
++     * 不进来（released=true）。读帧失败 break 的那种异常退出也不 mark —— job 没带键，
++     * App 按现状口径走。 */
++    if (!released && !read_fail) carpet_mic_mark_stop("capped");
 +    carpet_mic_end(true);
 +#if CONFIG_MUSE_CARPET_CARDS && CONFIG_MUSE_CARPET_CHAT_WINDOW
 +    s_turn_sent = true;
@@ -20144,7 +20312,7 @@ index 000104e..785e5f3 100644
  /*
   * Plays Hatch's reply as it arrives, with its text as the caption. Returns
   * true if interrupted by a new press. *delivered: the VM has the note.
-@@ -533,7 +803,12 @@ static const char *not_ready_reason(void)
+@@ -533,7 +813,12 @@ static const char *not_ready_reason(void)
      muse_hatch_status_t st;
      muse_hatch_status(&st);
      switch (st.state) {
@@ -20157,7 +20325,7 @@ index 000104e..785e5f3 100644
      case MUSE_HATCH_OFFLINE: return "NO WI-FI";
      default: return "CAN'T REACH MUSE";
      }
-@@ -897,8 +1172,17 @@ static bool can_record(void)
+@@ -897,8 +1182,17 @@ static bool can_record(void)
      muse_hatch_status_t st;
      muse_hatch_status(&st);
      if (st.state == MUSE_HATCH_NOT_SET) {
@@ -20175,7 +20343,7 @@ index 000104e..785e5f3 100644
      }
      if ((!ready || s_held_count) && s_held_count >= HELD_MAX) {
          go_idle("NOTES STILL WAITING TO SEND");
-@@ -1163,6 +1447,51 @@ static void voice_task(void *arg)
+@@ -1163,6 +1457,51 @@ static void voice_task(void *arg)
      bool pending_down = false;
      muse_audio_selftest();
      for (;;) {
@@ -20227,7 +20395,7 @@ index 000104e..785e5f3 100644
          bool wake = false;
          if (!pending_down) {
              muse_input_event_t ev;
-@@ -1189,6 +1518,9 @@ static void voice_task(void *arg)
+@@ -1189,6 +1528,9 @@ static void voice_task(void *arg)
               * between beacons as xiaozhi's idle does; a press wakes it fully. */
              muse_wifi_power(rest ? MUSE_WIFI_REST : battery ? MUSE_WIFI_DOZE : MUSE_WIFI_FULL);
              if (rest) {
@@ -20237,7 +20405,7 @@ index 000104e..785e5f3 100644
                  /* Wait for waking, USB power or a bench request without
                   * polling (the timeout is only a backstop, or a look for
                   * Wi-Fi to send saved notes), so the CPU can stay asleep. */
-@@ -1216,7 +1548,148 @@ static void voice_task(void *arg)
+@@ -1216,7 +1558,148 @@ static void voice_task(void *arg)
                  pre_reset();
              }
              /* The 20 ms read paces this loop. */
@@ -20387,7 +20555,7 @@ index 000104e..785e5f3 100644
              if (xQueueReceive(s_queue, &ev, 0) != pdTRUE) {
                  continue;
              }
-@@ -1255,6 +1728,19 @@ static void voice_task(void *arg)
+@@ -1255,6 +1738,19 @@ static void voice_task(void *arg)
          }
  #endif
          muse_input_clear_call_pending(s_press_mark);
@@ -20407,7 +20575,7 @@ index 000104e..785e5f3 100644
          if (!can_record()) {
              pending_down = false;
              continue;
-@@ -1301,7 +1787,11 @@ esp_err_t muse_voice_start(QueueHandle_t queue)
+@@ -1301,7 +1797,11 @@ esp_err_t muse_voice_start(QueueHandle_t queue)
          muse_state_set_caption("AUDIO INIT FAILED");
          return ESP_FAIL;
      }
@@ -20420,7 +20588,7 @@ index 000104e..785e5f3 100644
      if (xTaskCreatePinnedToCoreWithCaps(voice_task, "muse_voice", 6144, NULL, 6, NULL, MUSE_AUDIO_CORE,
                                          MUSE_BIG_CAPS) != pdPASS) {
          /* Without the task nothing would ever rest the codecs, which
-@@ -1343,6 +1833,18 @@ void muse_voice_request_mp3test(void)
+@@ -1343,6 +1843,18 @@ void muse_voice_request_mp3test(void)
      muse_state_nudge();
  }
  
