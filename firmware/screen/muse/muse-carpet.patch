@@ -10081,10 +10081,10 @@ index 0000000..8bec4d4
 +#endif
 diff --git a/esp32/components/muse/carpet/carpet_link.c b/esp32/components/muse/carpet/carpet_link.c
 new file mode 100644
-index 0000000..5922675
+index 0000000..6b2f75d
 --- /dev/null
 +++ b/esp32/components/muse/carpet/carpet_link.c
-@@ -0,0 +1,1865 @@
+@@ -0,0 +1,1867 @@
 +/*
 + * Copyright (c) Meta Platforms, Inc. and affiliates.
 + *
@@ -10122,6 +10122,7 @@ index 0000000..5922675
 +#include "carpet/carpet_wake.h"
 +#include "carpet/carpet_page.h"
 +#include "driver/gpio.h"
++#include "esp_app_desc.h"
 +#include "esp_log.h"
 +#include "esp_heap_caps.h"
 +#include "esp_netif_sntp.h"
@@ -11357,7 +11358,8 @@ index 0000000..5922675
 +    screen_link_cfg_t cfg = {
 +        .url = s_url,
 +        .screen_id = CONFIG_SCREEN_LINK_ID,
-+        .fw = CONFIG_SCREEN_LINK_FW,
++        /* 版本单一来源：esp_app_desc（跟随 version.txt），不再用独立 Kconfig 串防漂移 */
++        .fw = esp_app_get_description()->version,
 +        .dock_type = CONFIG_SCREEN_LINK_DOCK_TYPE,
 +        .read_battery_mv = NULL,   /* 底座还没上板：帧里不带这一项 */
 +        .screen_w = gw,
@@ -20623,7 +20625,7 @@ index 5fecf46..54243b4 100644
  
 diff --git a/esp32/devices/sdkconfig.carpet b/esp32/devices/sdkconfig.carpet
 new file mode 100644
-index 0000000..fa53c9f
+index 0000000..cf73d65
 --- /dev/null
 +++ b/esp32/devices/sdkconfig.carpet
 @@ -0,0 +1,99 @@
@@ -20677,7 +20679,7 @@ index 0000000..fa53c9f
 +CONFIG_SCREEN_LINK_URL="ws://192.168.43.1:8443"
 +# 必须和 App 白名单里那条一致，不在白名单 App 直接 close(1000, "unknown screen")。
 +CONFIG_SCREEN_LINK_ID="WS175B-A3F7"
-+CONFIG_SCREEN_LINK_FW="muse-0.1.0"
++CONFIG_SCREEN_LINK_FW="v0.1.0"
 +CONFIG_SCREEN_LINK_DOCK_TYPE="desk_stand"
 +
 +# ── 唤醒词（免按键对着屏说话）─────────────────────────────────────────────
