@@ -32,6 +32,23 @@ class ChatSendRouterTest {
     }
 
     @Test
+    fun `照片词与消息词同句时照片优先不被拆成预设`() {
+        // 新机2 复核建议③（台账 reczz28dbAZs6PIy）：钉死现有行为——
+        // 一句里同时有"看/发照片"和"发条消息"时，照片词先判、整句走照片门，
+        // 绝不能把其中的"发条消息"拆出来当预设正文发走（否则照片没推、倒发了文字）。
+        // 注意每句都真的同时含两类词，否则测不到交叉优先。
+        listOf(
+            "给它看张照片，再发条消息：报平安",
+            "先发消息：报平安，再发张照片给它",
+            "给它看照片也发条消息说明天到",
+        ).forEach { input ->
+            val r = ChatSendRouter.classify(input)
+            assertEquals(ChatSendIntent.Photo, r.intent, "「$input」照片词优先，应整体走照片门")
+            assertEquals("", r.payload, "「$input」不得把消息词拆成预设正文")
+        }
+    }
+
+    @Test
     fun `普通问句与空串照旧走AI`() {
         listOf("有信号吗", "卫星什么时候来", "车在哪", "", "   ", "今天天气怎么样").forEach { input ->
             assertEquals(ChatSendIntent.Ask, ChatSendRouter.classify(input).intent, "「$input」应走 AI 问答")
