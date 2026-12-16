@@ -9,6 +9,8 @@ import com.carpet.satdemo.app.VoiceFace
 import com.carpet.satdemo.app.VoiceTone
 import com.carpet.satdemo.app.ui.Scene
 import com.carpet.satdemo.app.ui.ScreenDialogLine
+import com.carpet.satdemo.app.ui.ChatSendIntent
+import com.carpet.satdemo.app.ui.ChatSendRouter
 import com.carpet.satdemo.core.ai.AiEndpoint
 import com.carpet.satdemo.core.ai.PermissionTier
 import com.carpet.satdemo.core.ai.Turn
@@ -166,6 +168,37 @@ class HomeViewModel(private val app: AppRuntime) : ViewModel() {
         // 英语陪练（12-05 场景表 #11）：开关开着的那几轮打进 TurnScene.english ——
         // 人格/历史道跟着换，页面归属还是「它」卡（不是新页面，不动别的场景）
         app.askAi(text, scene = if (tutor) TurnScene.english else null)
+    }
+
+    /**
+     * 会话式消息发送（reczz28dbAZs6PIy，owner 12-16 批复 A 口径）：输入框的总出口。
+     *
+     * 先过意图路由：明确的"看照片/发条消息"就地走已有的发送门（[AppRuntime.setAlbumPick] /
+     * [AppRuntime.sendPreset]），不再错答成 AI；其余照旧 [ask]。发送链路一行没动 ——
+     * 这两个入口本来就会往同一条时间线记一条带状态徽标的气泡。
+     *
+     * 照片要系统 Picker，只能从 Composable 里 launch，所以以回调交给页面层；VM 只认结果
+     * （[onPickPhoto] 拿 uri 回填 [AppRuntime.setAlbumPick]），不持有 ActivityResult。
+     */
+    fun submit(text: String, tutor: Boolean = false, onPickPhoto: (() -> Unit)? = null): Boolean {
+        if (text.isBlank()) return false
+        val route = ChatSendRouter.classify(text)
+        return when (route.intent) {
+            ChatSendIntent.Preset -> {
+                app.sendPreset(route.payload)
+                // A 口径「发给谁」：登记回执走 snackbar + 工程日志，不新增状态档、不碰模型字段
+                app.say(ChatSendRouter.registerLine(app.petCalled(), route.payload))
+                true
+            }
+            ChatSendIntent.Photo -> {
+                if (onPickPhoto != null) onPickPhoto() else app.say("从这里选照片：去「我的 → 给它看你拍的照片」")
+                true
+            }
+            ChatSendIntent.Ask -> {
+                ask(text, tutor)
+                false
+            }
+        }
     }
 
     fun skillTitle(id: String?): String? = id?.let { app.skillTitle(it) }
