@@ -77,6 +77,7 @@ import com.carpet.satdemo.core.vehicle.XinyeReceipt
 import com.carpet.satdemo.core.vehicle.XinyeSendResult
 import com.carpet.satdemo.app.ui.Availability
 import com.carpet.satdemo.app.ui.Capability
+import com.carpet.satdemo.app.ui.ChatScheduleRouter
 import com.carpet.satdemo.app.ui.PrivacyTier
 import com.carpet.satdemo.app.ui.Scene
 import com.carpet.satdemo.app.ui.ScreenDialogLine
@@ -1506,9 +1507,30 @@ class AppRuntime(
         }
         location?.start()
         startAiLoop()
+        startScheduleLoop()
         // 端点存过、但网关换了口径或密钥过期：不点「试一次」就永远不报，首屏只写着"未接模型"。
         // 每次冷启动只自动试一次，**不为失败重试** —— 那会每十秒打一次网关
         if (!probedOnce) probeModel(quiet = true)
+    }
+
+    /**
+     * 定时发送的**进程内 1Hz 触发圈**（Q2）。core 的 1Hz 一行不改，这里另起一条 App 层
+     * 协程，和 [startAiLoop] 同构、同样随进程冻结而停——这正是 Q2 产品口径要如实说明的
+     * "定时只在 App 活着时准点"。[ChatDatabase] 单例在首次 tick 时才懒建，首屏无额外开销。
+     */
+    private var scheduleLoop: Job? = null
+
+    private fun startScheduleLoop() {
+        if (scheduleLoop != null) return
+        // 冷启动补判（Q2）：进程被杀期间到点的项，起来第一拍就按宽限窗分档处置；
+        // 不放在 delay 之后，否则刚起来那一秒的逾期会被多拖一拍
+        tickSchedules()
+        scheduleLoop = scope.launch {
+            while (true) {
+                delay(SCHEDULE_TICK_MS)
+                tickSchedules()
+            }
+        }
     }
 
     /** 这一进程里有没有自动试过端点。用户手动点「试一次」不受它限制 */
@@ -1593,6 +1615,61 @@ class AppRuntime(
                     turnId = "satmsg-" + out.id + "-" + out.atSec,
                 ),
             )
+        }
+    }
+
+    // ── 会话式·定时发送（reczz28dbAZs6PIy，owner 12-16 四项拍板 Q1-Q4）────────────────
+    /**
+     * 定时项仓储。**App 本地 Room**（Q1），core 一行不改。懒建：只在 startMonitors
+     * （冷启动补判）或 PetCard 的排定/清单动作第一次用到时才碰库，不拖慢 Application 装配。
+     */
+    private val scheduleStore: ScheduleStore by lazy { ScheduleStore(host) }
+
+    /** 定时清单随状态走：排定/取消/补发/到点触发后都重算，UI 不各自攒一份 */
+    private val _scheduleList = MutableStateFlow<List<ScheduledSend>>(emptyList())
+    val scheduleList: StateFlow<List<ScheduledSend>> = _scheduleList
+
+    private fun refreshScheduleList() {
+        _scheduleList.value = runCatching { scheduleStore.all() }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 排一条定时发送。到点由 [tickSchedules] 调 [sendPreset] 复用同一条发送门；
+     * 这里只落库 + 回一句话，绝不提前发、也不承诺"到点一定发"（Q2 产品口径）。
+     */
+    fun schedulePreset(text: String, dueAtMs: Long): String {
+        val id = scheduleStore.schedule(text, dueAtMs)
+        refreshScheduleList()
+        say(ChatScheduleRouter.scheduledLine(text, dueAtMs))
+        return id
+    }
+
+    fun cancelScheduled(id: String) {
+        if (scheduleStore.cancel(id)) {
+            refreshScheduleList()
+            say("这条定时已取消")
+        }
+    }
+
+    fun retryScheduled(id: String) {
+        if (scheduleStore.retryMissed(id)) {
+            refreshScheduleList()
+            say("好，到点重新发这条")
+        }
+    }
+
+    /**
+     * 1Hz 每一拍 / 冷启动各扫一次到点项。[ScheduleStore.tick] 用带条件的 UPDATE 保证
+     * 一条只触发一次（重复 tick 幂等）；真正触发时复用 [sendPreset]，并把短逾期的
+     * 真实原定时刻说清楚（Q3）——不伪装准点、不静默作废。
+     */
+    private fun tickSchedules() {
+        val fired = runCatching { scheduleStore.tick() }.getOrDefault(emptyList())
+        if (fired.isNotEmpty()) refreshScheduleList()
+        for ((item, delayed) in fired) {
+            sendPreset(item.text)
+            // Q3：≤5min 照发但要注明延迟补发；准点那拍不添这句
+            if (delayed) say(ChatScheduleRouter.lateNote(item.dueAtMs))
         }
     }
 
@@ -3741,6 +3818,9 @@ class AppRuntime(
 
         /** 两次自动重算的最小间隔（毫秒）。1 Hz 的拍里偏航会连着成立几十拍，没这个就会秒秒请求 */
         internal const val REPLAN_COOLDOWN_MS = 20_000L
+
+        /** 定时发送的进程内 1Hz 触发间隔（Q2） */
+        private const val SCHEDULE_TICK_MS = 1_000L
     }
 }
 

@@ -50,6 +50,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.carpet.satdemo.app.AppRuntime
+import com.carpet.satdemo.app.ScheduledSend
+import com.carpet.satdemo.app.ScheduleStatus
 import com.carpet.satdemo.app.PhotoOutcome
 import com.carpet.satdemo.app.PhotoReport
 import com.carpet.satdemo.app.ScreenVoice
@@ -105,7 +107,10 @@ fun HomeShell(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = 
         // ① 首页唯一的重心就是「它」：一张卡 = 它的脸（镜像圆）+ 和它说话。
         // 上一版"AI 助手"和"它"是两张卡，同一个存在被拆成工程概念和宠物概念各说各话；
         // 现在人格只有一个 —— AI 能力是它"会什么"，圆屏是它"在哪"，都归进这一张
-        PetCard(app, vm, status, ready.assistant, ready.dock, onManage = { vm.openDeviceCenter() })
+        PetCard(
+            app, vm, status, ready.assistant, ready.dock, ready.scheduled,
+            onManage = { vm.openDeviceCenter() },
+        )
         // ② 它之下是**当下上下文**：圆屏自己报上来的那一页，对应的卡提到卡片流最前面。
         // 屏在车辆页 = 车里有人正在看它，那一张就是现在最要紧的事
         val pinned = contextKey(status.screenPage)
@@ -238,12 +243,14 @@ private fun PetCard(
     st: DemoRuntime.Status,
     a: AssistantUiState,
     dock: DockUiState,
+    scheduled: List<ScheduledSend>,
     onManage: () -> Unit,
 ) {
     val reduce = LocalReduceMotion.current
     var draft by rememberSaveable { mutableStateOf("") }
     var configuring by rememberSaveable { mutableStateOf(false) }
     var historyOpen by rememberSaveable { mutableStateOf(false) }
+    var scheduleOpen by rememberSaveable { mutableStateOf(false) }
     // 英语陪练（12-05 场景表 #11）：开关开着时，这张卡上发的话走 TurnScene.english ——
     // 人格换成陪练、历史单独一条道；关掉就回到原来的守护问答，别的场景一字不动
     var tutorMode by rememberSaveable { mutableStateOf(false) }
@@ -382,13 +389,61 @@ private fun PetCard(
             // 真正发送仍走同一个 submitDraft 出口 —— 不绕过意图路由、不另起页面
             Chip("给它看张照片", selected = false) { draft = "给它看张照片" }
             Chip("发条报平安", selected = false) { draft = "给它发条消息：报平安" }
+            // 定时发送（reczz28dbAZs6PIy 第二批 Q1-Q4）：这颗 Chip 只把定时命令写进输入框，
+            // 真正排定仍走同一个 submitDraft 出口；清单在下面就地查看/取消，不另起页面。
+            Chip("定时发一条", selected = false) { draft = "明天9点发：报平安" }
             listOf("有信号吗", "卫星什么时候来", "额度还剩多少", "车在哪").forEach { q ->
                 Chip(q, selected = false) { vm.ask(q, tutorMode) }
             }
         }
 
+        // 定时清单：沿用 PetCard，不另起页。Pending 可取消，Missed 给"现在补发/取消"——
+        // 无静默作废（Q3）。产品口径那句如实写在清单里，别让用户以为是系统闹钟（Q2）。
+        if (scheduled.isNotEmpty() || scheduleOpen) {
+            GhostAction(if (scheduleOpen) "收起定时清单" else "查看定时清单（${scheduled.size}）") {
+                scheduleOpen = !scheduleOpen
+            }
+        }
+        AnimatedVisibility(visible = scheduleOpen, enter = Motion.expandIn(reduce), exit = Motion.expandOut(reduce)) {
+            Column(verticalArrangement = Arrangement.spacedBy(Grid.x8)) {
+                Text(ChatScheduleRouter.productNote, style = Type.Caption, color = Ink.TextLow)
+                if (scheduled.isEmpty()) {
+                    Text("还没有排定的消息：输入框里写「明天9点发：报平安」就能定时", style = Type.Caption, color = Ink.TextMid)
+                }
+                scheduled.forEach { item ->
+                    ScheduleRow(item, onCancel = { vm.cancelScheduled(item.id) }, onRetry = { vm.retryScheduled(item.id) })
+                }
+            }
+        }
+
         AnimatedVisibility(visible = configuring, enter = Motion.expandIn(reduce), exit = Motion.expandOut(reduce)) {
             VoiceSettingsBlock(vm, a)
+        }
+    }
+}
+
+/**
+ * 定时清单里的一行。状态话走 [ScheduledSend.statusLine] 单源（不在这里另拼"已送达"）；
+ * Missed 项把"现在补发/取消"两个动作摆出来由人决定 —— 隔久了意图可能变了，不自动发（Q3）。
+ */
+@Composable
+private fun ScheduleRow(item: ScheduledSend, onCancel: () -> Unit, onRetry: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            item.statusLine(),
+            style = Type.Body,
+            color = if (item.status == ScheduleStatus.Missed) Ink.Alert else Ink.TextMid,
+            modifier = Modifier.weight(1f),
+        )
+        if (item.status == ScheduleStatus.Missed) {
+            GhostAction(ChatScheduleRouter.missedActions.first) { onRetry() }
+        }
+        if (item.status == ScheduleStatus.Pending || item.status == ScheduleStatus.Missed) {
+            GhostAction(ChatScheduleRouter.missedActions.second) { onCancel() }
         }
     }
 }
