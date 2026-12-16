@@ -211,7 +211,7 @@ class ScreenOtaStore(
          * 边缘缓存（max-age=300）—— stable.json 改完头几分钟老内容可能还在，属已知口径。
          */
         const val DEFAULT_MANIFEST_URL =
-            "https://cdn.jsdmirror.com/gh/zyawei1991-hue/carpet-sat-demo@ota-test-pkgs/stable.json"
+            "https://muse-ota-pkg-pfx9xy3gfer.qoder.zone/ota/stable.json"
 
         /**
          * stable.json 五字段：latest / url / sha256 / size / notes。
