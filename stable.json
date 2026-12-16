@@ -1,7 +1,7 @@
 {
-  "latest": "1000.0.0",
-  "url": "https://cdn.jsdmirror.com/gh/zyawei1991-hue/carpet-sat-demo@ota-test-pkgs/muse-gadget-1000.0.0.bin",
-  "sha256": "2286f41df233d9edeafe83f3e6bb3a80832e3c8e2a6df39325454ecde62da805",
+  "latest": "v0.1.1",
+  "url": "https://muse-ota-pkg-pfx9xy3gfer.qoder.zone/ota/muse-gadget-v0.1.1.bin",
+  "sha256": "308cd79c4112c11e7fdf56b72749c5afe30958e9648749d76562c5b60fc5c757",
   "size": 4132864,
-  "notes": "OTA 一期联调测试包（与现固件同源，仅版本号提升）"
+  "notes": "OTA 一期联调测试包（v0.1.0 基线同源，仅版本号提升；含 mic 收口两键+photo_saved 许可位）"
 }
