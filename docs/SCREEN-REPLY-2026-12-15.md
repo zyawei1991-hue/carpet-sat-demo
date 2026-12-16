@@ -88,7 +88,11 @@
 
 ## G. 版本与分支
 
-- 屏侧版本：**999.0.0 不动**（OTA 联调前提：1000.0.0 测试包必须对屏保持"更高"，
-  bump 1001 会让 1000 包被版本门拒）。给 App 的版本口径 = 本轮 patch 的 commit SHA（见分支）。
-- 分支：`screen-mic-stop-20261215`（muse patch + protocol md/schema 两文件）。
-  **不动 main、不动 ota-test-pkgs、不动 1000.0.0 测试包与 hosting。**
+- **版本口径 12-16 已改**（原"999.0.0 不动"随 1000.0.0 包作废一起废止）：app 版本 =
+  `version.txt`，基线 **v0.1.0**、OTA 联调测试包 **v0.1.1**（parse_ver 认 v 前缀，过版本门免
+  force）；version.txt 已回退 v0.1.0（防后续本地构建误刷堵版本门）。给 App 的版本口径见
+  `SCREEN-OTA-FIELDTEST-2026-12-14.md` §1/§2（托管=Qoder Sites 国内域，已上线）。
+- 本轮 patch 的 commit：`screen-mic-stop-20261215` @ **d74e39c**（patch 51 节 verify + 协议
+  md/schema + 本答复文档）。
+- **不动 main、不动 1000.0.0 旧包口径**（ota-test-pkgs 分支已由 OTA 线换版 v0.1.1 @ 5eb3e3c，
+  仅留 jsDelivr 备用源）。
