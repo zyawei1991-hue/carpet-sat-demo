@@ -90,9 +90,15 @@ interface TurnDao {
     fun trim(beforeMs: Long)
 }
 
-@Database(entities = [TurnEntity::class], version = 1, exportSchema = false)
+/**
+ * v1→v2（reczz28dbAZs6PIy 定时发送 Q1）：加一张 [ScheduledSendEntity]，turns 表不碰。
+ * 迁移显式列出（[MIGRATION_1_2]），**不再靠重建**——那条 turns 台账是"一条不丢"叙事的
+ * 落点，结构升级不能把它清掉。更老的版本（1 以下）本仓库不存在，才落回重建兜底。
+ */
+@Database(entities = [TurnEntity::class, ScheduledSendEntity::class], version = 2, exportSchema = false)
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun turnDao(): TurnDao
+    abstract fun scheduleDao(): ScheduleSendDao
 
     companion object {
         /** 单例。台账只有一个写方（主 scope 的 ConversationLog），并发不构成问题 */
@@ -104,7 +110,8 @@ abstract class ChatDatabase : RoomDatabase() {
                 // ConversationLog 只从主 scope 动（见它的线程注释），写一条 <1ms，
                 // 同步写换"内存和库顺序天然一致"。不放开这个，Room 会在主线程上直接抛
                 .allowMainThreadQueries()
-                // 现阶段没有迁移故事：结构改了就重建。台账是记录不是资产，丢了可以重演
+                // 1→2 走显式迁移保住 turns；只有更老/无迁移路径才重建兜底
+                .addMigrations(MIGRATION_1_2)
                 .fallbackToDestructiveMigration()
                 .build()
                 .also { instance = it }

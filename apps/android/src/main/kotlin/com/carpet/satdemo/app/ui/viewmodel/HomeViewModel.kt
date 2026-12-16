@@ -3,12 +3,14 @@ package com.carpet.satdemo.app.ui.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.carpet.satdemo.app.AppRuntime
+import com.carpet.satdemo.app.ScheduledSend
 import com.carpet.satdemo.app.ScreenVoice
 import com.carpet.satdemo.app.VoiceEngine
 import com.carpet.satdemo.app.VoiceFace
 import com.carpet.satdemo.app.VoiceTone
 import com.carpet.satdemo.app.ui.Scene
 import com.carpet.satdemo.app.ui.ScreenDialogLine
+import com.carpet.satdemo.app.ui.ChatScheduleRouter
 import com.carpet.satdemo.app.ui.ChatSendIntent
 import com.carpet.satdemo.app.ui.ChatSendRouter
 import com.carpet.satdemo.core.ai.AiEndpoint
@@ -46,6 +48,8 @@ sealed interface HomeUiState {
         val cancelLine: String?,
         val assistant: AssistantUiState,
         val dock: DockUiState,
+        /** 会话式定时清单（Pending/Missed）。到点/取消/补发后由 AppRuntime 刷新 */
+        val scheduled: List<ScheduledSend> = emptyList(),
     ) : HomeUiState
 }
 
@@ -152,9 +156,12 @@ class HomeViewModel(private val app: AppRuntime) : ViewModel() {
     }
 
     val uiState: StateFlow<HomeUiState> =
-        combine(assistantFlow, cardFlow, dockFlow, app.cancelLine) { a, cards, dock, cancel ->
+        combine(assistantFlow, cardFlow, dockFlow, app.cancelLine, app.scheduleList) { a, cards, dock, cancel, scheduled ->
             // guardPinned 读的是守护服务在不在跑；status 汇进 dockFlow，服务一有动静这里就跟着重算
-            HomeUiState.Ready(cards.scene, cards.stream, cards.managed, cards.hidden, app.guardPinned, cancel, a, dock)
+            HomeUiState.Ready(
+                cards.scene, cards.stream, cards.managed, cards.hidden, app.guardPinned, cancel, a, dock,
+                scheduled = scheduled,
+            )
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState.Loading)
 
     private val micFlow = combine(app.listening, app.transcribing) { l, t -> l to t }
@@ -182,6 +189,13 @@ class HomeViewModel(private val app: AppRuntime) : ViewModel() {
      */
     fun submit(text: String, tutor: Boolean = false, onPickPhoto: (() -> Unit)? = null): Boolean {
         if (text.isBlank()) return false
+        // 定时命令先判：它同样含"发"字，若先过 ChatSendRouter 会被当成普通预设立刻发走。
+        // 解析失败（没时刻/没正文）自然落回原来的三路分流，第一批行为不变。
+        val schedule = ChatScheduleRouter.parse(text)
+        if (schedule != null) {
+            app.schedulePreset(schedule.text, ChatScheduleRouter.dueAtMs(schedule, System.currentTimeMillis()))
+            return true
+        }
         val route = ChatSendRouter.classify(text)
         return when (route.intent) {
             ChatSendIntent.Preset -> {
@@ -200,6 +214,10 @@ class HomeViewModel(private val app: AppRuntime) : ViewModel() {
             }
         }
     }
+
+    fun cancelScheduled(id: String) = app.cancelScheduled(id)
+
+    fun retryScheduled(id: String) = app.retryScheduled(id)
 
     fun skillTitle(id: String?): String? = id?.let { app.skillTitle(it) }
 
