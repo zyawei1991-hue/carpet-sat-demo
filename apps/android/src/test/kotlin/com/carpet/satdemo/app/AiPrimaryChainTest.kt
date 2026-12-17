@@ -153,9 +153,13 @@ class AiPrimaryChainTest {
     private fun directProvider(firstLineDelayMs: Long, line: String) = OpenAiCompatProvider(
         AiPrimaryChain.directEndpoint("", "sk-test"),
         transportStream = { _, _, _, onLine ->
-            if (firstLineDelayMs > 0) Thread.sleep(firstLineDelayMs)
-            onLine(chunk(line))
-            onLine("data: [DONE]")
+            // 真实时序：网络往返在 IO 调度上异步到达——用 runBlocking/IO 线程 sleep 模拟，
+            // 不能在调用协程内同步吐（同步吐会先于先答闸的挂起点，用例时序失真）。
+            Thread { 
+                Thread.sleep(firstLineDelayMs)
+                onLine(chunk(line))
+                onLine("data: [DONE]")
+            }.apply { start(); join() }
         },
     )
 
@@ -163,9 +167,10 @@ class AiPrimaryChainTest {
     fun `直连主档首句按时到 本机那句不插嘴 且逐句回调点亮`() = runBlocking {
         val seen = mutableListOf<String>()
         val early = mutableListOf<AiReply>()
-        // 首块立刻到 → 40ms 的先答闸还没到，主档已经吐句
+        // 首块立刻到 → 先答闸（300ms，与 core GatewayLocalFirstTest 同款确定性时序：
+        // 模型 0ms 立即吐句，闸远在后）到期前主档已经吐句，spokeAny 已置位，本机话术不插嘴
         val gw = com.carpet.satdemo.core.ai.AiGateway(
-            skills = firstAnswerSkills, provider = directProvider(0, "模型在线。"), localFirstMs = 40,
+            skills = firstAnswerSkills, provider = directProvider(0, "模型在线。"), localFirstMs = 300,
         )
         val reply = gw.ask(
             "链路怎么样", com.carpet.satdemo.core.ai.SkillContext(),
