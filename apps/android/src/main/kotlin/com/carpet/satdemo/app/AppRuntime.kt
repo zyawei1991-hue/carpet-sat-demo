@@ -184,6 +184,15 @@ class AppRuntime(
      * **必须放在 [digitalKeyClientFactory] 前面** —— 那个是最后一个参数，数字钥匙单测全靠尾随 lambda 写法。
      */
     private val modelProvider: AiProvider? = null,
+    /**
+     * AI 对话 B 方案第一批：直连主档的 provider 注入口（owner 12-17 拍板 pos 903）。
+     *
+     * 生产不注（null）：主档由 [AiPrimaryChain] 按 `ai.primary`/`ai.model` 装配成 OpenAiCompatProvider。
+     * 测试注一个带假 SSE transport 的真 [com.carpet.satdemo.core.ai.OpenAiCompatProvider] —— 这样验的是
+     * "流式 → 按句切 → 逐句回调"那条真链路，只换掉网络那一跳，不换 provider 本体（core 因此零改）。
+     * 放在 [digitalKeyClientFactory] 前面，后者必须保持最后一个参数（尾随 lambda）。
+     */
+    private val directProviderOverride: AiProvider? = null,
     /** 必须放最后：那批数字钥匙单测全靠 `AppRuntime(ctx) { credentials -> … }` 的尾随 lambda 写法 */
     private val digitalKeyClientFactory: ((XinyeCredentials) -> XinyeDigitalKeyClient)? = null,
 ) {
@@ -2267,18 +2276,46 @@ class AppRuntime(
     /** 工程模式/首页要能说出"这句到底是谁写的"：配了扣子这一路就标扣子 */
     val cozeConfigured: Boolean get() = cozeProvider.live
 
-    /** 实际喂给网关的 provider：注了假源（[modelProvider]）用假的，否则配了扣子用扣子，再否则退回 OpenAI 兼容端点。装配期定死，demo 不做运行时热切 */
-    private val activeProvider: AiProvider = modelProvider ?: if (cozeProvider.live) cozeProvider else aiProvider
+    /**
+     * AI 对话 B 方案第一批（owner 12-17 拍板 pos 903）：dashscope qwen-flash **直连主档**。
+     *
+     * 复用 core 现成的 [OpenAiCompatProvider] —— SSE 流式 → 按句切 → 逐句回调那套全现成，core 零改。
+     * `ai.primary` 不是 `direct`（含公开仓库缺省空串）时 [AiPrimaryChain.primaryOrNull] 返回 null，
+     * 这一档不构造、装配原样落回 1.29.76 的链 —— 这就是"公开仓库退空串自动落回现行为"。
+     */
+    private val directEndpoint: AiEndpoint? = AiPrimaryChain.primaryOrNull(
+        primary = BuildConfig.AI_PRIMARY,
+        model = BuildConfig.AI_PRIMARY_MODEL,
+        apiKey = BuildConfig.DASHSCOPE_API_KEY,
+    )
+    private val directProvider: AiProvider? = directProviderOverride ?: directEndpoint?.let { OpenAiCompatProvider(it) }
+
+    /** 直连主档是否真的接上了（界面/自检按这一格报，别拿已退场的扣子冒充） */
+    val directConfigured: Boolean get() = directProvider?.live == true
+
+    /**
+     * 实际喂给网关的 provider —— **主档优先**（B 方案第一批）：
+     * ① 测试假源 [modelProvider] / [directProviderOverride]（带真 token 的请求一发不出网）；
+     * ② 直连主档 [directProvider]（ai.primary=direct，dashscope qwen-flash）；
+     * ③ 没开直连才落回 1.29.76 现行为：配了扣子用扣子，否则 maomao OpenAI 兼容端点。
+     *
+     * 降级链**两级**：主档答不上由 core 的 [AiGateway] 落本机话术兜底；扣子已移出这条链
+     *（[cozeProvider] 代码留着不删不接）。装配期定死，demo 不做运行时热切。
+     */
+    private val activeProvider: AiProvider =
+        modelProvider ?: directProvider ?: if (cozeProvider.live) cozeProvider else aiProvider
 
     /**
      * 界面上「当前接的是哪个模型」那一格的数据源。**按真正生效的后端报**：
-     * 配了扣子就标「扣子 · Bot」，没配才报那条 OpenAI 兼容（maomao）端点。
-     * 不这么改的话会出现最尴尬的一种假真源——装了扣子、界面却念 maomao 的模型名。
-     * `configured` 三项都非空即真，故扣子那档在界面上算「接上了真源」，这正是事实。
+     * 开了直连主档就标 dashscope · qwen-flash；没开才看配没配扣子，最后落回 maomao 端点。
+     * 不这么报会出现最尴尬的一种假真源——接了新主档、界面却念扣子或 maomao 的模型名。
+     * `configured` 三项都非空即真，故每一档在界面上算「接上了真源」，这正是事实。
      */
-    val aiEndpoint: StateFlow<AiEndpoint> =
-        if (cozeProvider.live) MutableStateFlow(AiEndpoint("coze", "内置", "扣子 · ${BuildConfig.COZE_BOT_ID}"))
-        else _endpoint
+    val aiEndpoint: StateFlow<AiEndpoint> = when {
+        directEndpoint != null -> MutableStateFlow(directEndpoint!!)
+        cozeProvider.live -> MutableStateFlow(AiEndpoint("coze", "内置", "扣子 · ${BuildConfig.COZE_BOT_ID}"))
+        else -> _endpoint
+    }
 
     /**
      * 那条 OpenAI 兼容端点本身（**不管它此刻生不生效**）。
@@ -2871,6 +2908,29 @@ class AppRuntime(
     fun probeModel(quiet: Boolean = false) {
         if (_aiProbing.value) return
         probedOnce = true
+        // B 方案第一批：直连主档接上时，自检问的就是主档 —— 不能拿已退场的扣子冒充"通了"。
+        // 公开仓库没开直连时 directProvider 为 null，这一分支整段跳过，行为与 1.29.76 逐字一致。
+        if (directProvider != null) {
+            _aiProbing.value = true
+            _aiError.value = null
+            scope.launch {
+                runtime.log("模型自检：用直连主档 ${directEndpoint?.model ?: "dashscope"} 发一句最小请求")
+                // 注了假源（[modelProvider]/[directProviderOverride]）自检也问假的：真 token 一发不出网
+                val probe: AiProvider = modelProvider ?: directProvider!!
+                val answer = probe.complete(
+                    facts = "（自检请求，不是真实车况）",
+                    history = emptyList(),
+                    question = "只回两个字：在。",
+                )
+                _aiProbing.value = false
+                _aiError.value = probe.lastError
+                runtime.log(
+                    if (answer != null) "模型自检：直连主档通了，回了「${answer.take(24)}」"
+                    else "模型自检：直连主档没通 —— ${probe.lastError ?: "原因未知"}",
+                )
+            }
+            return
+        }
         // 配了扣子：自检问的是扣子那一路，不是原来那条 OpenAI 兼容端点（后者此时可能压根没配）
         if (cozeConfigured) {
             _aiProbing.value = true
@@ -2944,6 +3004,19 @@ class AppRuntime(
     val aiModels: StateFlow<List<String>> = _aiModels
 
     fun loadAiModels() {
+        // 直连主档：从 dashscope 兼容面拉 /models，和旧的那条 OpenAI 兼容端点同一套形状
+        if (directProvider is OpenAiCompatProvider) {
+            val p = directProvider as OpenAiCompatProvider
+            scope.launch {
+                val ids = p.listModels()
+                _aiModels.value = ids
+                runtime.log(
+                    if (ids.isEmpty()) "模型清单：直连主档没给（${p.lastError ?: "没返回 /models"}）"
+                    else "模型清单：直连主档 ${ids.size} 个可点",
+                )
+            }
+            return
+        }
         // 走扣子这一路时，模型档在扣子控制台里选（发布 + 换 Bot 里的模型），不在这台 App 换 /models
         if (cozeConfigured) {
             _aiModels.value = emptyList()

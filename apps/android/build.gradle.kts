@@ -74,6 +74,12 @@ android {
         buildConfigField("String", "AI_BASE_URL", bakedField("maomao.baseUrl"))
         buildConfigField("String", "AI_API_KEY", bakedField("maomao.apiKey"))
         buildConfigField("String", "AI_MODEL", bakedField("maomao.model"))
+        // AI 对话 B 方案第一批（owner 12-17 拍板 pos 903）：直连主档开关。
+        // ai.primary=direct 选中 dashscope qwen-flash 直连主档（复用 core 的 OpenAiCompatProvider，
+        // SSE 流式 + function calling 原生）；ai.model 指定模型名，留空退 qwen-flash。
+        // 两把都只落 local.properties（gitignore），公开仓库退空串 → 装配落回 1.29.76 现行为，编得过、也能演示。
+        buildConfigField("String", "AI_PRIMARY", bakedField("ai.primary"))
+        buildConfigField("String", "AI_PRIMARY_MODEL", bakedField("ai.model"))
         // Azure Speech F0（D13 的正路）：真·晓伊走公开 REST，不再靠逆向令牌。
         // key/region 同样只落在 local.properties（gitignore），公开仓库里退成空串，链路自动跳过
         buildConfigField("String", "AZURE_SPEECH_REGION", bakedField("azure.speechRegion"))
