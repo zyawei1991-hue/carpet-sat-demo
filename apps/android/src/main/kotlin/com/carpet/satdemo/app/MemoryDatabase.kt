@@ -11,6 +11,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.carpet.satdemo.core.memory.FullTurn
+import com.carpet.satdemo.core.memory.Speaker
 import com.carpet.satdemo.core.memory.MemoryEntry
 import com.carpet.satdemo.core.memory.MemoryEgress
 import com.carpet.satdemo.core.memory.MemoryKind
@@ -192,6 +194,78 @@ interface ProfileDao {
 }
 
 /**
+ * 全量原文一行（owner 12-17 拍板第一批 C1-A：一条=一轮原文+标签）。
+ *
+ * 列名与 [FullTurn] 逐字对齐；枚举按名字存（speaker 用名字，不用 ordinal）；
+ * **只沉底不自动删**（C5-A）—— 没有 trim、没有 cap，留到用户在家底页单条删或一键全清。
+ * 和画像同库不同表：清画像不牵连全量原文，级联由 [MemoryLedger.clearAll] 一处串。
+ */
+@Entity(tableName = "memory_turn", primaryKeys = ["turnId"])
+data class FullTurnEntity(
+    @ColumnInfo(name = "turnId") val turnId: String,
+    @ColumnInfo(name = "question") val question: String,
+    @ColumnInfo(name = "answer") val answer: String?,
+    @ColumnInfo(name = "createdAtMs") val createdAtMs: Long,
+    @ColumnInfo(name = "dayKey") val dayKey: String,
+    @ColumnInfo(name = "scene") val scene: String?,
+    @ColumnInfo(name = "speaker") val speaker: String,
+    @ColumnInfo(name = "origin") val origin: String,
+    @ColumnInfo(name = "source") val source: String,
+    @ColumnInfo(name = "sensitivity") val sensitivity: String,
+    @ColumnInfo(name = "redacted") val redacted: Boolean,
+) {
+    fun toFull(): FullTurn = FullTurn(
+        turnId = turnId,
+        question = question,
+        answer = answer,
+        createdAtMs = createdAtMs,
+        dayKey = dayKey,
+        scene = scene,
+        speaker = Speaker.valueOf(speaker),
+        origin = origin,
+        source = source,
+        sensitivity = sensitivity,
+        redacted = redacted,
+    )
+
+    companion object {
+        fun of(t: FullTurn) = FullTurnEntity(
+            turnId = t.turnId,
+            question = t.question,
+            answer = t.answer,
+            createdAtMs = t.createdAtMs,
+            dayKey = t.dayKey,
+            scene = t.scene,
+            speaker = t.speaker.name,
+            origin = t.origin,
+            source = t.source,
+            sensitivity = t.sensitivity,
+            redacted = t.redacted,
+        )
+    }
+}
+
+@Dao
+interface FullTurnDao {
+    /** REPLACE：同一 turnId 问答补写 / 重放都是顶掉旧行，不裂两条 */
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun put(row: FullTurnEntity)
+
+    /** 家底页逐条列：按产生时刻升序（老的在前） */
+    @Query("SELECT * FROM memory_turn ORDER BY createdAtMs ASC, turnId ASC")
+    fun all(): List<FullTurnEntity>
+
+    @Query("DELETE FROM memory_turn WHERE turnId = :turnId")
+    fun delete(turnId: String)
+
+    @Query("DELETE FROM memory_turn")
+    fun clear()
+
+    @Query("SELECT COUNT(*) FROM memory_turn")
+    fun count(): Int
+}
+
+/**
  * 1 → 2：**只加表，不动老表**（`memory_summary` 一个字节都不碰）。
  *
  * 为什么不靠 `fallbackToDestructiveMigration()` 兜过去：那个兜底是"结构对不上就重建库"，
@@ -213,10 +287,30 @@ internal val MEMORY_MIGRATION_1_2 = object : Migration(1, 2) {
     }
 }
 
-@Database(entities = [MemoryEntity::class, ProfileEntity::class], version = 2, exportSchema = false)
+/**
+ * 2 → 3：**只加 `memory_turn` 表，不动 `memory_summary` / `memory_profile`**（owner 12-17 第一批 C1-A）。
+ *
+ * 同样不靠 destructive 兜底：全量原文是"只沉底不删"的资产，覆盖安装把它清掉等于
+ * 用户在家底页攒的逐轮记录一夜之间没了。加性迁移写死，老库升上来原文还在。
+ * 列定义与 [FullTurnEntity] 一一对应（Room 不校验手写 SQL，建错在迁移单测里会红）。
+ */
+internal val MEMORY_MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `memory_turn` (" +
+                "`turnId` TEXT NOT NULL, `question` TEXT NOT NULL, `answer` TEXT," +
+                "`createdAtMs` INTEGER NOT NULL, `dayKey` TEXT NOT NULL, `scene` TEXT," +
+                "`speaker` TEXT NOT NULL, `origin` TEXT NOT NULL, `source` TEXT NOT NULL," +
+                "`sensitivity` TEXT NOT NULL, `redacted` INTEGER NOT NULL, PRIMARY KEY(`turnId`))"
+        )
+    }
+}
+
+@Database(entities = [MemoryEntity::class, ProfileEntity::class, FullTurnEntity::class], version = 3, exportSchema = false)
 abstract class MemoryDatabase : RoomDatabase() {
     abstract fun memoryDao(): MemoryDao
     abstract fun profileDao(): ProfileDao
+    abstract fun fullTurnDao(): FullTurnDao
 
     companion object {
         @Volatile
@@ -225,8 +319,8 @@ abstract class MemoryDatabase : RoomDatabase() {
         fun get(context: Context): MemoryDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context, MemoryDatabase::class.java, "memory.db")
                 .allowMainThreadQueries()
-                // 老库（v1，只有摘要表）升上来走上面的加性迁移；摘要本身可以从时间线重压，丢了不心疼
-                .addMigrations(MEMORY_MIGRATION_1_2)
+                // 老库加性迁移：v1→v2 加画像表、v2→v3 加全量原文表；两表都不许被覆盖安装清掉
+                .addMigrations(MEMORY_MIGRATION_1_2, MEMORY_MIGRATION_2_3)
                 // 真正的兜底：连迁移表都对不上时不崩给用户看。**v1→v2 走不到这里**，
                 // 真走到这里说明库被外部改坏了，画像留不住是次要的
                 .fallbackToDestructiveMigration()
@@ -244,6 +338,7 @@ abstract class MemoryDatabase : RoomDatabase() {
 class RoomMemoryStore(context: Context) : MemoryStore {
     private val dao = MemoryDatabase.get(context).memoryDao()
     private val pdao = MemoryDatabase.get(context).profileDao()
+    private val fdao = MemoryDatabase.get(context).fullTurnDao()
 
     override fun putSummary(entry: MemoryEntry) {
         if (entry.stub) return                       // 契约 §2.2：STUB 永不落库（落库这层再兜一次）
@@ -286,6 +381,23 @@ class RoomMemoryStore(context: Context) : MemoryStore {
     override fun clearProfile() {
         runCatching { pdao.clear() }
     }
+
+    // 全量原文（owner 12-17 第一批）：每个方法自己吞异常，落盘失败不许让记账那条线停摆
+    override fun putFullTurn(row: FullTurn) {
+        runCatching { fdao.put(FullTurnEntity.of(row)) }
+    }
+
+    override fun fullTurns(): List<FullTurn> =
+        runCatching { fdao.all().map { it.toFull() } }.getOrDefault(emptyList())
+
+    override fun deleteFullTurn(turnId: String): Boolean =
+        runCatching { fdao.delete(turnId); true }.getOrDefault(false)
+
+    override fun clearFullTurns() {
+        runCatching { fdao.clear() }
+    }
+
+    override fun fullTurnCount(): Int = runCatching { fdao.count() }.getOrDefault(0)
 }
 
 /**

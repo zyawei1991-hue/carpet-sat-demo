@@ -43,6 +43,23 @@ interface MemoryStore {
     /** 清 L3。批 A 无表 = 空实现，批 B 填 */
     fun clearProfile()
 
+    // ── 全量原文层 memory_turn（owner 12-17 拍板第一批，C1-A/C2/C5-A）────────────────
+    // 默认空实现：老的实现方（模拟器、旧测试）不接这张表也能编译。真落点只在 Room / 内存档。
+    /** 写一轮原文（`turnId` 主键，一问一答同一行；重复 id 顶掉旧行） */
+    fun putFullTurn(row: FullTurn) {}
+
+    /** 全量原文（家底页逐条列，只增不删到用户主动清） */
+    fun fullTurns(): List<FullTurn> = emptyList()
+
+    /** 单条删（owner C2）。返回是否真删掉一行 */
+    fun deleteFullTurn(turnId: String): Boolean = false
+
+    /** 一键全清（owner C2）。只清全量原文层，不碰 L2/L3 —— 级联由 [clearAll] 串 */
+    fun clearFullTurns() {}
+
+    /** 全量原文条数（家底页据此说"记了几轮"） */
+    fun fullTurnCount(): Int = 0
+
     /** 三层里的本机两层都清（L1 由 [com.carpet.satdemo.core.ai.ConversationLog.clear] 负责，调用方串起来） */
     fun clearAll() {
         clearSummary()
@@ -74,6 +91,7 @@ class InMemoryProfileCursor(start: Int = 0) : ProfileCursor {
 /** 内存档：彩排台、单测、以及 Room 起不来时的兜底（不许因为落盘失败就不记账） */
 class InMemoryMemoryStore(seed: List<MemoryEntry> = emptyList()) : MemoryStore {
     private val rows = ArrayDeque<MemoryEntry>().apply { seed.forEach { addLast(it) } }
+    private val full = LinkedHashMap<String, FullTurn>()
 
     override fun putSummary(entry: MemoryEntry) {
         // 两道闸里的第二道：[MemoryLedger] 的写入路径已经拒收一次，落库这层再兜一次 ——
@@ -106,6 +124,16 @@ class InMemoryMemoryStore(seed: List<MemoryEntry> = emptyList()) : MemoryStore {
     override fun clearSummary() = rows.removeAll { it.layer == MemoryLayer.L2_SUMMARY }.let { }
 
     override fun clearProfile() = rows.removeAll { it.layer == MemoryLayer.L3_PROFILE }.let { }
+
+    override fun putFullTurn(row: FullTurn) { full[row.turnId] = row }
+
+    override fun fullTurns(): List<FullTurn> = full.values.sortedBy { it.createdAtMs }
+
+    override fun deleteFullTurn(turnId: String): Boolean = full.remove(turnId) != null
+
+    override fun clearFullTurns() = full.clear()
+
+    override fun fullTurnCount(): Int = full.size
 
     /** 当前 L2 行数（契约 §1「最多留 1 条」的可测口径，也是彩排台家底页要看的面板数） */
     val summaryRowCount: Int get() = rows.count { it.layer == MemoryLayer.L2_SUMMARY }
@@ -142,10 +170,83 @@ class MemoryLedger(
     /** 库里现在有几条画像（[profiles] 的长度，读的是同一份） */
     val profileCount: Int get() = _profiles.value.size
 
+    /** 家底页订阅全量原文（owner 12-17 第一批）：落一轮、删一轮、一键全清都当场跟着换 */
+    private val _fullTurns = MutableStateFlow(store.fullTurns())
+    val fullTurns: StateFlow<List<FullTurn>> = _fullTurns
+
+    /** 全量原文条数 */
+    val fullTurnCount: Int get() = _fullTurns.value.size
+
     fun current(): MemoryEntry? = _summary.value
 
     /** 画像条目的只读快照（落盘面为准，不给界面另存一份） */
     fun profileEntries(): List<MemoryEntry> = store.profiles().also { _profiles.value = it }
+
+    /**
+     * 记一轮全量原文（owner 12-17 拍板第一批 C1-A/C3/C4）。
+     *
+     * 一问一答同一行、[turnId] 主键：问句先落（[question] 非空、[answer]=null），答句到齐后
+     * [attachAnswer] 补上同一行。入账那一刻就把标签钉死 —— 时间/场景/说话人/来源都不事后补。
+     * **speaker 只是标注**：C4-B 后上行不按说话人区分，这里存它只为家底页与将来的本地检索。
+     *
+     * 红线（C4）：过 [MemoryRedlines.forMemory] —— 凭据/健康/精确轨迹换占位、车牌掩码，原值不入库。
+     */
+    fun recordFullTurn(
+        turnId: String,
+        isQuestion: Boolean,
+        rawText: String,
+        createdAtMs: Long,
+        scene: String?,
+        speaker: Speaker,
+        origin: String,
+    ): FullTurn? {
+        val (safe, redacted) = MemoryRedlines.forMemory(rawText)
+        val source = MemorySource.USER_EXPLICIT.name
+        val sensitivity = if (redacted) MemorySensitivity.SENSITIVE.name else MemorySensitivity.PERSONAL.name
+        val existing = store.fullTurns().firstOrNull { it.turnId == turnId }
+        val row = if (isQuestion || existing == null) {
+            FullTurn(
+                turnId = turnId,
+                question = if (isQuestion) safe else MemoryRedlines.MEMORY_PLACEHOLDER,
+                answer = if (isQuestion) null else safe,
+                createdAtMs = createdAtMs,
+                dayKey = FullTurn.dayKeyOf(createdAtMs),
+                scene = scene,
+                speaker = if (isQuestion) speaker else existing?.speaker ?: Speaker.ai,
+                origin = origin,
+                source = source,
+                sensitivity = sensitivity,
+                redacted = redacted || (existing?.redacted ?: false),
+            )
+        } else {
+            existing.copy(
+                answer = safe,
+                redacted = redacted || existing.redacted,
+                sensitivity = if (redacted) MemorySensitivity.SENSITIVE.name else existing.sensitivity,
+            )
+        }
+        store.putFullTurn(row)
+        _fullTurns.value = store.fullTurns()
+        if (redacted) log("全量原文有敏感值，已脱敏占位后入库（轮次 $turnId，值不回显）")
+        return row
+    }
+
+    /** 家底页单条删（owner C2）。删完 StateFlow 当场跟上 */
+    fun deleteFullTurn(turnId: String): Boolean {
+        val ok = store.deleteFullTurn(turnId)
+        if (ok) {
+            _fullTurns.value = store.fullTurns()
+            log("删掉一轮全量原文（$turnId）· 库里剩 ${_fullTurns.value.size} 轮")
+        }
+        return ok
+    }
+
+    /** 家底页一键全清（owner C2）。只清全量原文层 */
+    fun clearFullTurns() {
+        store.clearFullTurns()
+        _fullTurns.value = emptyList()
+        log("全量原文已清空（${_fullTurns.value.size} 轮归零）")
+    }
 
     /**
      * 这条画像**久未使用**（owner 12-13 定案 3 / 契约 §5.3 注记：只沉底 + 标注，**不自动删**）。
@@ -326,8 +427,12 @@ class MemoryLedger(
         log("摘要作废（$reason）：新话题从第 $atRounds 轮起重新数，不带上一个话题的要点")
     }
 
-    /** 「清空所有对话」的级联里属于记忆的这一刀（A-1）：L2 + L3，一次清干净 */
+    /** 「清空所有对话」的级联里属于记忆的这一刀（A-1）：全量原文 + L2 + L3，一次清干净 */
     fun clearAll() {
+        // 全量原文层也要跟着清（owner 12-17 第一批 C2 级联）：否则"清空所有对话"之后
+        // memory_turn 里还留着逐轮原话，家底页照样能看到 —— 那就不是"清空"了。
+        store.clearFullTurns()
+        _fullTurns.value = emptyList()
         store.clearAll()
         _summary.value = null
         _profiles.value = emptyList()
@@ -335,6 +440,6 @@ class MemoryLedger(
         // 游标跟着归零：清完台账就是一段新对话，从第 0 轮起重新扫。
         // 这里不会"复活"删掉的画像 —— 上一轮的全清把 L1 台账也清了，没有旧句子可再抽（A-1 的级联顺序）
         profileCursor.setRounds(0)
-        log("记忆层已清（L2 摘要 + L3 画像）")
+        log("记忆层已清（全量原文 + L2 摘要 + L3 画像）")
     }
 }

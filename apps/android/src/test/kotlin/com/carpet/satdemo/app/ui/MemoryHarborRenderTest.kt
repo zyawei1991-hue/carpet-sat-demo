@@ -3,6 +3,10 @@ package com.carpet.satdemo.app.ui
 import android.app.Application
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.SemanticsMatcher
@@ -12,6 +16,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -65,8 +70,19 @@ class MemoryHarborRenderTest {
     private fun bridge(app: AppRuntime): DialogBridge =
         AppRuntime::class.java.getDeclaredField("dialog").apply { isAccessible = true }.get(app) as DialogBridge
 
+    /**
+     * 真机里所有卡片都挂在 HomeShell 的 verticalScroll 里；这里同样包一层，
+     * 否则全量原文一多，底部的「清空所有对话与记忆」会被挤出定高屏幕、bounds 变成 (0,0,0,0)，
+     * performClick 就点了个空 —— 那是测试夹具的错，不是界面的错。
+     */
     private fun mountPrivacy(app: AppRuntime) {
-        compose.setContent { CarpetTheme { PrivacyCard(CardScope(app, app.status.value)) } }
+        compose.setContent {
+            CarpetTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    PrivacyCard(CardScope(app, app.status.value))
+                }
+            }
+        }
         compose.waitForIdle()
     }
 
@@ -145,7 +161,7 @@ class MemoryHarborRenderTest {
             assertTrue("前置条件：台账里得有对话", app.chat.value.isNotEmpty())
             assertNotNullish(app.memorySummary.value)
             mountPrivacy(app)
-            compose.onNodeWithText("清空所有对话与记忆").performClick()
+            compose.onNodeWithText("清空所有对话与记忆").performScrollTo().performClick()
             compose.waitForIdle()
             compose.onNodeWithText("确认清空").performClick()
             compose.waitForIdle()
@@ -425,7 +441,7 @@ class MemoryHarborRenderTest {
             chatRounds(app, profileRounds)
             assertTrue("前置条件：家底页得有画像", app.memoryProfiles.value.isNotEmpty())
             mountPrivacy(app)
-            compose.onNodeWithText("清空所有对话与记忆").performClick()
+            compose.onNodeWithText("清空所有对话与记忆").performScrollTo().performClick()
             compose.waitForIdle()
             compose.onNodeWithText("确认清空").performClick()
             compose.waitForIdle()
@@ -434,6 +450,52 @@ class MemoryHarborRenderTest {
             assertTrue(app.chat.value.isEmpty())
             assertEquals("", app.memoryAppendixNow())
             assertEquals(0, com.carpet.satdemo.app.RoomMemoryStore(ctx).profileCount())
+        } finally {
+            app.release()
+        }
+    }
+
+    // ── owner 12-17 全量原文第一批：家底页可见 / 删得掉 / speaker 只是标注 ──────────────
+
+    @Test
+    @Config(qualifiers = "w411dp-h2600dp-xxhdpi")
+    fun `每一轮原文落进家底页，可单条删可一键全清，speaker 只是标注`() {
+        val app = AppRuntime(ctx)
+        try {
+            cleanSlate(app)
+            // 走真 DialogBridge：每落一轮 onCommit 把原文写进 memory_turn（不是手工塞库）
+            chatRounds(app, listOf("今天天气不错", "车牌是沪A12345"))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue("全量原文没落库（应该 2 轮）", app.memoryFullTurnCount >= 2)
+            // 车牌原值不进原文库，只剩掩码或占位
+            val raw = com.carpet.satdemo.app.RoomMemoryStore(ctx).fullTurns().joinToString("\n") { it.question }
+            assertFalse("车牌原值进了 memory_turn", raw.contains("沪A12345"))
+
+            mountPrivacy(app)
+            shownPart("逐轮原文 · 只沉在本机，不自动删")
+            shown("删这轮")
+            shownPart("一键清空逐轮原文")
+
+            // speaker 手动开关：切到 child，只改标注不动上行
+            app.setSpeakerOverride(com.carpet.satdemo.core.memory.Speaker.child)
+            shadowOf(Looper.getMainLooper()).idle()
+            oneRound(app, "小朋友在说话", "kidspk1")
+            shadowOf(Looper.getMainLooper()).idle()
+            val tagged = app.memoryFullTurns.value.firstOrNull { it.turnId == "kidspk1" }
+            assertEquals("speaker 手动开关没写进标签", com.carpet.satdemo.core.memory.Speaker.child, tagged?.speaker)
+
+            // 单条删
+            val before = app.memoryFullTurnCount
+            val one = app.memoryFullTurns.value.first().turnId
+            app.deleteMemoryFullTurn(one)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("单条删没生效", before - 1, app.memoryFullTurnCount)
+
+            // 一键全清（只清原文层）
+            app.clearMemoryFullTurns()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("一键全清没清干净", 0, app.memoryFullTurnCount)
+            app.setSpeakerOverride(null)
         } finally {
             app.release()
         }

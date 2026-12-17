@@ -109,6 +109,12 @@ class ConversationLog(
      */
     private val store: TurnStore? = null,
     seed: List<Turn> = emptyList(),
+    /**
+     * 每落一条（过闸之后、去重之后）回调一次，给"入账那一刻打标签"的落点用
+     * （owner 12-17 全量原文第一批：memory_turn 的 speaker/scene/时间就在这一刻钉死）。
+     * 默认 null —— 彩排台/旧测试不接全量原文层，行为不变。回调用方自己吞异常，不许影响记账。
+     */
+    private val onCommit: ((Turn) -> Unit)? = null,
 ) {
     private val _turns = MutableStateFlow(seed.takeLast(cap))
     val turns: StateFlow<List<Turn>> = _turns
@@ -138,6 +144,8 @@ class ConversationLog(
         // 落盘跟着内存走：内存收下的才是"发生过的话"。挤出去的旧条目由 Room 的
         // loadRecent(cap) 天然挡在外面，不用在这里逐条删 —— 台账多留一点在库里不伤谁
         store?.let { runCatching { it.put(kept) }.onFailure { log("台账落盘失败：${it.message}") } }
+        // 入账那一刻的回调（全量原文层）：异常自己吞，绝不让它把一句话从时间线上挤掉
+        onCommit?.let { runCatching { it(kept) }.onFailure { log("入账回调失败：${it.message}") } }
         return kept
     }
 

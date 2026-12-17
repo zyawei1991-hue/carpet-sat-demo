@@ -143,7 +143,13 @@ class RoomTurnStore(context: Context) : TurnStore {
  * 首页不会先闪空白再"历史回来"。顺带把 7 天前的旧条目清掉：cap=200 的内存只装最近一轮，
  * 库里也只留一周的对话，演示机跑几个月不至于把内部存储写满。
  */
-fun conversationLogWithDb(context: Context, guard: (String) -> String, log: (String) -> Unit): ConversationLog {
+fun conversationLogWithDb(
+    context: Context,
+    guard: (String) -> String,
+    log: (String) -> Unit,
+    /** 全量原文第一批：每落一轮（过闸后）回调一次，宿主据此写 memory_turn。默认空 = 老调用不变 */
+    onCommit: ((com.carpet.satdemo.core.ai.Turn) -> Unit)? = null,
+): ConversationLog {
     val store = RoomTurnStore(context)
     // 回灌用的是过闸前的原文吗？—— 是。append 时落库的就是过闸后的文本，
     // 读回来不必再过一遍闸：当时没拦住的话如今也拦不住了，再拦一遍只会改历史
@@ -158,6 +164,7 @@ fun conversationLogWithDb(context: Context, guard: (String) -> String, log: (Str
         log = log,
         store = store,
         seed = seed,
+        onCommit = onCommit,
     )
 }
 
