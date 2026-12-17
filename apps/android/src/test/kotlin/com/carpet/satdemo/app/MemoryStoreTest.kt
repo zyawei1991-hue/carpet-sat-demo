@@ -7,12 +7,15 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.carpet.satdemo.core.ai.ReplySource
 import com.carpet.satdemo.core.ai.Turn
 import com.carpet.satdemo.core.ai.TurnFrom
+import com.carpet.satdemo.core.memory.FullTurn
+import com.carpet.satdemo.core.memory.Speaker
 import com.carpet.satdemo.core.memory.InMemoryMemoryStore
 import com.carpet.satdemo.core.memory.MemoryEntry
 import com.carpet.satdemo.core.memory.MemoryEgress
 import com.carpet.satdemo.core.memory.MemoryKind
 import com.carpet.satdemo.core.memory.MemoryLayer
 import com.carpet.satdemo.core.memory.MemoryLedger
+import com.carpet.satdemo.core.memory.MemoryRedlines
 import com.carpet.satdemo.core.memory.MemoryRetention
 import com.carpet.satdemo.core.memory.MemorySensitivity
 import com.carpet.satdemo.core.memory.MemorySource
@@ -64,6 +67,7 @@ class MemoryStoreTest {
     private class DaoStore(val db: MemoryDatabase) : MemoryStore {
         private val dao = db.memoryDao()
         private val pdao = db.profileDao()
+        private val fdao = db.fullTurnDao()
 
         override fun putSummary(entry: MemoryEntry) {
             if (entry.stub || entry.layer != MemoryLayer.L2_SUMMARY) return
@@ -95,6 +99,15 @@ class MemoryStoreTest {
         }
         override fun clearSummary() = dao.deleteLayer(MemoryLayer.L2_SUMMARY.name)
         override fun clearProfile() = pdao.clear()
+
+        override fun putFullTurn(row: FullTurn) = fdao.put(FullTurnEntity.of(row))
+        override fun fullTurns(): List<FullTurn> = fdao.all().map { it.toFull() }
+        override fun deleteFullTurn(turnId: String): Boolean {
+            fdao.delete(turnId)
+            return true
+        }
+        override fun clearFullTurns() = fdao.clear()
+        override fun fullTurnCount(): Int = fdao.count()
     }
 
     private fun turns(texts: List<String>) = texts.mapIndexed { i, t ->
@@ -281,13 +294,14 @@ class MemoryStoreTest {
         }
         val opened = Room.databaseBuilder(ctx, MemoryDatabase::class.java, file.absolutePath)
             .allowMainThreadQueries()
-            .addMigrations(MEMORY_MIGRATION_1_2)      // 注册了迁移就不该走 destructive 兜底
+            // 库现为 v3：v1 老库要逐级升 v1→v2→v3（两条加性迁移都得注册）
+            .addMigrations(MEMORY_MIGRATION_1_2, MEMORY_MIGRATION_2_3)
             .build()
         val store = DaoStore(opened)
         val kept = nn(store.latestSummary(), "加性迁移把老摘要弄丢了（覆盖安装 = 清库）")
         assertEquals("L2_SUMMARY/FACT_SUMMARY/00000001", kept.id)
         assertEquals(listOf("t8", "t9"), kept.provenance)
-        assertEquals("库没升到 v2，画像表是建在哪", 2, opened.openHelper.readableDatabase.version)
+        assertEquals("库没升到 v3，画像表/原文表是建在哪", 3, opened.openHelper.readableDatabase.version)
         val e = profileFact()
         store.putProfile(e)
         assertEquals("升上来的库里画像表写不进去", listOf(e.id), store.profiles().map { it.id })
@@ -302,5 +316,100 @@ class MemoryStoreTest {
         val ledger = MemoryLedger(store, nowMs = { 5L })
         nn(ledger.onTurns(turns(summaryTexts())))
         nn(store.latestSummary())
+    }
+
+    // ── 全量原文第一批（owner 12-17）：落盘面 + 真库迁移 ────────────────────────────
+
+    private fun fullTurn(id: String, q: String, a: String? = null) = FullTurn(
+        turnId = id, question = q, answer = a, createdAtMs = 100L, dayKey = "2026-12-17",
+        scene = "family", speaker = Speaker.adult, origin = "phone",
+        source = "USER_EXPLICIT", sensitivity = "PERSONAL", redacted = false,
+    )
+
+    @Test
+    fun `memory_turn 十一列落库再读回一模一样，一问一答同一行`() {
+        val store = DaoStore(db)
+        store.putFullTurn(fullTurn("t1", "我叫什么", "你叫王老板"))
+        store.putFullTurn(fullTurn("t2", "我常去怀柔农家院"))
+        val back = store.fullTurns()
+        assertEquals(2, back.size)
+        assertEquals(fullTurn("t1", "我叫什么", "你叫王老板"), back[0])  // data class 逐字段：错一列就红
+        assertEquals("你叫王老板", back[0].answer)
+        assertNull(back[1].answer)
+        assertEquals(Speaker.adult, back[0].speaker)                    // 枚举按名字存、读回不串
+    }
+
+    @Test
+    fun `全量原文单条删与全清都真落在库里`() {
+        val store = DaoStore(db)
+        store.putFullTurn(fullTurn("t1", "一"))
+        store.putFullTurn(fullTurn("t2", "二"))
+        store.deleteFullTurn("t1")
+        assertEquals(listOf("t2"), store.fullTurns().map { it.turnId })
+        store.clearFullTurns()
+        assertEquals(0, store.fullTurnCount())
+    }
+
+    /**
+     * owner 12-17 第一批 C1-A 的真库迁移：v2 老库（摘要 + 画像两张表）覆盖安装升到 v3，
+     * 老数据一行不许丢，新建的 memory_turn 当场可写。走 destructive 兜底的话老摘要/画像
+     * 会被清光 —— 那条正是这条用例要钉死的回归。
+     */
+    @Test
+    fun `覆盖安装 v2 升 v3：老摘要画像还在，memory_turn 当场可写`() {
+        val file = ctx.getDatabasePath("memory-migrate-v3.db")
+        file.parentFile?.mkdirs()
+        if (file.exists()) assertTrue(file.delete())
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(file, null).use { raw ->
+            raw.execSQL(
+                "CREATE TABLE `memory_summary` (`id` TEXT NOT NULL, `layer` TEXT NOT NULL, `kind` TEXT NOT NULL," +
+                    " `content` TEXT NOT NULL, `structured` TEXT, `source` TEXT NOT NULL," +
+                    " `createdAtMs` INTEGER NOT NULL, `lastUsedAtMs` INTEGER NOT NULL, `provenance` TEXT NOT NULL," +
+                    " `storage` TEXT NOT NULL, `egress` TEXT NOT NULL, `sensitivity` TEXT NOT NULL," +
+                    " `retention` TEXT NOT NULL, `redacted` INTEGER NOT NULL, `visible` INTEGER NOT NULL," +
+                    " `deletable` INTEGER NOT NULL, `supersedes` TEXT, PRIMARY KEY(`id`))"
+            )
+            raw.execSQL(
+                "CREATE TABLE `memory_profile` (`id` TEXT NOT NULL, `layer` TEXT NOT NULL, `kind` TEXT NOT NULL," +
+                    " `content` TEXT NOT NULL, `structured` TEXT, `source` TEXT NOT NULL," +
+                    " `createdAtMs` INTEGER NOT NULL, `lastUsedAtMs` INTEGER NOT NULL, `provenance` TEXT NOT NULL," +
+                    " `storage` TEXT NOT NULL, `egress` TEXT NOT NULL, `sensitivity` TEXT NOT NULL," +
+                    " `retention` TEXT NOT NULL, `redacted` INTEGER NOT NULL, `visible` INTEGER NOT NULL," +
+                    " `deletable` INTEGER NOT NULL, `supersedes` TEXT, PRIMARY KEY(`id`))"
+            )
+            raw.execSQL(
+                "INSERT INTO `memory_summary` VALUES ('L2_SUMMARY/FACT_SUMMARY/00000001','L2_SUMMARY','FACT_SUMMARY'," +
+                    "'· 常去：怀柔农家院',NULL,'DERIVED',1000,0,'t8,t9','LOCAL','GATED_C','PERSONAL','ROLLING',1,1,1,NULL)"
+            )
+            raw.version = 2
+        }
+        val opened = Room.databaseBuilder(ctx, MemoryDatabase::class.java, file.absolutePath)
+            .allowMainThreadQueries()
+            .addMigrations(MEMORY_MIGRATION_1_2, MEMORY_MIGRATION_2_3)
+            .build()
+        val store = DaoStore(opened)
+        assertEquals("L2_SUMMARY/FACT_SUMMARY/00000001", nn(store.latestSummary(), "加性迁移把老摘要弄丢了").id)
+        assertEquals("库没升到 v3，memory_turn 建在哪", 3, opened.openHelper.readableDatabase.version)
+        store.putFullTurn(fullTurn("m1", "迁移后新记的一轮"))
+        assertEquals(listOf("m1"), store.fullTurns().map { it.turnId })
+        opened.close()
+        file.delete()
+    }
+
+    /**
+     * 红线在**库里**也成立（契约 §5.1「落库再兜一次」）：核心层脱敏后的原值，
+     * 经 Room 往返也不许把凭据/健康数值/门牌/车牌原样带回来。
+     */
+    @Test
+    fun `A-3 端到端：memory_turn 库里没有凭据健康轨迹车牌原值`() {
+        val store = DaoStore(db)
+        store.putFullTurn(fullTurn("t1", MemoryRedlines.MEMORY_PLACEHOLDER))
+        store.putFullTurn(fullTurn("t2", "沪A·****5 停在门口"))
+        val blob = store.fullTurns().joinToString("\n") { it.question }
+        assertFalse(blob.contains("sk-"))
+        assertFalse(blob.contains("130/85"))
+        assertFalse(blob.contains("红螺路18号"))
+        assertFalse(blob.contains("沪A12345"))
+        assertTrue(blob.contains(MemoryRedlines.MEMORY_PLACEHOLDER))
     }
 }

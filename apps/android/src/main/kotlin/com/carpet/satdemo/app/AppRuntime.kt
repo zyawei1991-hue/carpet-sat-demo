@@ -29,6 +29,8 @@ import com.carpet.satdemo.core.ai.TurnFrom
 import com.carpet.satdemo.core.ai.TurnScene
 import com.carpet.satdemo.core.ai.TurnTrace
 import com.carpet.satdemo.core.ai.Domain
+import com.carpet.satdemo.core.memory.FullTurn
+import com.carpet.satdemo.core.memory.Speaker
 import com.carpet.satdemo.core.memory.MemoryEntry
 import com.carpet.satdemo.core.memory.MemoryFact
 import com.carpet.satdemo.core.memory.MemoryKind
@@ -2371,6 +2373,13 @@ class AppRuntime(
     }
 
     /**
+     * 全量原文第一批：每落一轮就把"时间/场景/说话人"标签钉进 memory_turn。
+     * [dialog] 在 [memory] 之前构造，故这里先放一个可后装的槽 —— [memory] 就绪后在 init 里
+     * 把真实现指进来；构造期若有轮次落账（回灌不触发 onCommit，只有真 append 才触发）不会踩空。
+     */
+    private var fullTurnSink: ((com.carpet.satdemo.core.ai.Turn) -> Unit)? = null
+
+    /**
      * 对话的唯一一条接线：入账 → 该不该触发技能 → 答 → 回镜给圆屏。
      * 逻辑本体在 `core/ai/DialogBridge`（那边才有真单测，彩排台和手机跑的也才是同一份），
      * 这里只填三个口子：事实表、往屏发一帧、宿主自己的协程作用域。
@@ -2393,6 +2402,8 @@ class AppRuntime(
             // 就按亲子档拦。真模型的输出由 AiGateway.ask 自己按 persona 拦，不经过这里。
             guard = { ai.guard(it, kids = runtime.status.value.screenPage == ScreenPage.kids) },
             log = { line -> runtimeRef?.log(line) },
+            // 全量原文第一批：过闸后的每一轮交给宿主打标签落 memory_turn（speaker 在宿主侧解析）
+            onCommit = { turn -> fullTurnSink?.invoke(turn) },
         ),
         // 屏起的那一轮归哪一页，读屏自己报上来的那个字段。屏没报过页就不归页 ——
         // 那种句子只在首页的总时间线里出现，比"猜一个亲子"诚实
@@ -2452,6 +2463,50 @@ class AppRuntime(
 
     /** 画像表条数。批 A 恒为 0（那时无表）；批 B 起是库里的真数，家底页据此说"记了 N 条" */
     val memoryProfileCount: Int get() = memory.second.profileCount()
+
+    // ── 全量原文第一批（owner 12-17：memory_turn 表 + 每轮标签 + 家底页可见可删）─────────
+
+    /** 家底页订阅全量逐轮原文：落一轮、删一轮、一键全清都当场跟着换 */
+    val memoryFullTurns: StateFlow<List<FullTurn>> get() = memoryLedger.fullTurns
+    val memoryFullTurnCount: Int get() = memoryLedger.fullTurnCount
+
+    /**
+     * speaker 手动开关（owner 12-17 C3：手动为主、亲子道默认推断兜底、声纹不做）。
+     * null=自动（按场景推断）；家长显式切到 adult/child 后，覆盖到之后每一轮，直到再切回自动。
+     * **speaker 只是标注**（C4-B）：这里只决定写进 memory_turn 的标签，不碰任何上行判定。
+     */
+    private val _speakerOverride = MutableStateFlow<Speaker?>(null)
+    val speakerOverride: StateFlow<Speaker?> = _speakerOverride
+    fun setSpeakerOverride(speaker: Speaker?) {
+        _speakerOverride.value = speaker
+        runtime.log("说话人标注 → ${speaker?.name ?: "自动"}（仅作记忆标注，不影响上行）")
+    }
+
+    /** 解析这一轮的说话人标签：AI 那侧恒 [Speaker.ai]；用户侧手动 > 场景推断 */
+    private fun resolveSpeaker(t: com.carpet.satdemo.core.ai.Turn): Speaker {
+        if (t.from == TurnFrom.Ai) return Speaker.ai
+        _speakerOverride.value?.let { return it }
+        return if (Domain.isKidsFacing(t.scene)) Speaker.child else Speaker.adult
+    }
+
+    /** 把落账的这一轮写进 memory_turn：一问一答同 turnId，speaker/scene/时间就地钉死 */
+    private fun commitFullTurn(t: com.carpet.satdemo.core.ai.Turn) {
+        memoryLedger.recordFullTurn(
+            turnId = t.turnId,
+            isQuestion = t.from == TurnFrom.Me,
+            rawText = t.text,
+            createdAtMs = System.currentTimeMillis(),
+            scene = t.scene?.name,
+            speaker = resolveSpeaker(t),
+            origin = t.via.name,
+        )
+    }
+
+    /** 家底页全量原文单条删（owner C2） */
+    fun deleteMemoryFullTurn(turnId: String): Boolean = memoryLedger.deleteFullTurn(turnId)
+
+    /** 家底页全量原文一键全清（owner C2） */
+    fun clearMemoryFullTurns() = memoryLedger.clearFullTurns()
 
     /** 家底页"看来源"那一格的人话（网格精度 / 掩码车牌 / 提醒钟点），从条目的 structured 现解 */
     fun memoryProfileHint(e: MemoryEntry): String = ProfileExtractor.structuredHint(e.kind, e.structured)
@@ -2562,6 +2617,9 @@ class AppRuntime(
     val chatLane: StateFlow<TurnScene?> = _chatLane
 
     init {
+        // [memory] 就绪后把全量原文的落账回调指进来（dialog 构造早于 memory，槽在这时后装）
+        fullTurnSink = { turn -> commitFullTurn(turn) }
+
         // 摘要的触发点挂在**整条时间线**上（契约 §1：摘要从全量里压，网关只握自己那条 20 轮道）。
         // 冷启动回灌不漏：ConversationLog 的 seed 在构造时就有值，第一次 collect 立刻拿到全量。
         // 平时这里只是一次数轮次（≤200 条），真落库只在满 10 轮那一次。

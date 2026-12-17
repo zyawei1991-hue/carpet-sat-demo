@@ -57,6 +57,8 @@ import com.carpet.satdemo.core.screen.OtaPhase
 import com.carpet.satdemo.core.ai.TurnFrom
 import com.carpet.satdemo.core.ai.TurnScene
 import com.carpet.satdemo.core.ai.Domain
+import com.carpet.satdemo.core.memory.FullTurn
+import com.carpet.satdemo.core.memory.Speaker
 import com.carpet.satdemo.core.memory.MemoryEntry
 import com.carpet.satdemo.core.memory.MemoryKind
 import com.carpet.satdemo.core.memory.SummaryCompressor
@@ -1020,8 +1022,11 @@ private fun MemoryHarbor(s: CardScope) {
     val summary = s.app.memorySummary.collectAsState().value
     val up = s.app.memoryEgress.collectAsState().value
     val profiles = s.app.memoryProfiles.collectAsState().value
+    val fullTurns = s.app.memoryFullTurns.collectAsState().value
+    val speaker = s.app.speakerOverride.collectAsState().value
     val facts = remember(summary) { s.app.memoryFacts() }
     var wipeOpen by rememberSaveable { mutableStateOf(false) }
+    var turnWipeOpen by rememberSaveable { mutableStateOf(false) }
 
     CardTitle(
         "它记得你这些",
@@ -1030,6 +1035,10 @@ private fun MemoryHarbor(s: CardScope) {
             if (profiles.isNotEmpty()) {
                 if (isNotEmpty()) append(" · ")
                 append("${profiles.size} 条画像")
+            }
+            if (fullTurns.isNotEmpty()) {
+                if (isNotEmpty()) append(" · ")
+                append("${fullTurns.size} 轮原文")
             }
             if (isEmpty()) append("还没压出摘要")
         },
@@ -1071,6 +1080,9 @@ private fun MemoryHarbor(s: CardScope) {
         HairLine()
         ProfileRows(s, profiles)
     }
+    // ── 全量对话原文（owner 12-17 第一批）：可见 + 可单条删 + 一键全清 ──────────────
+    HairLine()
+    FullTurnRows(s, fullTurns, speaker, { turnWipeOpen = true })
     HairLine()
     Row(
         modifier = Modifier
@@ -1109,6 +1121,100 @@ private fun MemoryHarbor(s: CardScope) {
             },
             containerColor = Ink.Card,
         )
+    }
+    if (turnWipeOpen) {
+        AlertDialog(
+            onDismissRequest = { turnWipeOpen = false },
+            title = { Text("清空全量对话原文", color = Ink.TextHigh) },
+            text = {
+                Text(
+                    "只清逐轮原文这一层（${fullTurns.size} 轮），不动摘要与画像。清了之后家底页的这一节立刻见底，" +
+                        "不可恢复。要连对话台账一起清，用上面的「清空所有对话与记忆」。",
+                    color = Ink.TextMid,
+                    style = Type.Caption,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    s.app.clearMemoryFullTurns()
+                    turnWipeOpen = false
+                }) { Text("确认清空原文", color = Ink.Alert) }
+            },
+            dismissButton = {
+                TextButton(onClick = { turnWipeOpen = false }) { Text("算了", color = Ink.TextMid) }
+            },
+            containerColor = Ink.Card,
+        )
+    }
+}
+
+/** speaker 标签的人话（家底页展示用；只是标注，不影响上行） */
+private fun speakerLabel(sp: Speaker): String = when (sp) {
+    Speaker.adult -> "家长"
+    Speaker.child -> "小朋友"
+    Speaker.ai -> "它"
+    Speaker.unknown -> "没认出"
+}
+
+/**
+ * **全量对话原文那一段**（owner 12-17 第一批）。家底页要兑现四条：
+ * ① **看得见**：逐轮列出「问 / 答」，敏感的那一轮显示占位（原值没入库）；
+ * ② **删得掉**：每轮一个「删这轮」；另有一键全清（只清这一层，不动摘要/画像）；
+ * ③ **只沉底不自动删**：不随会话窗口淘汰，留到用户主动清（C5-A）；
+ * ④ **speaker 只是标注**：顶部一个自动/家长/小朋友三档切换，切的是"以后怎么标注"，不动任何上行开关。
+ */
+@Composable
+private fun FullTurnRows(
+    s: CardScope,
+    turns: List<FullTurn>,
+    speakerOverride: Speaker?,
+    onClear: () -> Unit,
+) {
+    Text("逐轮原文 · 只沉在本机，不自动删", style = Type.Body, color = Ink.TextHigh)
+    // C3：手动开关为主，亲子道默认推断兜底；三档里"自动"＝按场景推断，另两档＝家长显式覆盖
+    val modes = listOf(null to "自动", Speaker.adult to "家长", Speaker.child to "小朋友")
+    ChipBand(
+        items = modes.map { (sp, label) ->
+            ChipSpec(label = label, selected = speakerOverride == sp) {
+                s.app.setSpeakerOverride(sp)
+            }
+        },
+    )
+    Text(
+        "说话人只是记忆标注，不影响谁的话上行。",
+        style = Type.Caption,
+        color = Ink.TextLow,
+    )
+    if (turns.isEmpty()) {
+        Text("还没有逐轮原文 · 聊过之后这里才有", style = Type.Caption, color = Ink.TextLow)
+    } else {
+        HairLine()
+        turns.forEach { t ->
+            val head = buildString {
+                append(t.dayKey).append(" · ").append(speakerLabel(t.speaker))
+                t.scene?.let { append(" · ").append(it) }
+                if (t.redacted) append(" · 已脱敏")
+            }
+            ValueRow(head, t.question, Tone.Neutral)
+            t.answer?.let { ValueRow("答", it, Tone.Neutral) }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { s.app.deleteMemoryFullTurn(t.turnId) }) {
+                    Text("删这轮", style = Type.Caption, color = Ink.TextLow)
+                }
+            }
+            HairLine()
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onClear() }
+                .defaultMinSize(minHeight = 48.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("一键清空逐轮原文（${turns.size} 轮）", style = Type.Body, color = Ink.Alert)
+            Badge("只清这一层", Tone.Wait)
+        }
     }
 }
 

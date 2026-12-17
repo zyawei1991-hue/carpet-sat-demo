@@ -126,4 +126,20 @@ object MemoryRedlines {
         Redline.Health -> "健康数值"
         Redline.Track -> "精确位置轨迹"
     }
+
+    /** 全量原文入库时的占位：敏感轮次的原值绝不进 memory_turn，只留这一枚记号 */
+    const val MEMORY_PLACEHOLDER = "[已过滤：凭据/健康/精确位置]"
+
+    /**
+     * 全量原文入库前的脱敏（owner 12-17 拍板 C4「敏感字段过滤红线照旧」）。
+     * 返回 (可入库文本, 是否脱敏过)。车牌只掩码不丢字；凭据/健康数值/精确轨迹整段换占位，
+     * **原值绝不入库** —— 判定可进日志、值不回显（契约 §5.1 末句）。
+     */
+    fun forMemory(text: String): Pair<String, Boolean> {
+        if (CREDENTIAL.any { it.containsMatchIn(text) }) return MEMORY_PLACEHOLDER to true
+        if (clauses(text).any { healthClause(it) }) return MEMORY_PLACEHOLDER to true
+        if (TRACK.any { it.containsMatchIn(text) }) return MEMORY_PLACEHOLDER to true
+        val masked = maskPlate(text)
+        return masked to (masked != text)
+    }
 }
