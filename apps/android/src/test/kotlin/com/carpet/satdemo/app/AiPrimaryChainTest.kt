@@ -68,6 +68,28 @@ class AiPrimaryChainTest {
         assertEquals("https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", ep.chatUrl)
     }
 
+    // ── ①b 缺口1：界面真源判据（半配置不得虚报 dashscope） ───────────────────────────
+
+    @Test
+    fun `半配置端点在但 provider 不 live 界面不虚报直连主档`() {
+        // 半配置：ai.primary=direct → 端点对象在；但 dashscope key 空 → configured/live=false
+        val half = AiPrimaryChain.primaryOrNull("direct", "", "")!!
+        assertFalse("key 空 → 端点未配好", half.configured)
+        assertFalse("端点在但 live=false → 不许报 dashscope", AiPrimaryChain.reportDirect(half, false))
+        // 真接上：端点在 且 live → 报
+        val full = AiPrimaryChain.primaryOrNull("direct", "", "sk-test")!!
+        assertTrue("端点在且 live → 才报 dashscope", AiPrimaryChain.reportDirect(full, true))
+    }
+
+    @Test
+    fun `真源如实回退 端点缺失时即使 live 也不报且用 coze 或 maomao 兜底`() {
+        // 注入 live 的 provider 桩但端点为 null（测试/半装配场景）：只判 live 会虚报、取端点会 NPE
+        assertFalse("端点为 null 即便 live=true 也不报", AiPrimaryChain.reportDirect(null, true))
+        assertFalse("都没接 → 不报", AiPrimaryChain.reportDirect(null, false))
+        // 未开 direct：primaryOrNull 返回 null → 界面落回 1.29.76 现行为
+        assertNull(AiPrimaryChain.primaryOrNull("coze", "qwen-flash", "sk-x"))
+    }
+
     // ── ② 假 SSE 注入：SSE → 按句切 → 逐句回调 ────────────────────────────────────────
 
     private fun chunk(content: String) =
