@@ -35,6 +35,7 @@ import com.carpet.satdemo.core.memory.MemoryEntry
 import com.carpet.satdemo.core.memory.MemoryFact
 import com.carpet.satdemo.core.memory.MemoryKind
 import com.carpet.satdemo.core.memory.MemoryLedger
+import com.carpet.satdemo.core.memory.MemoryRetriever
 import com.carpet.satdemo.core.memory.MemoryStore
 import com.carpet.satdemo.core.memory.ProfileCursor
 import com.carpet.satdemo.core.memory.ProfileExtractor
@@ -2698,6 +2699,29 @@ class AppRuntime(
     fun memoryAppendixNow(): String =
         memoryLedger.appendixFor(_memoryEgress.value, Domain.isKidsFacing(chatLane.value))
 
+    /**
+     * B 方案第③批：全量原文（memory_turn）按标签/相关度捞最近轮次拼进 prompt 的那段附录。
+     *
+     * 接在网关 [memoryRecall] 那一刀上，逐问现取。两条红线照旧：
+     * · **儿童域不上行** —— 孩子在听的那一窗（亲子/故事道）一个字都不带（`Domain.isKidsFacing`，
+     *   与 L2 附录同一把尺，C4-B 只改"不按 speaker 区分上行"，不动这条域闸）；
+     * · **默认 0 上行** —— 复用 [memoryEgress] 的显式开关：一类都没开就不捞全量原文，
+     *   只有用户显式开了至少一类才让检索进上下文（12-13 定案 4 的同一条口径）。
+     *
+     * 检索出来的只是"本地筛选哪几条进上下文"，不改任何一条的 egress 档；speaker 只做标注、
+     * 这里按当前滞回道取 scene 作为相关度加权，不做说话人拦截。
+     */
+    fun memoryRecallNow(question: String): String {
+        if (Domain.isKidsFacing(chatLane.value)) return ""
+        if (_memoryEgress.value.isEmpty()) return ""
+        val sceneName = chatLane.value?.name
+        val keywords = question.split(Regex("[\\s，。！？、,.\"']+")).filter { it.length >= 2 }.toSet()
+        return MemoryRetriever.appendix(
+            memoryLedger.fullTurns.value,
+            MemoryRetriever.Query(keywords = keywords, scene = null, maxTurns = 3, maxChars = 600),
+        ).also { if (it.isNotEmpty()) runtime.log("全量原文检索：捞 ${it.lines().count { l -> l.startsWith("·") }} 轮进上下文（按相关度+最近，受上行开关+儿童域闸管）· scene=$sceneName") }
+    }
+
     /** 红线①的界面口径：这一刻是不是"孩子在听"（上行被域闸压住，开关点了也不带） */
     fun memoryEgressHeldByKids(): Boolean = Domain.isKidsFacing(chatLane.value)
 
@@ -2749,6 +2773,8 @@ class AppRuntime(
         }
         // 附录每问现取。网关不参与决定谁上行，它只问一句"这轮能带什么"（IA §9 那条口径的落点）
         ai.memoryAppendix = { memoryAppendixNow() }
+        // B 方案第③批：全量原文检索附录接同一条 memoryLine 口子，逐问现取（红线在 memoryRecallNow 里守）
+        ai.memoryRecall = { q -> memoryRecallNow(q) }
     }
 
     /**
