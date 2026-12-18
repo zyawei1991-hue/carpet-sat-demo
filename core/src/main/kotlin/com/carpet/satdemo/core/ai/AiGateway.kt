@@ -261,6 +261,144 @@ class AiGateway(
         )
     }
 
+    // ── B 方案第二批：工具注册表（function calling）────────────────────────────────
+    /**
+     * 工具执行器（宿主注入）。core 不认识 Android，只给一句 `(id, 参数 JSON) -> 结果文本`。
+     *
+     * **默认行为 = 全拒**：不认工具的执行器连取数都不该做，返回 denied 且 zero-call。宿主没注入时，
+     * 模型哪怕返回了 tool_calls，也只是拿到一句"没授权"，不会碰到任何真动作（出网/取数/落盘）。
+     */
+    @Volatile
+    var toolExecutor: suspend (id: String, args: String) -> ToolResult = { id, _ ->
+        ToolResult(callId = id, text = "这个动作现在做不了。", denied = true)
+    }
+
+    /** 发给模型的工具白名单（owner 12-19 拍板四项后的四个，set_album_pick 暂缓） */
+    private fun toolSpecs(): List<ToolSpec> = ToolRegistry.WHITELIST
+
+    /**
+     * 一条工具调用该不该执行 + 怎么执行。**四条红线都收在这一处**，逐条可测：
+     * ① 不在白名单 → 拒，执行器零调用（模型幻觉出的工具名一律不认）；
+     * ② 不可逆档 → 一律拒（本批白名单里没有，但注册表这扇门必须钉死）；
+     * ③ 权限不够（PermissionTier.allows，与 [can]/技能闸同一判据）→ 拒且执行器零调用，
+     *    出网工具没授权连取数都不做；
+     * ④ 出网工具的入参 args.text 过 [guard]（SosCopy.BANNED + kids 分级）—— 踩线整条不执行；
+     *
+     * 通过才调 [toolExecutor]，结果文本再过一次 [guard]（回填结果也不许带红线话）。
+     */
+    private suspend fun dispatchTool(call: ToolCall, kids: Boolean): ToolResult {
+        val spec = ToolRegistry.byId(call.name)
+            ?: return ToolResult(call.id, "没有这个动作。", denied = true).also {
+                log("工具 ${call.name} 不在白名单，拒绝（执行器零调用）")
+            }
+        if (spec.needs == PermissionTier.Irreversible) {
+            return ToolResult(call.id, "这个动作太危险，我不能替你做。", denied = true).also {
+                log("工具 ${call.name} 是不可逆档，一律拒绝（执行器零调用）")
+            }
+        }
+        if (!PermissionTier.allows(granted, spec.needs)) {
+            return ToolResult(call.id, "这个动作需要「${spec.needs.label}」权限，现在没开。", denied = true).also {
+                log("工具 ${call.name} 拦截：需要「${spec.needs.label}」，当前只到「${granted.label}」（执行器零调用）")
+            }
+        }
+        // ④ 出网工具的入参走文案闸：踩 SOS / 儿童红线就整条不执行（连 executor 都不碰）
+        val safeArgs = if (spec.needs.rank >= PermissionTier.NetworkOut.rank) guard(call.arguments, kids) else call.arguments
+        if (safeArgs != call.arguments) {
+            return ToolResult(call.id, "这句话我不能替你发出去。", denied = true).also {
+                log("工具 ${call.name} 入参踩线，已拦（执行器零调用）")
+            }
+        }
+        val raw = runCatching { toolExecutor(call.id, safeArgs) }
+            .getOrDefault(ToolResult(call.id, "这个动作没跑成。", denied = true))
+        // 回填结果也过闸：工具返回的话同样不许带"已送达"这类替平台认领的字
+        val guarded = raw.copy(callId = call.id, text = guard(raw.text, kids))
+        if (guarded.text != raw.text) log("工具 ${call.name} 回填踩线，已替换")
+        return guarded
+    }
+
+    /**
+     * 工具循环那一趟的取文本。**跟 [model] 同款 12s+1 重试**，但没有 onSentence ——
+     * 工具执行段全程静默（不吐句、不记对话账），只有最后那句话才由调用方送进发声通道。
+     * 这一条是硬纪律：跟双声修复 e195ead 同一口径，工具跑过的中间话绝不许开口。
+     *
+     * 上限 [ToolRegistry.MAX_ROUNDS] 轮：第 1 轮调模型 → 有 tool_calls 逐个分发 → 结果回填 →
+     * 第 2 轮再调模型出最终话术；第 2 轮还调工具就停（防死循环），拿它已经写的话兜底。
+     */
+    private suspend fun modelWithTools(
+        facts: String,
+        question: String,
+        persona: Persona,
+        kids: Boolean,
+        history: List<ChatTurn>,
+    ): String? {
+        if (!provider.live) {
+            log("端点没配齐（${provider.label}）：工具这一轮不试模型")
+            return null
+        }
+        var exchange: ToolExchange? = null
+        var finalText: String? = null
+        for (round in 0 until ToolRegistry.MAX_ROUNDS) {
+            val t0 = nowMs()
+            var comp = provider.completeWithTools(
+                facts, history, question, persona, toolSpecs(), exchange,
+            )
+            // 12s+1 重试：只在"完全没回来且本轮还没有工具调用"时重试一次（同 [model] 口径）
+            if (comp.text.isNullOrBlank() && !comp.hasToolCalls) {
+                log("${provider.label} 工具轮 ${round + 1} 第一趟没回来，再试一次")
+                comp = provider.completeWithTools(
+                    facts, history, question, persona, toolSpecs(), exchange,
+                )
+            }
+            log("${provider.label} 工具轮 ${round + 1} 用时 ${nowMs() - t0} ms（工具 ${comp.toolCalls.size} 条）")
+            finalText = comp.text
+            if (!comp.hasToolCalls) break // 模型给了最终话术，循环结束
+            if (round == ToolRegistry.MAX_ROUNDS - 1) {
+                log("工具循环到顶（${ToolRegistry.MAX_ROUNDS} 轮）仍有调用，停止分发，用已有话术兜底")
+                break
+            }
+            val results = comp.toolCalls.map { dispatchTool(it, kids) }
+            exchange = ToolExchange(comp.toolCalls, results)
+        }
+        return finalText
+    }
+
+    /**
+     * 工具注册表对话入口。**静默纪律**：工具执行段（[modelWithTools] 全部 + [dispatchTool]）不碰
+     * [onSentence]、不记对话账；只有最终那句话回来后，才走和 [ask] 相同的 [kidsGate] 逐句闸 +
+     * [guard] 整句闸，由调用方发声一次。这样工具跑过的中间话一个字都不会开口。
+     *
+     * 事实表、场景识别、人格、记忆附录都跟 [ask] 同一套口径，只是"取文本"那一刀换成工具循环。
+     */
+    suspend fun askWithTools(
+        question: String,
+        ctx0: SkillContext,
+        scene: TurnScene? = null,
+        turnId: String? = null,
+        onSentence: (String) -> Unit = {},
+        hint: String? = null,
+    ): AiReply {
+        val q = question.trim()
+        if (q.isEmpty()) return AiReply("想说点什么？", skill = null, source = ReplySource.LocalRule)
+        val decision = SceneRecognizer.decide(q, scene, heldLane)
+        heldLane = decision.lane
+        val persona = Persona.of(decision.scene ?: scene)
+        val effectiveHint = SceneHint.merge(hint, SceneKey.of(decision.scene))
+        val ctx = ctx0.copy(question = q)
+        val kids = kidsFilter && persona in KIDS_PERSONAS
+        val facts = summarize(ctx, persona, nowMs()) + hintLine(effectiveHint) + memoryLine(q)
+        val history = trackFor(persona).turns.toList()
+        val out = modelWithTools(facts, q, persona, kids, history)
+        // 只有最终话术这一趟才发声（逐句过 kids 闸、整句过 guard），工具执行段一字未吐
+        val reply = if (out != null) {
+            val safe = guard(out, kids)
+            safe.lines().filter { it.isNotBlank() }.forEach { line -> kidsGate(onSentence, kids)(line) }
+            AiReply(safe, skill = null, source = ReplySource.Model)
+        } else {
+            AiReply(noMatch(persona), skill = null, source = ReplySource.LocalFallback)
+        }
+        return record(reply, q, persona, turnId)
+    }
+
     private fun record(reply: AiReply, question: String, persona: Persona, turnId: String?): AiReply {
         // 历史按人格分道（§5.2），入哪条道、下次从哪条道取，都跟这轮的人格走
         val t = trackFor(persona)

@@ -93,8 +93,20 @@ fun baseUrlCandidates(raw: String): List<String> {
     }.distinct()
 }
 
-/** [turnId]：§5.2 多轮指代 —— 历史每条带轮次 id，序列化时钉在正文前，模型接「它」「那个」有个能指的东西 */
-data class ChatTurn(val role: String, val content: String, val turnId: String? = null) {
+/**
+ * [turnId]：§5.2 多轮指代 —— 历史每条带轮次 id，序列化时钉在正文前，模型接「它」「那个」有个能指的东西。
+ *
+ * 后两个字段是 B 方案第二批 function calling 的回填位，**默认 null，不带就不序列化、行为照旧**：
+ * - [toolCalls]：assistant 那一条"我要调这些工具"的声明（OpenAI `tool_calls` 数组）；
+ * - [toolCallId]：role=tool 那条结果消息对应的 call id（OpenAI `tool_call_id`）。
+ */
+data class ChatTurn(
+    val role: String,
+    val content: String,
+    val turnId: String? = null,
+    val toolCalls: List<ToolCall>? = null,
+    val toolCallId: String? = null,
+) {
     /** 发给模型的那份文本：有轮次 id 就带上前缀 */
     val wireText: String get() = turnId?.let { "[$it] $content" } ?: content
 }
@@ -126,6 +138,22 @@ interface AiProvider {
         persona: Persona = Persona.Guardian,
         onSentence: (String) -> Unit = {},
     ): String? = complete(facts, history, question, persona)
+
+    /**
+     * B 方案第二批：带工具白名单的一趟（非流式）。默认实现**退回 [complete] 且报告零工具调用** ——
+     * 不认工具的 provider（本机规则、各种假 provider、彩排台）行为一个字节不变，不用各自改。
+     *
+     * [tools] 是白名单规格，网关按顺序填进请求的 tools 数组；真 provider 从回包里解析
+     * `choices[0].message.tool_calls`。返回 [ToolCompletion]：正文和工具调用可以同时有，也可以只有其一。
+     */
+    suspend fun completeWithTools(
+        facts: String,
+        history: List<ChatTurn>,
+        question: String,
+        persona: Persona = Persona.Guardian,
+        tools: List<ToolSpec> = emptyList(),
+        toolMessage: ToolExchange? = null,
+    ): ToolCompletion = ToolCompletion(complete(facts, history, question, persona), emptyList())
 }
 
 /** 本地话术器：把 Skill 自己那句结论原样说出来。**这是默认 provider**，所以断网、没 key 也能演示，但界面得标 */
@@ -272,6 +300,115 @@ class OpenAiCompatProvider(
             error = last
             null
         }
+    }
+
+    /**
+     * B 方案第二批真出网那一趟：非流式、带工具白名单、解析 tool_calls（不做流式分片，留第三批）。
+     * 网关分发循环最多打 2 轮，第 2 轮把 [toolMessage] 回填进来让它接着说最终话术。
+     *
+     * 失败口径和 [complete] 完全一致：没配端点 / 明文 / 地址口径错都写准确的 [error]，
+     * 不把「地址多写了 /responses」和「网线没插」收成同一个 null。
+     */
+    override suspend fun completeWithTools(
+        facts: String,
+        history: List<ChatTurn>,
+        question: String,
+        persona: Persona,
+        tools: List<ToolSpec>,
+        toolMessage: ToolExchange?,
+    ): ToolCompletion {
+        if (!endpoint.configured) {
+            error = "地址 / 密钥 / 模型名少填了一项"
+            return ToolCompletion(null)
+        }
+        if (endpoint.baseUrl.startsWith("http://", ignoreCase = true)) {
+            error = "地址是 http://，这台 App 只放行 https（把 s 补上）"
+            return ToolCompletion(null)
+        }
+        val candidates = baseUrlCandidates(endpoint.baseUrl).ifEmpty {
+            error = "地址形状不对：${endpoint.baseUrl}"
+            return ToolCompletion(null)
+        }
+        val headers = mapOf(
+            "Content-Type" to "application/json",
+            "Authorization" to "Bearer ${endpoint.apiKey}",
+        )
+        return withContext(Dispatchers.IO) {
+            shapeFailure = false
+            var last: String? = null
+            for (base in candidates) {
+                val url = try {
+                    URI.create(base + "/chat/completions").toURL().toString()
+                } catch (e: IllegalArgumentException) {
+                    error = "地址形状不对：${endpoint.baseUrl}"
+                    return@withContext ToolCompletion(null)
+                }
+                val comp = requestTools(url, headers, facts, history, question, persona, tools, toolMessage)
+                if (comp != null) {
+                    correctedBase = base.takeIf { it != normalizeBaseUrl(endpoint.baseUrl) }
+                    return@withContext comp
+                }
+                last = error
+                if (!shapeFailure) break
+            }
+            error = last
+            ToolCompletion(null)
+        }
+    }
+
+    /** 带工具的真发一次。[toolMessage] 为 null = 第一轮；非 null = 回填了工具结果后的第二轮 */
+    private fun requestTools(
+        url: String,
+        headers: Map<String, String>,
+        facts: String,
+        history: List<ChatTurn>,
+        question: String,
+        persona: Persona,
+        tools: List<ToolSpec>,
+        toolMessage: ToolExchange? = null,
+    ): ToolCompletion? {
+        fun send(thinking: Boolean): ToolCompletion? = try {
+            val raw = transport(
+                url,
+                body(facts, history, question, thinking, persona, tools = tools, toolMessage = toolMessage),
+                headers,
+            )
+            val comp = parseCompletion(raw)
+            if (!comp.hasToolCalls && comp.text.isNullOrEmpty()) {
+                shapeFailure = true
+                error = "网关回了不是对话格式的内容：${raw.take(80).replace('\n', ' ')}"
+                null
+            } else {
+                error = null
+                comp
+            }
+        } catch (e: HttpStatusException) {
+            shapeFailure = e.looksLikeWrongPath
+            if (endpoint.disableThinking && e.code in 400..499 && !shapeFailure) {
+                // 网关嫌 thinking：去掉再试一次（同 request 那条口径）
+                try {
+                    val raw = transport(
+                        url,
+                        body(facts, history, question, false, persona, tools = tools, toolMessage = toolMessage),
+                        headers,
+                    )
+                    val comp = parseCompletion(raw)
+                    if (!comp.hasToolCalls && comp.text.isNullOrEmpty()) null else comp
+                } catch (again: Exception) {
+                    shapeFailure = again is HttpStatusException && again.looksLikeWrongPath
+                    error = "HTTP ${again.message}：去掉 thinking 后仍失败"
+                    null
+                }
+            } else {
+                error = "HTTP ${e.code}：${e.snippet.ifBlank { "网关没给正文" }}"
+                null
+            }
+        } catch (e: Exception) {
+            shapeFailure = false
+            error = reasonOf(e)
+            null
+        }
+        return send(endpoint.disableThinking)
     }
 
     /**
@@ -528,6 +665,9 @@ class OpenAiCompatProvider(
         thinking: Boolean,
         persona: Persona,
         stream: Boolean = false,
+        tools: List<ToolSpec> = emptyList(),
+        /** 工具回填那一轮：把 assistant 的 tool_calls 声明 + role=tool 结果一起带进去 */
+        toolMessage: ToolExchange? = null,
     ): String = buildString {
         append("{\"model\":\"").append(escape(endpoint.model)).append("\",")
         // 长答按句分段念（owner 11-16 拍的折中）：250 会把长答截成半句，抬到 900 给"念完一段"留量；
@@ -536,16 +676,66 @@ class OpenAiCompatProvider(
         append("\"temperature\":").append(tempOf(persona)).append(",\"messages\":[")
         append("{\"role\":\"system\",\"content\":\"").append(escape(systemOf(persona))).append("\"},")
         append("{\"role\":\"system\",\"content\":\"").append(escape("已知事实（只有这些是真的，缺的就说缺）：\n$facts")).append("\"}")
-        history.takeLast(HISTORY_TURNS).forEach { h ->
-            append(",{\"role\":\"").append(h.role).append("\",\"content\":\"").append(escape(h.wireText)).append("\"}")
+        history.takeLast(HISTORY_TURNS).forEach { h -> appendMessage(this, h) }
+        // 工具回填：assistant 声明 + 每个结果一条 role=tool。必须在 user 之前、按 OpenAI 顺序紧邻
+        if (toolMessage != null) {
+            val decl = buildString {
+                append("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[")
+                toolMessage.calls.forEachIndexed { i, c ->
+                    if (i > 0) append(',')
+                    append("{\"id\":\"").append(escape(c.id)).append("\",\"type\":\"function\",\"function\":{")
+                    append("\"name\":\"").append(escape(c.name)).append("\",")
+                    append("\"arguments\":").append(c.arguments.ifBlank { "{}" }).append("}}")
+                }
+                append("]}")
+            }
+            append(',').append(decl)
+            toolMessage.results.forEach { r ->
+                append(",{\"role\":\"tool\",\"tool_call_id\":\"").append(escape(r.callId))
+                    .append("\",\"content\":\"").append(escape(r.text)).append("\"}")
+            }
         }
         append(",{\"role\":\"user\",\"content\":\"").append(escape(question)).append("\"}")
         append("]")
+        // 白名单：只在给了 tools 时才序列化这个数组；不认工具的老路一个字节不变
+        if (tools.isNotEmpty()) {
+            append(",\"tools\":[")
+            tools.forEachIndexed { i, t ->
+                if (i > 0) append(',')
+                append("{\"type\":\"function\",\"function\":{")
+                append("\"name\":\"").append(escape(t.id)).append("\",")
+                append("\"description\":\"").append(escape(t.description)).append("\",")
+                append("\"parameters\":").append(t.parameters).append("}}")
+            }
+            append("]")
+        }
         // OpenAI 标准的流式开关。老网关不认这一项会直接忽略（回整段 JSON），
         // 也有的回 400 —— 那两种都会被 completeStream 整条退回非流式路
         if (stream) append(",\"stream\":true")
         if (thinking) append(",\"thinking\":{\"type\":\"disabled\"}")
         append("}")
+    }
+
+    /** 一条历史消息的标准序列化。[ToolCall]/[toolCallId] 是第二批新增，缺省时不带这两个键 */
+    private fun appendMessage(out: StringBuilder, h: ChatTurn) {
+        out.append(",{\"role\":\"").append(h.role)
+        // assistant 声明型消息（content 可能为空）：带上 tool_calls，别塞 wireText 前缀
+        if (h.toolCalls != null) {
+            out.append("\",\"content\":\"").append(escape(h.content)).append("\",\"tool_calls\":[")
+            h.toolCalls.forEachIndexed { i, c ->
+                if (i > 0) out.append(',')
+                out.append("{\"id\":\"").append(escape(c.id)).append("\",\"type\":\"function\",\"function\":{")
+                out.append("\"name\":\"").append(escape(c.name)).append("\",")
+                out.append("\"arguments\":").append(c.arguments.ifBlank { "{}" }).append("}}")
+            }
+            out.append("]}")
+            return
+        }
+        out.append("\",\"content\":\"").append(escape(h.wireText)).append("\"")
+        if (h.toolCallId != null) {
+            out.append(",\"tool_call_id\":\"").append(escape(h.toolCallId)).append("\"")
+        }
+        out.append('}')
     }
 
     companion object {
@@ -650,6 +840,28 @@ class OpenAiCompatProvider(
             (first["message"] as? JsonObject)?.get("content")?.let { return it.jsonPrimitive.content }
             first["text"]?.jsonPrimitive?.content
         }.getOrNull()
+
+        /**
+         * 第二批：解析 `choices[0].message` —— 正文（content 可能为 null）+ `tool_calls` 数组。
+         * 形状：`{"id":"call_1","type":"function","function":{"name":"find_car","arguments":"{}"}}`。
+         * arguments 是 JSON 字符串，原样留给网关/宿主解析，这里不解释。
+         */
+        fun parseCompletion(raw: String): ToolCompletion = runCatching {
+            val obj = json.parseToJsonElement(raw) as? JsonObject ?: return ToolCompletion(null)
+            val choices = obj["choices"] as? JsonArray ?: return ToolCompletion(null)
+            val first = choices.firstOrNull() as? JsonObject ?: return ToolCompletion(null)
+            val msg = first["message"] as? JsonObject ?: return ToolCompletion(null)
+            val text = (msg["content"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            val calls = (msg["tool_calls"] as? JsonArray)?.mapNotNull { el ->
+                val c = el as? JsonObject ?: return@mapNotNull null
+                val id = (c["id"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+                val fn = c["function"] as? JsonObject ?: return@mapNotNull null
+                val name = (fn["name"] as? JsonPrimitive)?.content ?: return@mapNotNull null
+                val args = (fn["arguments"] as? JsonPrimitive)?.content ?: "{}"
+                ToolCall(id, name, args)
+            } ?: emptyList()
+            ToolCompletion(text, calls)
+        }.getOrDefault(ToolCompletion(null))
 
         /**
          * Responses API 的回答。三种形状都要认：

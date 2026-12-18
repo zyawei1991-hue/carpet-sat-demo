@@ -29,6 +29,7 @@ import com.carpet.satdemo.core.ai.TurnFrom
 import com.carpet.satdemo.core.ai.TurnScene
 import com.carpet.satdemo.core.ai.TurnTrace
 import com.carpet.satdemo.core.ai.Domain
+import com.carpet.satdemo.core.ai.ToolResult
 import com.carpet.satdemo.core.memory.FullTurn
 import com.carpet.satdemo.core.memory.Speaker
 import com.carpet.satdemo.core.memory.MemoryEntry
@@ -2775,6 +2776,71 @@ class AppRuntime(
         ai.memoryAppendix = { memoryAppendixNow() }
         // B 方案第③批：全量原文检索附录接同一条 memoryLine 口子，逐问现取（红线在 memoryRecallNow 里守）
         ai.memoryRecall = { q -> memoryRecallNow(q) }
+        // B 方案第二批：工具执行器。**静默纪律**：这四个 helper 只读状态/拼文本、绝不调 say()
+        // 也不碰 dialog.log —— 工具跑过的中间话一个字都不上屏，只有最终话术那趟才发声。
+        // 权限/SOS/kids/Irreversible 四道闸在 core 的 AiGateway.dispatchTool 里已经守过，这里只管执行。
+        ai.toolExecutor = { id, args ->
+            ToolResult(
+                callId = id,
+                text = when (id) {
+                    "find_car" -> toolFindCarSilent()
+                    "report_vehicle_status" -> toolVehicleStatusSilent()
+                    "memory_recall" -> toolMemoryRecallSilent(args)
+                    "send_preset" -> toolSendPresetSilent(args)
+                    else -> "没有这个动作。"
+                },
+            )
+        }
+    }
+
+    // ── B 方案第二批：工具执行的静默取数（一律不调 say()、不碰 dialog.log）──────────
+    /** find_car：与 [findCar] 同源的状态，但只拼文本、不上屏 */
+    private fun toolFindCarSilent(): String {
+        val spot = _parkingSpot.value
+        val note = _parkingSpotNote.value.ifBlank { null }
+        val cloud = _dk.value.parkAddress?.takeIf { it.isNotBlank() }
+        return when {
+            cloud != null -> "合作方定位：$cloud（数字钥匙自检拿的）。车机闪灯鸣笛还没接，按这个位置过去"
+            spot != null -> "车停在 ${spot.describe()}" + (note?.let { "，备注：$it" } ?: "") + "。按这个点过去就能找到"
+            else -> "还没标记过车位：在数字钥匙卡点「标记当前手机定位」可以手动记"
+        }
+    }
+
+    /** report_vehicle_status：与 [reportVehicleStatus] 同源的整帧读数，只拼文本、不上屏 */
+    private fun toolVehicleStatusSilent(): String {
+        val u = usage()
+        val b = maint.board(u.waiting, u.capacity.takeIf { it > 0 }, maint.quotaReal)
+        val parts = mutableListOf<String>()
+        b.of(ReadingKey.RangeKm)?.let { parts += "续航 %.0f km".format(it.value) }
+        b.of(ReadingKey.FuelFraction)?.let {
+            val n = (it.value * 4).roundToInt().coerceIn(0, 4)
+            parts += if (n == 4) "油量满箱" else if (n == 0) "油量见底" else "油量 $n/4 箱"
+        }
+        b.of(ReadingKey.OdometerKm)?.let { parts += "里程 %,.0f km".format(it.value) }
+        return if (parts.isEmpty()) "车况数据还没接上真车" else "车况（示意数据）：" + parts.joinToString("，")
+    }
+
+    /** 从一层的 JSON 对象里抠一个字符串字段（工具入参就一层，避免为它拖进 JSON 库依赖） */
+    private fun jsonStringArg(args: String, key: String): String {
+        val m = Regex("\"$key\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"").find(args) ?: return ""
+        return m.groupValues[1].replace("\\\"", "\"").replace("\\\\", "\\").replace("\\n", "\n")
+    }
+
+    /** memory_recall：画像字段匹配（非语义检索），query 从 args 里抠出来，只返回命中条目的正文 */
+    private fun toolMemoryRecallSilent(args: String): String {
+        val query = jsonStringArg(args, "query").trim()
+        if (query.isEmpty()) return "没说要回忆哪一项。"
+        val hits = memoryLedger.profileEntries()
+            .filter { it.content.contains(query, ignoreCase = true) }
+            .take(3)
+            .map { it.content }
+        return if (hits.isEmpty()) "画像里没有「$query」这一条。" else hits.joinToString("；")
+    }
+
+    /** send_preset：只出"已登记"回执话术、不真发也不上屏；真发送仍由 UI 的 [sendPreset] 按钮那条路做 */
+    private fun toolSendPresetSilent(args: String): String {
+        val text = jsonStringArg(args, "text")
+        return com.carpet.satdemo.app.ui.ChatSendRouter.registerLine(petCalled(), text)
     }
 
     /**
