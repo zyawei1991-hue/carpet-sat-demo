@@ -166,16 +166,25 @@ class DialogBridge(
                             // 流式下"首字回"的真实含义提前到第一句生成完 —— 打点吃的就是这一刻
                             trace?.firstToken(id)
                         }
-                        onStreamSentence(
-                            DialogPayload(
-                                turnId = id,
-                                dir = DialogDir.down,
-                                text = line,
-                                source = DialogSource.model,
-                                skill = null,
-                                origin = via,
-                            ),
-                        )
+                        // 双声修复（owner 2026-12-18 现场「手机上语音有两个声音」）：
+                        // 先答（onLocalFirst）已经开口念过一遍后，模型这批流式句再 onStreamSentence
+                        // 就成了同一轮的第二遍声音。消音口径对齐 core AiGateway.answeredEarly
+                        // 「先答已播就不再开口」—— 这里不能用 reply.answeredEarly 字段（本场景
+                        // 模型最终回来了、该字段为 false），改用桥自己维护的早到句标记 earlyId，
+                        // 与整段落地时 replaceAiText 同一判据。文字不丢：整段落地时 earlyId != null
+                        // 分支仍把早到句就地换成整段答句。
+                        if (earlyId == null) {
+                            onStreamSentence(
+                                DialogPayload(
+                                    turnId = id,
+                                    dir = DialogDir.down,
+                                    text = line,
+                                    source = DialogSource.model,
+                                    skill = null,
+                                    origin = via,
+                                ),
+                            )
+                        }
                     }
                 },
                 onLocalFirst = { early ->
