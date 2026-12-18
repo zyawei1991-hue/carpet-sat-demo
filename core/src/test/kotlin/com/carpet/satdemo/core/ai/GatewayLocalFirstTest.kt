@@ -163,4 +163,50 @@ class GatewayLocalFirstTest {
         // 嘴只开一次：早到句
         assertEquals(listOf("本机：终端在线。"), r.answered.map { it.text })
     }
+
+    /**
+     * 双声回归钉测（owner 2026-12-18 现场「手机上语音有两个声音」）。
+     * 复现窗口：技能命中、首句晚于先答闸 —— 本机话术先开口念一遍，模型流式句随后才到。
+     * 修前 onStreamSentence 照发 → 同一轮两只嘴；修后早到句已开口，流式句不再上屏/出声，
+     * 文字仍由整段落地时的 replaceAiText 就地替换。
+     */
+    @Test
+    fun `双声回归 先答已播后流式句到达不重复上屏`() {
+        // 首句 300ms 才吐，先答闸 40ms：定时器先触发早到句（置 earlyId、念一遍），再吐流式句
+        val lateStream = object : AiProvider {
+            override val label = "晚吐流式假源"
+            override val live = true
+            override suspend fun complete(f: String, h: List<ChatTurn>, q: String, p: Persona) =
+                completeStream(f, h, q, p, {})
+            override suspend fun completeStream(
+                f: String, h: List<ChatTurn>, q: String, p: Persona, onSentence: (String) -> Unit,
+            ): String? {
+                delay(300)
+                onSentence("模型流式第一句。")
+                return "模型流式第一句。第二句。"
+            }
+        }
+        val pushed = mutableListOf<DialogPayload>()
+        val answered = mutableListOf<DialogPayload>()
+        val streamed = mutableListOf<DialogPayload>() // onStreamSentence 收集口
+        var clock = 1_795_200_000_000L
+        val bridge = DialogBridge(
+            gateway = AiGateway(skills = REG, provider = lateStream, localFirstMs = 40),
+            facts = { SkillContext(scene = "车") },
+            push = { pushed += it },
+            launch = { body -> runBlocking { body() } },
+            note = {},
+            nowMs = { clock++ },
+            onAnswer = { answered += it },
+            onStreamSentence = { streamed += it },
+        )
+        runBlocking { bridge.ask("链路怎么样", DialogOrigin.phone) }
+        // 早到句念过一遍，是这一轮唯一的声音
+        assertEquals(listOf("本机：终端在线。"), answered.map { it.text })
+        // 核心钉测：先答已播后，模型流式句不再 onStreamSentence（不重复上屏/出声）
+        assertTrue(streamed.isEmpty(), "先答已播后流式句又上屏＝双声：$streamed")
+        // 文字照常落地：整段就地替换早到句，时间线仍是一轮一答
+        assertEquals(listOf("链路怎么样", "模型流式第一句。第二句。"), bridge.log.turns.value.map { it.text })
+        assertEquals("模型流式第一句。第二句。", pushed.last().text)
+    }
 }
