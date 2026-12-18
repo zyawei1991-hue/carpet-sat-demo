@@ -62,6 +62,7 @@ class ScreenOtaStore(
     var onLog: (String) -> Unit = {}
 
     private var handshake: PairingHandshake? = null
+    private var handshakeStartedAt: Long = 0
     private var pendingUpgradeUrl: String? = null // 点了升级但要先配对：确认后自动补发
     private var manifestUrl: String = DEFAULT_MANIFEST_URL
 
@@ -120,6 +121,7 @@ class ScreenOtaStore(
     fun startPairing() {
         val hs = PairingHandshake(now = clock)
         handshake = hs
+        handshakeStartedAt = clock()
         _pairing.value = PairingUi.Handshaking
         onSendBle(hs.clientHello())
     }
@@ -151,6 +153,12 @@ class ScreenOtaStore(
         if (ui is PairingUi.Active && at >= ui.untilMs) {
             handshake?.reset()
             _pairing.value = PairingUi.Idle // 120s 过了：屏会拒命令，重新配对要用户再按一次键
+        }
+        // 握手阶段（等屏回 pairing_ready / 等用户按键）也要有兜底：屏没回应不能永远停在
+        // 「正在与圆屏配对…」——owner 12-18 实测「点了升级文字变配对中、两边都没反应」即此。
+        if (ui is PairingUi.Handshaking && at - handshakeStartedAt >= HANDSHAKE_TIMEOUT_MS) {
+            handshake?.reset()
+            _pairing.value = PairingUi.Failed(配对超时：屏没有回应。请确认屏已亮并显示「确认配对」，短按屏上物理键后再点一次升级)
         }
     }
 
@@ -210,6 +218,8 @@ class ScreenOtaStore(
          *（12-14 夜实测 json 1.27s、bin Range 206/0.73s 全场最快）。jsDelivr 的分支文件有 5 分钟
          * 边缘缓存（max-age=300）—— stable.json 改完头几分钟老内容可能还在，属已知口径。
          */
+        /** 握手阶段兜底时长：超时进 Failed 并给可操作文案（120s 是确认后的发送窗口，别混） */
+        const val HANDSHAKE_TIMEOUT_MS = 15_000L
         const val DEFAULT_MANIFEST_URL =
             "https://muse-ota-pkg-pfx9xy3gfer.qoder.zone/ota/stable.json"
 

@@ -166,6 +166,24 @@ class ScreenOtaStoreTest {
     }
 
     @Test
+    fun handshakingTimesOutWithActionableCopy() {
+        val s = store()
+        s.onScreenHello("v1.4.2")
+        s.check()
+        s.upgradeTapped() // 进 Handshaking（已发 clientHello，此假屏不回 pairing_ready）
+        assertTrue(s.pairing.value is ScreenOtaStore.PairingUi.Handshaking)
+        now[0] += ScreenOtaStore.HANDSHAKE_TIMEOUT_MS - 1
+        s.tick()
+        assertTrue(s.pairing.value is ScreenOtaStore.PairingUi.Handshaking) // 未到点不误杀
+        now[0] += 1
+        s.tick()
+        val failed = s.pairing.value
+        assertTrue(failed is ScreenOtaStore.PairingUi.Failed)
+        assertTrue("文案要可操作：${(failed as ScreenOtaStore.PairingUi.Failed).reason}",
+            failed.reason.contains("物理键"))
+    }
+
+    @Test
     fun receiptTimeoutFiresFromSendMoment() {
         val s = store()
         val screen = FakeScreen()
