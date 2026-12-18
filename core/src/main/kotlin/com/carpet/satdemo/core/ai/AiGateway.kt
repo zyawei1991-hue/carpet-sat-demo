@@ -70,6 +70,51 @@ class AiGateway(
             downstream(if (KidsContentGate.allow(s)) s else KidsContentGate.REPLACEMENT)
         }
 
+    /**
+     * L2 流式首句消音：模型按标注指令会在首行吐 `[SCENE:xxx]`，那行不能让 TTS 念出来。
+     * 只剥首句里的标注行；解析出的场景也在这里顺手记一笔（与整段 [learnScene] 同源）。
+     * 剥完若为空（整句就是一个标注）就不往下传，避免空串触发一次无意义的合成。
+     */
+    private fun sceneGate(downstream: (String) -> Unit, question: String): (String) -> Unit = { s ->
+        val key = SceneKey.parseModelTag(s)
+        if (key != null) learn(key, "流式首句", question)
+        val stripped = SceneKey.stripModelTag(s)
+        if (stripped.isNotBlank()) downstream(stripped)
+    }
+
+    /**
+     * L2 整段收口：从模型回答里解析首行标注 → 更新投票窗与 [autoOutfit]，剥掉标注行再交 guard。
+     * 解析失败 / auto / 未知词一律不改状态（维持现路由、不换装），正文原样返回。
+     */
+    private fun learnScene(raw: String, question: String): String {
+        val key = SceneKey.parseModelTag(raw) ?: return SceneKey.stripModelTag(raw)
+        learn(key, "整段", question)
+        return SceneKey.stripModelTag(raw)
+    }
+
+    /**
+     * 把一次识别出的 SceneKey 记进投票窗，按 L3 多数重算 autoOutfit；log 一行可追责（设计稿 §6-6）。
+     * 兜底闸 1/2 在 L2 这条路上同样生效：车况词命中直接钉 CAR、混合句维持不换 —— 模型标注不许翻盘。
+     */
+    private fun learn(key: SceneKey, via: String, question: String) {
+        val vehicle = SceneRecognizer.isVehicleQuestion(question)
+        val mixed = SceneRecognizer.mixedSceneCount(question) >= 2
+        when {
+            vehicle -> {
+                autoOutfit = SceneKey.OUTFIT_CAR
+                log("兜底闸1 车况词短路：outfit 钉 CAR(1)，藐模型标注 $key")
+            }
+            mixed -> log("兜底闸2 混合句：维持现 outfit $autoOutfit，藐模型标注 $key")
+            else -> {
+                recentScenes.addLast(key)
+                while (recentScenes.size > SceneRecognizer.VOTE_WINDOW) recentScenes.removeFirst()
+                val stable = SceneRecognizer.vote(recentScenes.toList())
+                autoOutfit = SceneRecognizer.recognizeOutfit(stable)
+                log("自动识别 outfit ← ${stable ?: "未稳定"} ($via, 模型标 $key) → $autoOutfit")
+            }
+        }
+    }
+
     /** 人格各一条历史（§5.2）：亲子页陪聊的话不该接在车载守护的历史后面被喂给模型 */
     private class Track {
         val turns = ArrayDeque<ChatTurn>()
@@ -80,6 +125,21 @@ class AiGateway(
 
     /** L3 滞回状态（SceneRecognizer 用）：上一轮自动识别出的道 + 已沿用轮数，换话题/出窗由调用清 */
     private var heldLane: Lane? = null
+
+    /**
+     * 场景识别 → 变装（设计稿 §2/§3，台账 reczz28kGMyWgdSe）：最近若干轮 L2 标注稳定出的 SceneKey。
+     * 只在这里累积、由 [SceneRecognizer.vote] 取多数；宿主（AppRuntime）在答句落地后读
+     * [autoOutfit] 写进 DemoRuntime。网关不认识屏幕，只给一个 int 决策值。
+     */
+    private val recentScenes = ArrayDeque<SceneKey>()
+
+    /**
+     * 此刻该给屏上小羊穿哪套（0 DAILY / 1 CAR / 2 FAMILY / 3 STORY / 4 ENGLISH）。
+     * 由最近一轮的 L1/L2/L3 + 三道闸合成；默认 0（日常），不识别就不换装。
+     */
+    @Volatile
+    var autoOutfit: Int = SceneKey.OUTFIT_DAILY
+        private set
 
     /**
      * 此刻滞回在哪条道上（批 0 分身页那行「域 · 人格道」的**唯一来源**，与识别日志同源）。
@@ -100,7 +160,9 @@ class AiGateway(
     fun newSession() {
         tracks.values.forEach { it.turns.clear() }
         heldLane = null
-        log("新开话题：模型上下文已清（各人格历史道 + 场景滞回归零）")
+        recentScenes.clear()
+        autoOutfit = SceneKey.OUTFIT_DAILY
+        log("新开话题：模型上下文已清（各人格历史道 + 场景滞回 + 变装投票窗归零）")
     }
 
     /** 会话窗口在这一刀收：窗一过先清这条人格的历史，别人格的不动 */
@@ -173,10 +235,12 @@ class AiGateway(
         if (skill == null) {
             // 没命中关键词也要能答：走模型，但事实表里只有状态机给得出的东西。
             // 事实表按人格取材 —— 亲子/助手态不喂卫星，模型手里没卫星料就绕不回卫星
-            val facts = summarize(ctx, persona, nowMs())
-            val out = model(facts + hintLine(effectiveHint) + memoryLine(), q, persona, onSentence = kidsGate(onSentence, kids))
+            // L2 标注指令追加到事实表尾：走 system 那条路，流式/非流式/responses 三条路全覆盖，
+            // disableThinking 重试分支也自动带上（设计稿 §2.2）。
+            val facts = summarize(ctx, persona, nowMs()) + "\n" + SceneKey.TAG_INSTRUCTION
+            val out = model(facts + hintLine(effectiveHint) + memoryLine(), q, persona, onSentence = sceneGate(kidsGate(onSentence, kids), q))
             return record(
-                if (out != null) AiReply(guard(out, kids), skill = null, source = ReplySource.Model)
+                if (out != null) AiReply(guard(learnScene(out, q), kids), skill = null, source = ReplySource.Model)
                 else AiReply(noMatch(persona), skill = null, source = ReplySource.LocalFallback),
                 q,
                 persona,
@@ -216,7 +280,8 @@ class AiGateway(
         // 流式只要吐过一句就不抢嘴 —— 模型的话已经让屏幕开口了，再插一句本机话术是双嘴红线。
         val spokeAny = AtomicBoolean(false)
         val earlyFired = AtomicBoolean(false)
-        val streamGate: (String) -> Unit = { s -> spokeAny.set(true); kidsGate(onSentence, kids)(s) }
+        // L2：流式首句若带 [SCENE:xxx] 由 sceneGate 剥掉并解析，不会被 TTS 念出来；spokeAny 判定照旧
+        val streamGate: (String) -> Unit = { s -> spokeAny.set(true); sceneGate(kidsGate(onSentence, kids), q)(s) }
         val out: String? = coroutineScope {
             val job = if (result.line != null && provider.live && localFirstMs > 0) launch {
                 delay(localFirstMs)
@@ -226,7 +291,7 @@ class AiGateway(
                 }
             } else null
             val answer = model(
-                facts + hintLine(effectiveHint) + memoryLine() + summarize(ctx, persona, nowMs()), q, persona,
+                facts + hintLine(effectiveHint) + memoryLine() + summarize(ctx, persona, nowMs()) + "\n" + SceneKey.TAG_INSTRUCTION, q, persona,
                 fallbackNote = "用技能自己的话术兜底", onSentence = streamGate,
             )
             job?.cancel()
@@ -234,7 +299,7 @@ class AiGateway(
         }
         return record(
             AiReply(
-                text = out?.let { guard(it, kids) } ?: result.line ?: "这条我现在说不了。",
+                text = out?.let { guard(learnScene(it, q), kids) } ?: result.line ?: "这条我现在说不了。",
                 skill = skill.id,
                 source = if (out != null) ReplySource.Model else if (provider.live) ReplySource.LocalFallback else ReplySource.LocalRule,
                 mocked = result.mocked,

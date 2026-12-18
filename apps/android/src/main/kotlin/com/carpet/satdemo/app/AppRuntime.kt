@@ -2526,11 +2526,19 @@ class AppRuntime(
         screenScene = { screenSceneOf(runtime.status.value.screenPage) },
         // 答句落地之后合成语音推给屏。**问句不回镜的那一侧也不会走到这儿**，
         // 所以屏上不会把车主自己问的那句又念一遍
-        onAnswer = { d -> voice.speak(d.turnId, d.text, d.origin) },
+        onAnswer = { d ->
+            voice.speak(d.turnId, d.text, d.origin)
+            // 场景识别 → 变装（设计稿 §4）：答句落地后把网关算出的 outfit 写到屏幕状态；
+            // 变化沿才推帧，同值不重绘。早到句那一轮整段不走 onAnswer，由下面的流式回调兜住。
+            if (runtime.setOutfit(ai.autoOutfit)) runtime.pushState()
+        },
         trace = turnTrace,
         // §5.1-1 流式：第一句一凑齐就先开合成（voice.speak 自己排串行 worker，模型还在写第二句）。
         // 这一轮交过早到句后，DialogBridge 不再把整段交给 onAnswer —— 不会念两遍
-        onStreamSentence = { d -> voice.speak(d.turnId, d.text, d.origin) },
+        onStreamSentence = { d ->
+            voice.speak(d.turnId, d.text, d.origin)
+            if (runtime.setOutfit(ai.autoOutfit)) runtime.pushState()
+        },
         // 家长端管控 B 项（owner 12-12 拍板）：开关从设置读（默认开=拦）。
         // "此刻在不在静默窗"不用喂 —— core 默认走真钟（KidsQuietHours.isQuietNow），
         // 手机上没有假钟的场景。

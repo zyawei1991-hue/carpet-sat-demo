@@ -435,6 +435,19 @@ class DemoRuntime(
         return changed
     }
 
+    /**
+     * 场景识别 → 小羊变装（设计稿 §4，台账 reczz28kGMyWgdSe）。宿主在答句落地后把
+     * [AiGateway.autoOutfit] 写进来；变化才推帧，避免同值重复帧让屏反复重绘。
+     * 安全卡面强制归零不在这里做 —— 在那儿按实时 SOS/越界状态判（见 noteScreenCard），
+     * 这样即便识别状态还挂着 CAR，SOS 一响当帧立刻回日常。
+     */
+    fun setOutfit(outfit: Int): Boolean {
+        val safe = outfit.coerceIn(0, 4)
+        val changed = autoOutfit != safe
+        autoOutfit = safe
+        return changed
+    }
+
     fun armSentinel(on: Boolean) = engine.armSentinel(on)
 
     /** 围栏。给了圆就越界由引擎按定位算，见 [DemoEngine.setFence] 那段为什么 */
@@ -790,6 +803,8 @@ class DemoRuntime(
     private var screenThinking: Boolean = false
     /** 最近一句答句自带的那张脸。只在对话卡还新鲜的那 30 秒里生效，过期就交还给策略 */
     private var dialogMood: UiEmotion? = null
+    /** 场景识别给出的变装档（0–4），宿主在答句落地后写入；安全卡面在 noteScreenCard 里强制归零 */
+    private var autoOutfit: Int = 0
     private var screenTzMin: Int? = null
     private var lastDecision: CardPolicy.Decision? = null
     private var lastPokeMs: Long? = null
@@ -1018,7 +1033,11 @@ class DemoRuntime(
             val sosBusy = snap.sos.level == SosLevel.armed || snap.sos.level == SosLevel.pending || snap.sos.level == SosLevel.sent
             if (screenThinking && !sosBusy && !(snap.fence.active && !snap.fence.inside)) UiEmotion.thinking else base
         }
-        val ui = UiState(d.card, mood, screenTzMin, screenPage)
+        // 变装（设计稿 §3/§6 安全红线）：安全卡面（SOS 进行中 / 越界）强制 0，不换装不换脸；
+        // 其余按场景识别的稳定结果。加性字段，老固件忽略未知键不黑屏。
+        val sosBusy = snap.sos.level == SosLevel.armed || snap.sos.level == SosLevel.pending || snap.sos.level == SosLevel.sent
+        val outfit = if (sosBusy || (snap.fence.active && !snap.fence.inside)) 0 else autoOutfit
+        val ui = UiState(card = d.card, emotion = mood, tzMin = screenTzMin, page = screenPage, outfit = outfit)
         engine.onUiChanged(ui)
         if (d.card != lastDecision?.card || d.why != lastDecision?.why) {
             log("屏画 ${d.card} · ${ui.emotion?.name}｜${d.why}")
