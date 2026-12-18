@@ -160,6 +160,9 @@ class AiGateway(
             decision.note?.let { log(it) }
         }
         val persona = Persona.of(decision.scene ?: scene)
+        // B 方案第④批：自动识别出的 SceneKey 追加对应口吻行到 system prompt（走现有 hint 口子）。
+        // 手动 hint 优先（用户钉的场景 chip 压过自动识别）；story/english 只换口吻、不改人格（见 SceneKey）。
+        val effectiveHint = SceneHint.merge(hint, SceneKey.of(decision.scene))
         // 问句原话盖进事实上下文：技能要用原话抽搜索词（poi.nearby 的「附近哪修车」→「汽修」）
         val ctx = ctx0.copy(question = q)
         // 儿童内容分级（家长端管控 A 项）跟着人格走：亲子三档（陪伴/故事/陪练）的话最终都落进孩子耳朵。
@@ -171,7 +174,7 @@ class AiGateway(
             // 没命中关键词也要能答：走模型，但事实表里只有状态机给得出的东西。
             // 事实表按人格取材 —— 亲子/助手态不喂卫星，模型手里没卫星料就绕不回卫星
             val facts = summarize(ctx, persona, nowMs())
-            val out = model(facts + hintLine(hint) + memoryLine(), q, persona, onSentence = kidsGate(onSentence, kids))
+            val out = model(facts + hintLine(effectiveHint) + memoryLine(), q, persona, onSentence = kidsGate(onSentence, kids))
             return record(
                 if (out != null) AiReply(guard(out, kids), skill = null, source = ReplySource.Model)
                 else AiReply(noMatch(persona), skill = null, source = ReplySource.LocalFallback),
@@ -223,7 +226,7 @@ class AiGateway(
                 }
             } else null
             val answer = model(
-                facts + hintLine(hint) + memoryLine() + summarize(ctx, persona, nowMs()), q, persona,
+                facts + hintLine(effectiveHint) + memoryLine() + summarize(ctx, persona, nowMs()), q, persona,
                 fallbackNote = "用技能自己的话术兜底", onSentence = streamGate,
             )
             job?.cancel()

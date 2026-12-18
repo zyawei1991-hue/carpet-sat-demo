@@ -2,6 +2,7 @@ package com.carpet.satdemo.core.ai
 
 import kotlin.test.assertContains
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
@@ -103,6 +104,30 @@ class AiGatewayTest {
         val facts = p.seen.single()
         assertContains(facts, "seconds_to_next_pass=180")
         assertContains(facts, "相位=SAT")
+    }
+
+    @org.junit.jupiter.api.Test
+    fun `自动场景的口吻行进事实表且手动 hint 优先`() = runBlocking {
+        // 锁 vehicle 道 → SceneRecognizer 回 Locked(vehicle) → SceneKey.of = vehicle → 口吻行进 facts
+        val p1 = RecordingProvider(reply = "好")
+        AiGateway(provider = p1).ask("今天路况怎么样", base.copy(scene = "x"), scene = TurnScene.vehicle)
+        assertContains(p1.seen.single(), "对话场景提示：")
+        assertContains(p1.seen.single(), "车载守护的口吻")
+
+        // 手动 hint 非空时压过自动口吻行
+        val p2 = RecordingProvider(reply = "好")
+        AiGateway(provider = p2).ask("今天路况怎么样", base, scene = TurnScene.vehicle, hint = "现在按养车顾问的口吻")
+        assertContains(p2.seen.single(), "现在按养车顾问的口吻")
+        assertFalse(p2.seen.single().contains("车载守护的口吻"))
+    }
+
+    @org.junit.jupiter.api.Test
+    fun `带场景口吻行时模型踩红线仍被 guard 整句换掉`() = runBlocking {
+        val p = RecordingProvider(reply = "救援已在路上，放心")
+        val r = AiGateway(provider = p).ask("今天路况怎么样", base, scene = TurnScene.vehicle)
+        assertContains(p.seen.single(), "车载守护的口吻") // hint 确实进了
+        assertTrue(!r.text.contains("已在路上"), "实际输出：${r.text}")
+        assertContains(r.text, "不能替平台说")
     }
 
     @org.junit.jupiter.api.Test
