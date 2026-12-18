@@ -61,6 +61,19 @@ class AiGateway(
     var memoryAppendix: () -> String = { "" }
 
     /**
+     * B 方案第③批：全量原文（memory_turn）的检索附录，接在同一条 `memoryLine` 口子上。
+     *
+     * 宿主拿当前问句按标签/相关度捞最近轮次、拼好喂进来；**默认空串 = 一个字都不带**，
+     * 这样老宿主、彩排台、既有单测不注入就完全不变。网关不认识落盘也不决定谁上行
+     * （同 [memoryAppendix] 那条纪律）：出网闸（儿童域不上行）+ 显式开关都在宿主侧的
+     * lambda 里做，这里只负责"把这段附录能不能拼在事实表后面"。
+     *
+     * [question] = 本轮问句原文，供宿主做相关度关键词；网关不改它、也不解释它。
+     */
+    @Volatile
+    var memoryRecall: (question: String) -> String = { "" }
+
+    /**
      * 亲子档的逐句闸：流式那句马上要合成开口，等不到整段回来再把关。
      * 非亲子档原样透传（函数不变），不给守护档的句子里硬塞一层判定。
      */
@@ -171,7 +184,7 @@ class AiGateway(
             // 没命中关键词也要能答：走模型，但事实表里只有状态机给得出的东西。
             // 事实表按人格取材 —— 亲子/助手态不喂卫星，模型手里没卫星料就绕不回卫星
             val facts = summarize(ctx, persona, nowMs())
-            val out = model(facts + hintLine(hint) + memoryLine(), q, persona, onSentence = kidsGate(onSentence, kids))
+            val out = model(facts + hintLine(hint) + memoryLine(q), q, persona, onSentence = kidsGate(onSentence, kids))
             return record(
                 if (out != null) AiReply(guard(out, kids), skill = null, source = ReplySource.Model)
                 else AiReply(noMatch(persona), skill = null, source = ReplySource.LocalFallback),
@@ -223,7 +236,7 @@ class AiGateway(
                 }
             } else null
             val answer = model(
-                facts + hintLine(hint) + memoryLine() + summarize(ctx, persona, nowMs()), q, persona,
+                facts + hintLine(hint) + memoryLine(q) + summarize(ctx, persona, nowMs()), q, persona,
                 fallbackNote = "用技能自己的话术兜底", onSentence = streamGate,
             )
             job?.cancel()
@@ -273,7 +286,9 @@ class AiGateway(
      * 也可能在家底页被逐条关掉或被清空，抓到引用上的那份就是过期的上行面。
      * 取不到就当没有 —— 落盘读失败不许把一句话问不出答案来（同 `TurnStore` 那条纪律）。
      */
-    private fun memoryLine(): String = runCatching { memoryAppendix() }.getOrDefault("")
+    private fun memoryLine(question: String): String = runCatching {
+        memoryAppendix() + memoryRecall(question)
+    }.getOrDefault("")
 
     /**
      * 真模型那一趟。两个调用点只差兜底那句的措辞，所以失败日志在这里统一带上耗时和原因。

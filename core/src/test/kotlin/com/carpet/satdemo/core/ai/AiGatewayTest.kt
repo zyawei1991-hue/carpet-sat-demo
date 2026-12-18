@@ -106,6 +106,36 @@ class AiGatewayTest {
     }
 
     @org.junit.jupiter.api.Test
+    fun `记忆检索附录接进事实表且拿到本轮问句`() = runBlocking {
+        val p = RecordingProvider(reply = "好")
+        val g = AiGateway(provider = p)
+        val seenQuestions = mutableListOf<String>()
+        g.memoryRecall = { q -> seenQuestions += q; "从前的对话：$q\n" }
+        // 走没命中技能的分支（memoryLine 在那一刀拼进去）
+        g.ask("晚饭想吃点清淡的", base)
+        val facts = p.seen.single()
+        assertContains(facts, "从前的对话：晚饭想吃点清淡的")
+        assertEquals(listOf("晚饭想吃点清淡的"), seenQuestions)
+    }
+
+    @org.junit.jupiter.api.Test
+    fun `检索附录默认空串时行为与不接一样`() = runBlocking {
+        val p = RecordingProvider(reply = "好")
+        val g = AiGateway(provider = p) // memoryRecall 默认 { "" }
+        g.ask("晚饭吃什么", base)
+        assertTrue(!p.seen.single().contains("从前的对话"))
+    }
+
+    @org.junit.jupiter.api.Test
+    fun `检索 lambda 抛错时当成没有记忆不把整句问炸`() = runBlocking {
+        val p = RecordingProvider(reply = "好")
+        val g = AiGateway(provider = p)
+        g.memoryRecall = { throw IllegalStateException("落盘坏了") }
+        val reply = g.ask("过境窗口什么时候开", base)
+        assertEquals(ReplySource.Model, reply.source)
+    }
+
+    @org.junit.jupiter.api.Test
     fun `模型说破红线的那句会被换掉`() = runBlocking {
         val p = RecordingProvider(reply = "别担心，救援已在路上。")
         val g = AiGateway(provider = p)
