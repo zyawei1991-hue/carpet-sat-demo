@@ -53,4 +53,18 @@ object AiPrimaryChain {
      */
     fun primaryOrNull(primary: String, model: String, apiKey: String): AiEndpoint? =
         if (directEnabled(primary)) directEndpoint(model, apiKey) else null
+
+    /**
+     * 界面「当前接的是哪个模型」该不该把直连主档报成真源 —— **合取判据**：端点在 `且` provider 真 live。
+     *
+     * 背景（缺口1）：旧口径只看 `directEndpoint != null`。而 [primaryOrNull] 只认 `ai.primary`、
+     * 不校验 apiKey，故半配置（`ai.primary=direct` 但没填 `dashscope.apiKey`）时端点仍在、
+     * 但 [AiEndpoint.configured] 为 false → `directProvider.live=false` → activeProvider 实则落回
+     * maomao/coze。旧口径就会让界面报 dashscope qwen-flash、网关却走旧链，是注释声称要避免的假真源。
+     *
+     * 判据与 [AppRuntime.directConfigured]（directProvider.live）同源，但必须**同时校验端点非空**：
+     * 测试注入 live 的 provider 桩而端点为 null 时，只判 live 会误报、取端点还会 NPE。两端都真才算真接上。
+     */
+    fun reportDirect(endpoint: AiEndpoint?, providerLive: Boolean): Boolean =
+        endpoint != null && providerLive
 }

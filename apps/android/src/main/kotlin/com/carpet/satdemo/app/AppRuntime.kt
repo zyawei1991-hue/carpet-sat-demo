@@ -2309,12 +2309,14 @@ class AppRuntime(
 
     /**
      * 界面上「当前接的是哪个模型」那一格的数据源。**按真正生效的后端报**：
-     * 开了直连主档就标 dashscope · qwen-flash；没开才看配没配扣子，最后落回 maomao 端点。
-     * 不这么报会出现最尴尬的一种假真源——接了新主档、界面却念扣子或 maomao 的模型名。
-     * `configured` 三项都非空即真，故每一档在界面上算「接上了真源」，这正是事实。
+     * 直连主档真接上（端点在且 provider live）才标 dashscope · qwen-flash；否则看配没配扣子，最后落回 maomao。
+     * 不这么报会出现最尴尬的一种假真源——界面念着 dashscope、网关实际却走 maomao/coze 的旧链。
+     * 缺口1 修准：判据从「端点非空」改为 [AiPrimaryChain.reportDirect]（端点在 且 provider.live），
+     * 与 [directConfigured] 同源。半配置（开了 direct 却没填 dashscope key）时端点在但 live=false，
+     * 现在如实回退到 coze/maomao，不再虚报 dashscope。
      */
     val aiEndpoint: StateFlow<AiEndpoint> = when {
-        directEndpoint != null -> MutableStateFlow(directEndpoint!!)
+        AiPrimaryChain.reportDirect(directEndpoint, directProvider?.live == true) -> MutableStateFlow(directEndpoint!!)
         cozeProvider.live -> MutableStateFlow(AiEndpoint("coze", "内置", "扣子 · ${BuildConfig.COZE_BOT_ID}"))
         else -> _endpoint
     }
