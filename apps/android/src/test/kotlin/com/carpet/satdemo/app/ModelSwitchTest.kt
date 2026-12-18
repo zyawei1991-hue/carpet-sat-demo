@@ -36,7 +36,14 @@ class ModelSwitchTest {
         app.setAiModel("   ")
         assertEquals("空模型名把当前档抹了", "some-stronger-model", app.fallbackEndpoint.value.model)
 
-        if (app.cozeConfigured) {
+        // 「当前模型」格必须念**此刻真正在答的那一路**（1.29.78 起出包烤了 ai.primary=direct，
+        // 直连主档 live 时在答的是 dashscope —— 旧断言写死「念扣子」是 1.29.78 前的基线假设）。
+        if (app.directConfigured) {
+            assertTrue(
+                "直连主档在答时「当前模型」格必须念 dashscope：${app.aiEndpoint.value.model}",
+                app.aiEndpoint.value.model.contains("qwen") || app.aiEndpoint.value.model.contains("dashscope"),
+            )
+        } else if (app.cozeConfigured) {
             assertTrue(
                 "走扣子时「当前模型」那一格被本机换档改了口：界面念的必须是在答的那一路",
                 app.aiEndpoint.value.model.startsWith("扣子"),
