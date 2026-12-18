@@ -30,8 +30,8 @@ CST9217 触摸、ES8311+NS4150B、16MB flash + 8MB octal PSRAM）。
   （那条提交就是官方 zip 的快照，**里面一个我们的字都没有**）。
 - **没有 remote，也永远不要加。** 这棵树混着第三方 BSP 预编译 blob 和客户材料；
   要往任何地方同步只走 `muse-carpet.patch` 这一条口（见下一节）。
-- 我们的全部改动 = 49 个文件、12456 行新增 / 164 行删（文本部分；另有三份二进制素材：298,572 字节的字库、
-  445,568 字节的星轨钟面底图和 16,125 字节的相册台架测试 JPEG）（`muse-carpet.patch`，20,012 行 / 1,089,411 字节，
+- 我们的全部改动 = 59 个文件、16393 行新增 / 193 行删（文本部分；另有三份二进制素材：305,708 字节的字库、
+  445,568 字节的星轨钟面底图和 16,125 字节的相册台架测试 JPEG）（`muse-carpet.patch`，24,212 行 / 1,294,988 字节，
   `git diff --binary` 打的，三份二进制在里面都是 base85 段。）
   这两个数字每次重打 patch 都要跟着改，别信上一版留下的 —— 这一组是 2026-12-05（11-28 三项 P0 根修 + 11-30 导航页/
   滑窗重设计 + 11-30 复测夜 muse_serial 栈溢出修复 + 12-01 相册入口修复：氛围轮换收敛成 时钟↔相册、
@@ -64,7 +64,8 @@ CST9217 触摸、ES8311+NS4150B、16MB flash + 8MB octal PSRAM）。
   SchemaDriftTest 口径一字未改），`>click` 台架口只认 poke/detail，
   详见 carpet-sat-demo/docs/SCREEN-UX-FIX-2026-12-07.md §④拍板后续）
   在本机实读的；SHA-256
-  `14d0aa2c2ca7c0e8b1e04afb3129c5dd070e2f4ab7d5d945b237a1407ff65c4c`。
+  `b8a8c4b7ef0fd64b8e7edec517ed7f5f9a919620ff732f4e0b18039db0c88606`（2026-12-19 重打；
+  上一版 14d0aa2c… 是 12-05 口径，后见 12-18 及 12-19 流水条目）。
   **这一版 snapshot 打的时候 owner 正在本机并行改同一棵树**（muse_input.c / muse_settings_ui.c/.h /
   muse_chat.c / carpet_page.c 等都有 12-04/05 的进行中改动），表里的数字按打 patch 那一刻实读，
   owner 收尾后再重打会再变，别拿这版当他们的定稿。
@@ -1013,6 +1014,25 @@ CST9217 触摸、ES8311+NS4150B、16MB flash + 8MB octal PSRAM）。
     identical`**，SHA-256
     `e8b4fa14e9782d3b420d8c8342cfac8fa36ccaab390e6f4fd7acf939e6e34449`。
 
+  - 2026-12-19（晨）**圆屏 2/3 采样率根修 + OTA 配对中文落库 + v0.1.2 发布版**——
+    ①根因与修复：12-18 BLE 内存救急改的 BSP `dma_desc_num = 2` 是 2/3 采样率唯一根因（非时钟）。
+    IDF esp_driver_i2s 的 msg_queue 容量 = desc数-1（desc=2 → 容量 1），读写循环以
+    「队列空位≤1」判换 desc——容量 1 时每轮迭代必触发，半满描述符被废弃：RX 每 read(1280B)
+    消耗 2 个整 desc 线时间（30ms）只交 1280B，有效 10666.7 Hz、丢 25% 样本；TX 同构出陈旧数据。
+    此前两轮寄存器探针（I2S0/I2S1/GPIO 矩阵/BBPLL/ES7210/ES8311 全对）与 XTAL 源探针无效
+    由此全解：线速一直 16k，坏的是驱动层吞吐；「自检采样率」实为阻塞 I/O 吞吐，对 DMA 配置敏感。
+    修 = `dma_desc_num=6, dma_frame_num=80`（320B/desc，muse 320 帧 chunk 恰 4 desc 整块；
+    DMA 占用与 2×240 峰值/稳态相同，BLE 挤内存场景同样安全）。上板 COM8 实测
+    capture 15971 / playback 16000 Hz（修复前 10655/10657），mic corr 0.99，无 NO_MEM。
+    BSP 改动在 muse 树 `esp32/patches/0001-waveshare-bsp-audio-dma-desc-6x80-fix.patch`
+    落库跟踪（managed_components 整体 gitignore；muse-carpet.patch 内 BSP 全文件段同步携带修复）。
+    ②OTA 配对中文文案（配对卡 4 条 + 全部动态串）随 carpet 快照入库（carpet_lang_zh.c）。
+    ③版本 v0.1.2：12-16 测试包已占 v0.1.1（Qoder Sites stable.json latest=v0.1.1），修复版须
+    更高过 ota.c 版本闸（semver；999.0.0 老基线设备需 App 侧 force）。
+    重打 patch（上一版 49 文件 / 12,966+ / 164- / 20,522 行 / 1,119,203 字节、SHA `e8b4fa14…`
+    是 12-17 音频 busy 那轮口径）：**59 文件 / 16,393+ / 193- / 24,212 行 / 1,294,988 字节**，
+    `verify_carpet_patch.py` `git apply: OK (62 sections)` / **`byte-compare: 62/62 identical`**，
+    SHA-256 `b8a8c4b7ef0fd64b8e7edec517ed7f5f9a919620ff732f4e0b18039db0c88606`。
 `CONFIG_MUSE_CARPET_CARDS=n` 时行为与上游逐条等价（圆点偏移公式、`settings` 判定都逐式对过），
 所以这一版可以随时退回"就是官方固件"。
 
