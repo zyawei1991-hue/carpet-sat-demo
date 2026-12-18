@@ -134,9 +134,10 @@ class AiGatewayTest {
         g.memoryRecall = { throw IllegalStateException("落盘坏了") }
         val reply = g.ask("过境窗口什么时候开", base)
         assertEquals(ReplySource.Model, reply.source)
+    }
 
-@org.junit.jupiter.api.Test
-fun `自动场景的口吻行进事实表且手动 hint 优先`() = runBlocking {
+    @org.junit.jupiter.api.Test
+    fun `自动场景的口吻行进事实表且手动 hint 优先`() = runBlocking {
         // 锁 vehicle 道 → SceneRecognizer 回 Locked(vehicle) → SceneKey.of = vehicle → 口吻行进 facts
         val p1 = RecordingProvider(reply = "好")
         AiGateway(provider = p1).ask("今天路况怎么样", base.copy(scene = "x"), scene = TurnScene.vehicle)
