@@ -3,6 +3,7 @@ package com.carpet.satdemo.core.ai
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -85,6 +86,48 @@ class SceneRecognizerTest {
         val d = SceneRecognizer.decide("随便聊聊吧", null, Lane(TurnScene.english, SceneRecognizer.HOLD_ROUNDS))
         assertEquals(Recognized.Silent, d.from)
         assertNull(d.scene)
+    }
+
+    // —— L3 投票 + 三道闸合成（设计稿 §2.3/§6，台账 reczz28kGMyWgdSe）——
+
+    @Test
+    fun `L3 投票 五轮取多数 平票与空窗不赌`() {
+        assertEquals(SceneKey.story, SceneRecognizer.vote(
+            listOf(SceneKey.story, SceneKey.story, SceneKey.english, SceneKey.story, SceneKey.auto)))
+        // 平票（2:2）→ 不赌
+        assertNull(SceneRecognizer.vote(
+            listOf(SceneKey.story, SceneKey.english, SceneKey.story, SceneKey.english)))
+        // 空 / 全 auto → 没识别出来
+        assertNull(SceneRecognizer.vote(emptyList()))
+        assertNull(SceneRecognizer.vote(listOf(SceneKey.auto, SceneKey.assistant)))
+        // 弱信号 2/5 不过半 → 不换
+        assertNull(SceneRecognizer.vote(
+            listOf(SceneKey.family, SceneKey.family, SceneKey.story, SceneKey.english, SceneKey.auto)))
+    }
+
+    @Test
+    fun `三道闸 安全卡面强制归零 车况钉CAR 混合句维持`() {
+        // 安全卡面（SOS/越界）压过一切识别结果 → DAILY
+        assertEquals(SceneKey.OUTFIT_DAILY, SceneRecognizer.recognizeOutfit(SceneKey.family, safeCard = true))
+        assertEquals(SceneKey.OUTFIT_DAILY, SceneRecognizer.recognizeOutfit(SceneKey.vehicle, safeCard = true))
+        // 车况词短路 → 钉 CAR，盖过模型标注
+        assertEquals(SceneKey.OUTFIT_CAR, SceneRecognizer.recognizeOutfit(SceneKey.story, vehicleHit = true))
+        // 混合句 → 维持不换 → DAILY
+        assertEquals(SceneKey.OUTFIT_DAILY, SceneRecognizer.recognizeOutfit(SceneKey.story, mixed = true))
+        // 正常稳定结果 → 映射
+        assertEquals(SceneKey.OUTFIT_FAMILY, SceneRecognizer.recognizeOutfit(SceneKey.family))
+        assertEquals(SceneKey.OUTFIT_STORY, SceneRecognizer.recognizeOutfit(SceneKey.story))
+        // 没稳定 → DAILY，不猜
+        assertEquals(SceneKey.OUTFIT_DAILY, SceneRecognizer.recognizeOutfit(null))
+    }
+
+    @Test
+    fun `车况词与混合句判据 供L2短路用`() {
+        assertTrue(SceneRecognizer.isVehicleQuestion("油量还剩多少"))
+        assertTrue(SceneRecognizer.isVehicleQuestion("看下胎压"))
+        assertFalse(SceneRecognizer.isVehicleQuestion("讲个小羊坐车故事")) // 裸「车」不进词表
+        assertEquals(2, SceneRecognizer.mixedSceneCount("用英语讲个故事"))
+        assertEquals(0, SceneRecognizer.mixedSceneCount("油量还剩多少"))
     }
 
     // —— 网关实拍：人格道真的换了 ——

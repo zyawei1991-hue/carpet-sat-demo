@@ -45,6 +45,72 @@ enum class SceneKey {
             english -> "这次用英语陪练的口吻：按当前陪练人格的要求，一两句简单英语先接住对方；不批改语法、不纠错、不打分。"
             assistant, auto -> null
         }
+
+        // ── 场景 → 变装（设计稿 §3，台账 reczz28kGMyWgdSe）──────────────────────
+        // 屏侧 `state.ui.outfit` 走 0–4 独立 int 枚举，与人格换道解耦：
+        // story/english 只驱动换装、不改人格（B 方案）。
+        // TODO(设计稿侧写死第 4 套语义)：屏侧 12-18 回执称当前帧组只到 0–3，
+        //   第 4 套（ENGLISH=4）的素材/语义待设计稿侧最终确认；本批先按映射表落 4，
+        //   屏侧若按越界归 0 兜底不影响安全，待其补帧组即可。改映射只改这里，不动调用侧。
+        const val OUTFIT_DAILY = 0
+        const val OUTFIT_CAR = 1
+        const val OUTFIT_FAMILY = 2
+        const val OUTFIT_STORY = 3
+        const val OUTFIT_ENGLISH = 4
+
+        /** 场景 → outfit。assistant/auto/未知一律回 DAILY(0)，不猜测（设计稿 §6 安全红线）。 */
+        fun outfitOf(key: SceneKey): Int = when (key) {
+            vehicle -> OUTFIT_CAR
+            family -> OUTFIT_FAMILY
+            story -> OUTFIT_STORY
+            english -> OUTFIT_ENGLISH
+            assistant, auto -> OUTFIT_DAILY
+        }
+
+        // ── L2 模型标注（设计稿 §2.2）──────────────────────────────────────────
+        /** 追加到事实表尾部的标注指令；模型回答首行输出 `[SCENE:xxx]`，该行不计入正文。 */
+        const val TAG_INSTRUCTION =
+            "回答第一行单独输出 [SCENE:xxx]（xxx 取 vehicle/family/story/english/assistant，没把握输出 auto），这一行不计入正文；从第二行起才是要说的话。"
+
+        /** 行首标注正则：只认 `\\[SCENE:xxx]` 开头的一行，大小写归一。 */
+        private val TAG_RE = Regex("""^\[SCENE:(\w+)\]\s*""", RegexOption.IGNORE_CASE)
+
+        /**
+         * 解析模型回答首行的场景标注 → [SceneKey]；解析不出、auto、未知词一律 null（=维持现路由/回 DAILY）。
+         * 只认首行，正文里出现的 `[SCENE:...]` 不动 —— 防止模型在正文里夹带改场景。
+         */
+        fun parseModelTag(raw: String): SceneKey? {
+            val first = raw.substringBefore('\n').trim()
+            val m = TAG_RE.find(first) ?: return null
+            return when (m.groupValues[1].lowercase()) {
+                "vehicle" -> vehicle
+                "family" -> family
+                "story" -> story
+                "english" -> english
+                "assistant" -> assistant
+                else -> null // auto 及任何未知词 → 不猜
+            }
+        }
+
+        /**
+         * 剥掉回答首行的 `[SCENE:xxx]` 标注，正文原样返回（去掉标注行后那一行不留下空行）。
+         * 与 [parseModelTag] 成对使用：先解析再剥，剥完才 guard/入账/回镜。
+         */
+        fun stripModelTag(raw: String): String {
+            val nl = raw.indexOf('\n')
+            if (nl < 0) {
+                // 单行：剥掉行首标注（可能同行还带正文），没标注原样返回
+                val first = raw.trim()
+                val m = TAG_RE.find(first) ?: return raw
+                return first.substring(m.range.last + 1).trim()
+            }
+            val first = raw.substring(0, nl).trim()
+            if (TAG_RE.find(first) == null) return raw
+            // 标注行的剩余部分（同行正文）保留，再接上后续行
+            val m = TAG_RE.find(first)!!
+            val rest = first.substring(m.range.last + 1).trim()
+            return if (rest.isEmpty()) raw.substring(nl + 1) else rest + "\n" + raw.substring(nl + 1)
+        }
     }
 }
 

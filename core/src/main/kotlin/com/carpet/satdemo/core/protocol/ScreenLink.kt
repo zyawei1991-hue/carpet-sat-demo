@@ -543,6 +543,13 @@ data class UiState(
      * null = 这一轮屏还没报过页（老固件不会报，重连后也还没补报）。
      */
     val page: ScreenPage? = null,
+    /**
+     * 场景识别 → 小羊变装（设计稿 SCENE-OUTFIT-INTEGRATION-DESIGN §3/§4，台账 reczz28kGMyWgdSe）。
+     * 加性字段：0 DAILY / 1 CAR / 2 FAMILY / 3 STORY / 4 ENGLISH；null 或老固件不认识该键 = 日常(0)，
+     * 不升契约版本、不影响原有内容。屏侧只在值变化时调 `muse_pixel_set_scene`（入口按 12-18 回执）。
+     * 安全卡面（SOS/越界）一律写 0，不换装不换脸。
+     */
+    @SerialName("outfit") val outfit: Int? = null,
 )
 
 @Serializable

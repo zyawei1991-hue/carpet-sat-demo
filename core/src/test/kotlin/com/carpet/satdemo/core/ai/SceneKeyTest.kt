@@ -88,4 +88,45 @@ class SceneKeyTest {
             }
         }
     }
+
+    // ── 场景 → outfit 映射表（设计稿 §3）─────────────────────────────
+    @Test
+    fun `五档 outfit 映射逐条对表`() {
+        assertEquals(SceneKey.OUTFIT_DAILY, SceneKey.outfitOf(SceneKey.assistant))
+        assertEquals(SceneKey.OUTFIT_DAILY, SceneKey.outfitOf(SceneKey.auto))
+        assertEquals(SceneKey.OUTFIT_CAR, SceneKey.outfitOf(SceneKey.vehicle))
+        assertEquals(SceneKey.OUTFIT_FAMILY, SceneKey.outfitOf(SceneKey.family))
+        assertEquals(SceneKey.OUTFIT_STORY, SceneKey.outfitOf(SceneKey.story))
+        assertEquals(SceneKey.OUTFIT_ENGLISH, SceneKey.outfitOf(SceneKey.english))
+    }
+
+    // ── L2 模型标注解析与剥离（设计稿 §2.2）───────────────────────────
+    @Test
+    fun `解析首行 SCENE 标注 五档齐全`() {
+        assertEquals(SceneKey.vehicle, SceneKey.parseModelTag("[SCENE:vehicle]\n车况正常"))
+        assertEquals(SceneKey.family, SceneKey.parseModelTag("[SCENE:family] 宝宝乖"))
+        assertEquals(SceneKey.story, SceneKey.parseModelTag("[SCENE:story]\n从前有座山"))
+        assertEquals(SceneKey.english, SceneKey.parseModelTag("[SCENE:english]\nLet's go"))
+        assertEquals(SceneKey.assistant, SceneKey.parseModelTag("[SCENE:assistant]\n你好"))
+    }
+
+    @Test
+    fun `解析失败 auto 未知词正文夹带一律不改场景`() {
+        assertNull(SceneKey.parseModelTag("[SCENE:auto]\n随便答"))
+        assertNull(SceneKey.parseModelTag("[SCENE:klingon]\n外星语"))
+        assertNull(SceneKey.parseModelTag("没有标注的正常回答"))
+        // 正文里夹带不算：只认首行
+        assertNull(SceneKey.parseModelTag("正常回答\n[SCENE:story]"))
+        // 标注不在行首（前面有字）不算
+        assertNull(SceneKey.parseModelTag("前缀 [SCENE:story]\n正文"))
+    }
+
+    @Test
+    fun `剥离首行标注正文原样 无标注不动`() {
+        assertEquals("从前有座山\n第二句", SceneKey.stripModelTag("[SCENE:story]\n从前有座山\n第二句"))
+        assertEquals("宝宝乖", SceneKey.stripModelTag("[SCENE:family] 宝宝乖"))
+        assertEquals("正常回答", SceneKey.stripModelTag("正常回答"))
+        // 整行只有标注 → 剥成空
+        assertEquals("", SceneKey.stripModelTag("[SCENE:auto]"))
+    }
 }

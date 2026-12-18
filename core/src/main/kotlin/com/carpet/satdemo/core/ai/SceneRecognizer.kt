@@ -84,6 +84,12 @@ object SceneRecognizer {
     private fun familyHit(q: String) = FAMILY_WORDS.any { q.contains(it) }
     private fun vehicleHit(q: String) = VEHICLE_WORDS.any { q.contains(it, ignoreCase = true) }
 
+    /** 车况词是否命中（兜底闸 1 的公开判据，给 L2 标注短路用：车况词命中时模型标注不许把 outfit 抢走）。 */
+    fun isVehicleQuestion(q: String): Boolean = vehicleHit(q)
+
+    /** 非车况场景词命中数（兜底闸 2：≥2 为混合句，维持现路由不换装）。 */
+    fun mixedSceneCount(q: String): Int = listOf(storyHit(q), englishHit(q), familyHit(q)).count { it }
+
     /**
      * [lockedScene] = 这一轮页面/手动锁给的场景（[DialogBridge] 的 personaScene）。
      * null 或 [TurnScene.assistant] 算「自动档」——沿用 12-08 B3 故事兜底那条口径：
@@ -139,4 +145,57 @@ object SceneRecognizer {
 
     /** 沿用未命中：滞回道继续变老；本来就是 null 保持 null */
     private fun age(held: Lane?): Lane? = held?.let { it.copy(age = it.age + 1) }
+
+    // ── L3 投票 + 滞回（设计稿 §2.3，台账 reczz28kGMyWgdSe）──────────────────────
+    /** 投票窗口 N：最近 5 轮 scene 取多数，抑制单轮抖动 */
+    const val VOTE_WINDOW = 5
+
+    /**
+     * 换装最小稳定票数：同一场景至少积累到这个票数才换 outfit（L3 是稳定器，不是识别器）。
+     * 单次模型标注不许立刻翻盘 —— 否则模型一轮标 story、一轮标 family，屏上一直在换装，
+     * 正是设计稿 §2.3「抑制抖动」要防的。取 3 = 5 轮窗口的过半门槛。
+     */
+    const val MIN_STABLE_VOTES = 3
+
+    /**
+     * L3 稳定器：在最近 [recent]（旧→新）里取多数 SceneKey。
+     * - 空 / 全 auto → null（没识别出来，维持现路由 / outfit 回 DAILY）。
+     * - 多数（>半数）且票数达 [MIN_STABLE_VOTES] 才认；不足 / 平票不赌 → null
+     *   （§6 兜底闸 2「混合句不抢」的同款保守）。
+     * 纯函数、零副作用，单测直接钉多数 / 平票 / 空窗 / 弱信号。
+     */
+    fun vote(recent: List<SceneKey>): SceneKey? {
+        val votes = recent.filter { it != SceneKey.auto && it != SceneKey.assistant }
+        if (votes.isEmpty()) return null
+        val counts = votes.groupingBy { it }.eachCount()
+        val top = counts.maxByOrNull { it.value } ?: return null
+        // 平票（两个候选同为最高）→ 不赌
+        if (counts.values.count { it == top.value } > 1) return null
+        // 严格多数 + 最小稳定票数：弱信号（1 票、2 票）不换装
+        return if (top.value * 2 > votes.size && top.value >= MIN_STABLE_VOTES) top.key else null
+    }
+
+    /**
+     * 三道闸 + 安全红线下的最终 outfit 决策（设计稿 §3/§6）：
+     * 1) 安全卡面（SOS/越界/紧急遮罩）→ 强制 DAILY(0)，无视识别结果（[safeCard] = true 时）。
+     * 2) 车况词命中 → 钉 CAR(1)，短路一切（代价最大那条，防「油量」被抢成故事屋）。
+     * 3) 混合句（两个及以上非车况场景同现）→ 维持现路由，不换 outfit（传 null 让它保持）。
+     * 4) L3 稳定后的 [scene] → 映射；没法稳定 → DAILY(0)。
+     *
+     * @param scene L3 投票稳定后的场景；null=没稳定出来
+     * @param safeCard 当前是不是安全卡面（SOS/越界）；true 时强制 0
+     * @param mixed 本轮是不是混合句（多场景词同现）；true 时维持现路由
+     * @param vehicleHit 本轮车况词是否命中
+     */
+    fun recognizeOutfit(
+        scene: SceneKey?,
+        safeCard: Boolean = false,
+        mixed: Boolean = false,
+        vehicleHit: Boolean = false,
+    ): Int = when {
+        safeCard -> SceneKey.OUTFIT_DAILY
+        vehicleHit -> SceneKey.OUTFIT_CAR
+        mixed -> SceneKey.OUTFIT_DAILY
+        else -> scene?.let { SceneKey.outfitOf(it) } ?: SceneKey.OUTFIT_DAILY
+    }
 }

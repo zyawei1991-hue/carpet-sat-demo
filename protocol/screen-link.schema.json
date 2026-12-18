@@ -159,6 +159,12 @@
             "page": {
               "enum": ["face", "picker", "vehicle", "kids", "avatar", "clock", "gallery", "photo", "nav", null],
               "description": "**回声，不是指令**。屏自己按 `command{cmd:page_report, args.page}` 报上来的那一页，手机原样写回来，好让 App 首页那块镜像和屏讲的是同一件事。固件**不许按这个字段切页** —— 切了就把刚交出去的定页权又要回来了，而两侧各自切页的结果是同一块玻璃上两个主人。null / 缺失 = 这一轮屏还没报过页（老固件不会报，重连后也还没补报），屏该继续待在自己实际那一页，手机上那一格显示「屏未上报」而不是上一页"
+            },
+            "outfit": {
+              "type": ["integer", "null"],
+              "minimum": 0,
+              "maximum": 4,
+              "description": "场景识别→小羊变装（台账 reczz28kGMyWgdSe）：0 日常/1 车载/2 亲子/3 故事/4 英语。加性字段，null 或老固件不认识该键按 0 处理，不升契约版本；SOS/越界安全卡面强制 0。屏侧只在值变化时调 muse_pixel_set_scene。"
             }
           }
         },
