@@ -158,7 +158,7 @@ class ScreenOtaStore(
         // 「正在与圆屏配对…」——owner 12-18 实测「点了升级文字变配对中、两边都没反应」即此。
         if (ui is PairingUi.Handshaking && at - handshakeStartedAt >= HANDSHAKE_TIMEOUT_MS) {
             handshake?.reset()
-            _pairing.value = PairingUi.Failed(配对超时：屏没有回应。请确认屏已亮并显示「确认配对」，短按屏上物理键后再点一次升级)
+            _pairing.value = PairingUi.Failed("配对超时：屏没有回应。请确认屏已亮并显示「确认配对」，短按屏上物理键后再点一次升级")
         }
     }
 
