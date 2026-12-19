@@ -125,6 +125,11 @@ object OtaFlow {
                     when {
                         cur == null || lat == null ->
                             OtaPhase.Failed(OtaFailReason.BAD_MANIFEST, "current=${e.current} latest=${e.latest}")
+                        // 999.x 老基线：普通 semver 比会把占位版本 999 当"设备更新"而判 UpToDate，
+                        // 拦下升级。这类基线一律放行到 UpdateAvailable，由下发 device.ota 带 force
+                        // 绕过屏侧版本闸（正常版本链路 lat<=cur → UpToDate 的行为逐字不变）。
+                        cur.isLegacyForceBaseline && !lat.isLegacyForceBaseline ->
+                            OtaPhase.UpdateAvailable(e.current, e.latest, e.url, e.sha256, e.notes)
                         lat <= cur -> OtaPhase.UpToDate(e.current, atOf(e))
                         else -> OtaPhase.UpdateAvailable(e.current, e.latest, e.url, e.sha256, e.notes)
                     }

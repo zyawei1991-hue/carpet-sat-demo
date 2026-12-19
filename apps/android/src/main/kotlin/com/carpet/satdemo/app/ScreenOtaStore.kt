@@ -4,6 +4,7 @@ import com.carpet.satdemo.core.screen.OtaEvent
 import com.carpet.satdemo.core.screen.OtaFailReason
 import com.carpet.satdemo.core.screen.OtaFlow
 import com.carpet.satdemo.core.screen.OtaPhase
+import com.carpet.satdemo.core.screen.ScreenFwVersion
 import com.carpet.satdemo.core.screen.ble.PairingEvent
 import com.carpet.satdemo.core.screen.ble.PairingHandshake
 import com.carpet.satdemo.core.screen.ble.ScreenOtaBleProtocol
@@ -158,7 +159,7 @@ class ScreenOtaStore(
         // 「正在与圆屏配对…」——owner 12-18 实测「点了升级文字变配对中、两边都没反应」即此。
         if (ui is PairingUi.Handshaking && at - handshakeStartedAt >= HANDSHAKE_TIMEOUT_MS) {
             handshake?.reset()
-            _pairing.value = PairingUi.Failed("配对超时：屏没有回应。请确认屏已亮并显示「确认配对」，短按屏上物理键后再点一次升级")
+            _pairing.value = PairingUi.Failed(OtaCopy.HANDSHAKE_TIMEOUT)
         }
     }
 
@@ -182,7 +183,7 @@ class ScreenOtaStore(
                 is PairingEvent.DecryptedPlain -> feedReply(ScreenOtaBleProtocol.parseReply(ev.inner))
                 is PairingEvent.ScreenError -> feedReply(ScreenOtaBleReply.CommandError(ev.kind))
                 PairingEvent.SessionReset -> {
-                    _pairing.value = PairingUi.Failed("会话重置（counter 不符或解密失败），重新配对")
+                    _pairing.value = PairingUi.Failed(OtaCopy.SESSION_RESET)
                     pendingUpgradeUrl = null
                 }
                 is PairingEvent.Failed -> {
@@ -199,7 +200,11 @@ class ScreenOtaStore(
 
     private fun sendOta(url: String) {
         val hs = handshake
-        val cmd = ScreenOtaBleProtocol.deviceOta(url)
+        // 999.x 老基线：屏侧版本闸（ota.c version_is_newer）会把占位版本判"不更新"而拒升，
+        // device.ota 必须带 force 绕过。force 只认 999 系基线，正常版本链路（v0.1.0/v0.1.1→v0.1.2）
+        // 恒不带 force，行为逐字不变 —— 判据集中在 ScreenFwVersion.isLegacyForceBaseline，两处同源。
+        val force = ScreenFwVersion.isLegacyForceBaseline(screenFw)
+        val cmd = ScreenOtaBleProtocol.deviceOta(url, force = force)
         val framed = hs?.sealCommand(cmd) ?: cmd // 没配对会话就发明文（回执多半是 error_pairing_confirm_required，如实进状态机）
         onSendBle(framed)
     }

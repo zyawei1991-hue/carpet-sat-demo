@@ -81,15 +81,27 @@ class ScreenOtaStoreTest {
         }
     }
 
-    /** 走完配对并把 device.ota 发出去；返回假屏 */
-    private fun ScreenOtaStore.pairAndFire(screen: FakeScreen): FakeScreen {
-        onScreenHello("v1.4.2")
+    /** 走完配对并把 device.ota 发出去；fw 可传老基线验证 force 分支；返回假屏 */
+    private fun ScreenOtaStore.pairAndFire(screen: FakeScreen, fw: String = "v1.4.2"): FakeScreen {
+        onScreenHello(fw)
         check()
         upgradeTapped()
         onBleMessage(screen.onHello(sent.last()))                       // pairing_ready
         onBleMessage("""{"type":"confirm_required"}""")                  // 屏要求按键
         onBleMessage(screen.sealToApp("""{"type":"pairing_confirmed"}""")) // 用户按了
         return screen
+    }
+
+    /** 同上，但按顺序拆信封（先 finished counter=0，再 device.ota counter=1），返回明文 device.ota 命令 */
+    private fun ScreenOtaStore.pairAndFireCmd(screen: FakeScreen, fw: String = "v1.4.2"): String {
+        onScreenHello(fw)
+        check()
+        upgradeTapped()
+        onBleMessage(screen.onHello(sent.last()))                       // pairing_ready
+        screen.openFromApp(sent.last())                                  // 消费 finished（counter 0）
+        onBleMessage("""{"type":"confirm_required"}""")                  // 屏要求按键
+        onBleMessage(screen.sealToApp("""{"type":"pairing_confirmed"}""")) // 用户按了 → 发 device.ota（counter 1）
+        return screen.openFromApp(sent.last())!!                         // 明文命令
     }
 
     // ---- manifest ----
@@ -163,6 +175,23 @@ class ScreenOtaStoreTest {
         val cmd = screen.openFromApp(sent.last())!!
         assertEquals("""{"action":"device.ota","url":"https://ota.example.com/carpet/fw.bin"}""", cmd)
         assertTrue(s.phase.value is OtaPhase.AwaitingReceipt) // 3s 计时从这一刻起
+    }
+
+    @Test
+    fun legacy999BaselineSendsForceFlag() {
+        // 999 老基线：OtaFlow 放行到 UpdateAvailable，device.ota 带 force 绕过屏侧版本闸
+        val s = store()
+        val cmd = s.pairAndFireCmd(FakeScreen(), fw = "999.0.0")
+        assertTrue("999 老基线必须带 force：$cmd", cmd.contains("\"force\":true"))
+        assertTrue(cmd.startsWith("""{"action":"device.ota""""))
+    }
+
+    @Test
+    fun normalVersionSendsNoForceFlag() {
+        // v0.1.0/v0.1.1 → v0.1.2 正常 semver 直升：device.ota 不得带 force，链路逐字不变
+        val s = store()
+        val cmd = s.pairAndFireCmd(FakeScreen(), fw = "v0.1.1")
+        assertEquals("""{"action":"device.ota","url":"https://ota.example.com/carpet/fw.bin"}""", cmd)
     }
 
     @Test

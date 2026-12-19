@@ -32,6 +32,14 @@ data class ScreenFwVersion(
         if (dirty) append("(dirty)")
     }
 
+    /**
+     * 999.x 老基线：出厂占位版本，比任何真版本都大。两端版本闸都会把它误判成"设备更新"而拦下升级 ——
+     * 屏侧 ota.c 的 version_is_newer 判"不更新"，App 侧 OtaFlow 的 lat<=cur 判 UpToDate。
+     * 这类基线升级必须靠 device.ota 的 force 标志绕过两端版本闸。
+     * 只认 major==999（999.0.0 / 999.1.2 / v999.0.0-3-g… 都算）；正常 semver（v0.1.x 等）恒 false。
+     */
+    val isLegacyForceBaseline: Boolean get() = major == 999
+
     companion object {
         // v?MAJOR.MINOR.PATCH[-N-gSHA][-dirty]；SHA 段只收十六进制，脏标只收字面 -dirty
         private val RE = Regex("""^v?(\d+)\.(\d+)\.(\d+)(?:-(\d+)-g([0-9a-fA-F]{4,40}))?(?:-dirty)?$""")
@@ -48,5 +56,12 @@ data class ScreenFwVersion(
                 dirty = m.value.endsWith("-dirty"),
             )
         }
+
+        /**
+         * 从屏报上来的 fw 原文判是不是 999 老基线（供 App 下发 device.ota 决定带不带 force）。
+         * 解析不了当 false —— 读不懂的版本不冒充基线，走正常 semver 链路，不误伤。
+         */
+        fun isLegacyForceBaseline(raw: String?): Boolean =
+            raw?.let { parse(it)?.isLegacyForceBaseline == true } ?: false
     }
 }

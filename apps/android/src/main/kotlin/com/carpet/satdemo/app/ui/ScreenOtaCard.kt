@@ -4,6 +4,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import com.carpet.satdemo.app.OtaCopy
 import com.carpet.satdemo.app.ScreenOtaStore
 import com.carpet.satdemo.core.screen.OtaFailReason
 import com.carpet.satdemo.core.screen.OtaPhase
@@ -51,7 +52,7 @@ private fun phaseLine(p: OtaPhase): Pair<String, Boolean> = when (p) {
     is OtaPhase.UpToDate -> "已是最新：${p.current}" to false
     is OtaPhase.UpdateAvailable ->
         "有新版 ${p.latest}（当前 ${p.current}）；升级指令发给圆屏后，固件包由圆屏自己下载" to false
-    is OtaPhase.AwaitingReceipt -> "已发升级指令，等圆屏受理…" to false
+    is OtaPhase.AwaitingReceipt -> OtaCopy.AWAITING_RECEIPT to false
     is OtaPhase.Downloading -> "圆屏正在下载固件…" to false
     is OtaPhase.Rebooting -> "圆屏正在重启应用新固件…" to false
     is OtaPhase.Verifying -> "圆屏已回来，正在核对版本…" to false
@@ -73,14 +74,14 @@ private fun reasonLine(r: OtaFailReason): String = when (r) {
     OtaFailReason.DOWNLOAD_TIMEOUT -> "圆屏下载超时（3 分钟没见重启）"
     OtaFailReason.VERIFY_WINDOW_EXPIRED -> "圆屏重启后 5 分钟内没验上版本"
     OtaFailReason.FW_UNREADABLE -> "圆屏报回来的固件版本号看不懂"
-    OtaFailReason.PAIRING_REQUIRED -> "要重新配对（短按圆屏上的物理键）"
+    OtaFailReason.PAIRING_REQUIRED -> OtaCopy.PAIRING_REQUIRED
     OtaFailReason.BUSY -> "圆屏正忙（另一个操作还在进行）"
 }
 
 private fun pairingLine(p: ScreenOtaStore.PairingUi): String? = when (p) {
     ScreenOtaStore.PairingUi.Idle -> null
     ScreenOtaStore.PairingUi.Handshaking -> "正在与圆屏配对…"
-    ScreenOtaStore.PairingUi.NeedButtonPress -> "请短按圆屏上的物理键完成确认"
+    ScreenOtaStore.PairingUi.NeedButtonPress -> OtaCopy.NEED_BUTTON_PRESS
     is ScreenOtaStore.PairingUi.Active -> "配对已确认（120 秒内有效）"
     is ScreenOtaStore.PairingUi.Failed -> "配对：${p.reason}"
 }

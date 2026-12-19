@@ -45,6 +45,44 @@ class OtaFlowTest {
         assertEquals(OtaFailReason.BAD_MANIFEST, f.reason)
     }
 
+    @Test
+    fun legacy999BaselineIsUpdateAvailableNotUpToDate() {
+        // 999 老基线：普通 semver 比会把 999 当"设备更新"判 UpToDate 拦下升级；必须放行到
+        // UpdateAvailable，由 App 下发 device.ota 带 force 绕过屏侧版本闸。
+        val p = OtaFlow.reduce(
+            OtaPhase.Checking,
+            OtaEvent.ManifestOk("999.0.0", "v0.1.2", "https://x/fw.bin", null, null),
+        )
+        assertIs<OtaPhase.UpdateAvailable>(p)
+        // 带 v 前缀/带提交的 999 变体同样放行
+        val p2 = OtaFlow.reduce(
+            OtaPhase.Checking,
+            OtaEvent.ManifestOk("v999.0.0-3-gabc1234", "v0.1.2", "https://x/fw.bin", null, null),
+        )
+        assertIs<OtaPhase.UpdateAvailable>(p2)
+    }
+
+    @Test
+    fun normalVersionChainUnchangedByForceRule() {
+        // 正常版本链路行为逐字不变：当前 >= latest 仍 UpToDate，当前 < latest 仍 UpdateAvailable。
+        // force 规则不得误伤 v0.1.0/v0.1.1 → v0.1.2 的直升。
+        val upToDate = OtaFlow.reduce(
+            OtaPhase.Checking,
+            OtaEvent.ManifestOk("v0.1.2", "v0.1.2", "https://x", null, null),
+        )
+        assertIs<OtaPhase.UpToDate>(upToDate)
+        val newer = OtaFlow.reduce(
+            OtaPhase.Checking,
+            OtaEvent.ManifestOk("v0.1.1", "v0.1.2", "https://x", null, null),
+        )
+        assertIs<OtaPhase.UpdateAvailable>(newer)
+        val newerFromBase = OtaFlow.reduce(
+            OtaPhase.Checking,
+            OtaEvent.ManifestOk("v0.1.0", "v0.1.2", "https://x", null, null),
+        )
+        assertIs<OtaPhase.UpdateAvailable>(newerFromBase)
+    }
+
     // ---- 受理回执：3s 纪律 ----
 
     @Test

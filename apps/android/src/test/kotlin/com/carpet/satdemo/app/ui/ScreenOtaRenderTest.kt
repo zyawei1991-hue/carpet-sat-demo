@@ -101,6 +101,21 @@ class ScreenOtaRenderTest {
     }
 
     @Test
+    fun needButtonPressCopyNamesScreenConfirmCard() {
+        // 件②：App 侧等按键文案点名屏侧 v0.1.2 的「确认配对」卡，两端指路一致
+        val clicks = mutableListOf<String>()
+        val s = store()
+        s.onScreenHello("v1.4.2")
+        s.check()
+        s.upgradeTapped()
+        // 直接把配对态推到 NeedButtonPress（握手态由 confirm_required 驱动）
+        s.onBleMessage("""{"type":"confirm_required"}""")
+        mount(s, clicks)
+        compose.onNodeWithText(com.carpet.satdemo.app.OtaCopy.NEED_BUTTON_PRESS).assertExists()
+        assertTrue(com.carpet.satdemo.app.OtaCopy.NEED_BUTTON_PRESS.contains("确认配对"))
+    }
+
+    @Test
     fun updateAvailableListsBothVersions() {
         val clicks = mutableListOf<String>()
         val s = store()
