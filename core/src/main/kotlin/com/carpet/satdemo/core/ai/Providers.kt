@@ -154,6 +154,24 @@ interface AiProvider {
         tools: List<ToolSpec> = emptyList(),
         toolMessage: ToolExchange? = null,
     ): ToolCompletion = ToolCompletion(complete(facts, history, question, persona), emptyList())
+
+    /**
+     * B 方案第三批：流式带工具那一趟。默认实现**退回非流式 [completeWithTools]** ——
+     * 不认流式工具的 provider（本机规则、各种假 provider、彩排台）行为一个字节不变。
+     * 真出网的 [OpenAiCompatProvider] 才覆盖它去做 SSE 增量聚合。
+     *
+     * **静默纪律**：这一趟只把工具调用捞回来交给网关分发循环，绝不吐句 —— 工具执行段
+     * 全程静默（同第二批 e195ead 双声修复口径）。正文片段拼进 [ToolCompletion.text]
+     * 由调用方在最终话术那趟统一发声，这里不碰 onSentence。
+     */
+    suspend fun completeStreamWithTools(
+        facts: String,
+        history: List<ChatTurn>,
+        question: String,
+        persona: Persona = Persona.Guardian,
+        tools: List<ToolSpec> = emptyList(),
+        toolMessage: ToolExchange? = null,
+    ): ToolCompletion = completeWithTools(facts, history, question, persona, tools, toolMessage)
 }
 
 /** 本地话术器：把 Skill 自己那句结论原样说出来。**这是默认 provider**，所以断网、没 key 也能演示，但界面得标 */
@@ -410,6 +428,161 @@ class OpenAiCompatProvider(
         }
         return send(endpoint.disableThinking)
     }
+
+    /**
+     * B 方案第三批真出网那一趟：流式带工具白名单。非流式那趟（[completeWithTools]）行为不变。
+     *
+     * 跟 [completeStream] 的差别只在收尾：这里不逐句吐正文（工具执行段静默），而是把
+     * `delta.tool_calls` 的碎片跨 chunk 聚合成完整 [ToolCall] 交回网关分发循环；
+     * 正文片段照拼进 [ToolCompletion.text]，由调用方在最终话术那趟统一发声。
+     *
+     * 失败口径同 [completeWithTools]：没配端点 / 明文 / 地址错都写准确的 [error]；
+     * 网关不理 stream 回整段 JSON 时直接认下来（[NotStreamResponse]），不重打一遭。
+     */
+    override suspend fun completeStreamWithTools(
+        facts: String,
+        history: List<ChatTurn>,
+        question: String,
+        persona: Persona,
+        tools: List<ToolSpec>,
+        toolMessage: ToolExchange?,
+    ): ToolCompletion {
+        if (!endpoint.configured) {
+            error = "地址 / 密钥 / 模型名少填了一项"
+            return ToolCompletion(null)
+        }
+        if (endpoint.baseUrl.startsWith("http://", ignoreCase = true)) {
+            error = "地址是 http://，这台 App 只放行 https（把 s 补上）"
+            return ToolCompletion(null)
+        }
+        val candidates = baseUrlCandidates(endpoint.baseUrl).ifEmpty {
+            error = "地址形状不对：${endpoint.baseUrl}"
+            return ToolCompletion(null)
+        }
+        val headers = mapOf(
+            "Content-Type" to "application/json",
+            "Accept" to "text/event-stream",
+            "Authorization" to "Bearer ${endpoint.apiKey}",
+        )
+        return withContext(Dispatchers.IO) {
+            shapeFailure = false
+            var last: String? = null
+            for (base in candidates) {
+                val url = try {
+                    URI.create(base + "/chat/completions").toURL().toString()
+                } catch (e: IllegalArgumentException) {
+                    error = "地址形状不对：${endpoint.baseUrl}"
+                    return@withContext ToolCompletion(null)
+                }
+                val comp = requestToolsStream(url, headers, facts, history, question, persona, tools, toolMessage)
+                if (comp != null) {
+                    correctedBase = base.takeIf { it != normalizeBaseUrl(endpoint.baseUrl) }
+                    return@withContext comp
+                }
+                last = error
+                if (!shapeFailure) break
+            }
+            error = last
+            ToolCompletion(null)
+        }
+    }
+
+    /** 带工具的真发一次流式。SSE 逐块喂 [ToolCallAccumulator]，正文逐块拼进 text（不吐句） */
+    private fun requestToolsStream(
+        url: String,
+        headers: Map<String, String>,
+        facts: String,
+        history: List<ChatTurn>,
+        question: String,
+        persona: Persona,
+        tools: List<ToolSpec>,
+        toolMessage: ToolExchange? = null,
+    ): ToolCompletion? {
+        // 一次真发：异常原样抛给外层分类（thinking 重试 / 地址口径 / 网关不理 stream）
+        fun send(thinking: Boolean): ToolCompletion {
+            val acc = ToolCallAccumulator()
+            val text = StringBuilder()
+            var done = false
+            transportStream(
+                url,
+                body(facts, history, question, thinking, persona, stream = true, tools = tools, toolMessage = toolMessage),
+                headers,
+            ) { raw ->
+                if (done || !raw.startsWith("data:")) return@transportStream
+                val payload = raw.substring(5).trim()
+                if (payload == "[DONE]") {
+                    done = true
+                    return@transportStream
+                }
+                // 正文片段照拼（静默，不回调 onSentence）
+                parseSseChunk(payload)?.let { text.append(it) }
+                // 工具调用碎片跨 chunk 聚合
+                parseSseToolDeltas(payload).forEach(acc::feed)
+                // 结束判据：finish_reason 非空即收网（后面的块不再算）
+                if (parseSseFinishReason(payload) != null) done = true
+            }
+            val calls = acc.result()
+            val whole = text.toString().trim().takeIf { it.isNotEmpty() }
+            if (calls.isEmpty() && whole == null) {
+                throw EmptyToolStream()
+            }
+            return ToolCompletion(whole, calls)
+        }
+
+        // 先按当前 thinking 设置发一次；如果网关嫌 thinking，去掉再试一次（同 requestTools 口径）
+        val firstThinking = endpoint.disableThinking
+        var failure: Exception? = null
+        var result: ToolCompletion? = null
+        try {
+            result = send(firstThinking)
+        } catch (e: Exception) {
+            failure = e
+            // HttpStatusException 4xx + 之前发了 thinking-disabled + 不是地址形状错 → 去掉 thinking 重试
+            if (e is HttpStatusException && firstThinking && e.code in 400..499 && !e.looksLikeWrongPath) {
+                try {
+                    result = send(false)
+                    failure = null
+                } catch (again: Exception) {
+                    failure = again
+                }
+            }
+        }
+        if (result != null) {
+            error = null
+            return result
+        }
+        return when (val e = failure) {
+            is NotStreamResponse -> {
+                // 网关不理 stream:true，整段 JSON 就在异常里：直接认这一份，不再重打
+                val comp = parseCompletion(e.bodyText)
+                if (comp.hasToolCalls || !comp.text.isNullOrEmpty()) {
+                    error = null
+                    comp
+                } else {
+                    shapeFailure = false
+                    error = "网关回了不是对话格式的内容：${e.bodyText.take(80).replace('\n', ' ')}"
+                    null
+                }
+            }
+            is HttpStatusException -> {
+                shapeFailure = e.looksLikeWrongPath
+                error = "HTTP ${e.code}：${e.snippet.ifBlank { "网关没给正文" }}"
+                null
+            }
+            is EmptyToolStream -> {
+                shapeFailure = true
+                error = "流式工具轮回了空内容"
+                null
+            }
+            else -> {
+                shapeFailure = false
+                error = reasonOf(e ?: RuntimeException("未知错误"))
+                null
+            }
+        }
+    }
+
+    private class EmptyToolStream : Exception("流式工具轮没有正文也没有工具调用")
 
     /**
      * 流式那一趟。一条总规矩：**第一句还没交出去之前，随时可以整条退回老路** ——
@@ -906,6 +1079,37 @@ class OpenAiCompatProvider(
             ((first["delta"] as? JsonObject)?.get("content") as? JsonPrimitive)
                 ?.takeIf { it.isString }?.content
                 ?: (first["text"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        }.getOrNull()
+
+        /**
+         * 第三批：SSE 一块里的工具调用增量 `choices[0].delta.tool_calls`。
+         * 形状：`{"index":0,"id":"call_1","function":{"name":"find_car","arguments":"{\"q\":"}}`。
+         * 一片可能带多个 index（多个工具交错），也可能只有 arguments 的后续片段。
+         * 解不开返回空表 —— 和 [parseSseChunk] 一样不让网关的畸形块炸 App。
+         */
+        fun parseSseToolDeltas(raw: String): List<ToolCallDelta> = runCatching {
+            val obj = json.parseToJsonElement(raw) as? JsonObject ?: return emptyList()
+            val first = (obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return emptyList()
+            val arr = (first["delta"] as? JsonObject)?.get("tool_calls") as? JsonArray ?: return emptyList()
+            arr.mapNotNull { el ->
+                val o = el as? JsonObject ?: return@mapNotNull null
+                val index = (o["index"] as? JsonPrimitive)?.content?.toIntOrNull() ?: 0
+                val id = (o["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val fn = o["function"] as? JsonObject
+                val name = (fn?.get("name") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                val args = (fn?.get("arguments") as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ToolCallDelta(index, id, name, args)
+            }
+        }.getOrDefault(emptyList())
+
+        /**
+         * 第三批：结束判据。`choices[0].finish_reason` 非空（"tool_calls" / "stop" 等）
+         * = 这一趟模型发完了，可以收网。和 [DONE] 一起构成两道结束信号。
+         */
+        fun parseSseFinishReason(raw: String): String? = runCatching {
+            val obj = json.parseToJsonElement(raw) as? JsonObject ?: return null
+            val first = (obj["choices"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
+            (first["finish_reason"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         }.getOrNull()
 
         /** 一次 POST 逐行读流。见 [streamPost] 用处的注释 */
