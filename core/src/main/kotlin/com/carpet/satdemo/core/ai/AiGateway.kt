@@ -410,6 +410,7 @@ class AiGateway(
         persona: Persona,
         kids: Boolean,
         history: List<ChatTurn>,
+        stream: Boolean = false,
     ): String? {
         if (!provider.live) {
             log("端点没配齐（${provider.label}）：工具这一轮不试模型")
@@ -419,15 +420,21 @@ class AiGateway(
         var finalText: String? = null
         for (round in 0 until ToolRegistry.MAX_ROUNDS) {
             val t0 = nowMs()
-            var comp = provider.completeWithTools(
-                facts, history, question, persona, toolSpecs(), exchange,
-            )
+            // 第三批：stream=true 走流式聚合（SSE 跨 chunk 拼 tool_calls），但兜底/重试/分发循环同一套。
+            // 默认 false —— 非流式路径一个字节不变，不认流式的 provider 也会自动退回 completeWithTools。
+            var comp = if (stream) {
+                provider.completeStreamWithTools(facts, history, question, persona, toolSpecs(), exchange)
+            } else {
+                provider.completeWithTools(facts, history, question, persona, toolSpecs(), exchange)
+            }
             // 12s+1 重试：只在"完全没回来且本轮还没有工具调用"时重试一次（同 [model] 口径）
             if (comp.text.isNullOrBlank() && !comp.hasToolCalls) {
                 log("${provider.label} 工具轮 ${round + 1} 第一趟没回来，再试一次")
-                comp = provider.completeWithTools(
-                    facts, history, question, persona, toolSpecs(), exchange,
-                )
+                comp = if (stream) {
+                    provider.completeStreamWithTools(facts, history, question, persona, toolSpecs(), exchange)
+                } else {
+                    provider.completeWithTools(facts, history, question, persona, toolSpecs(), exchange)
+                }
             }
             log("${provider.label} 工具轮 ${round + 1} 用时 ${nowMs() - t0} ms（工具 ${comp.toolCalls.size} 条）")
             finalText = comp.text
@@ -456,6 +463,8 @@ class AiGateway(
         turnId: String? = null,
         onSentence: (String) -> Unit = {},
         hint: String? = null,
+        /** 第三批：true = 流式那趟（SSE 跨 chunk 聚合 tool_calls）。默认 false 非流式不变 */
+        stream: Boolean = false,
     ): AiReply {
         val q = question.trim()
         if (q.isEmpty()) return AiReply("想说点什么？", skill = null, source = ReplySource.LocalRule)
@@ -467,7 +476,7 @@ class AiGateway(
         val kids = kidsFilter && persona in KIDS_PERSONAS
         val facts = summarize(ctx, persona, nowMs()) + hintLine(effectiveHint) + memoryLine(q)
         val history = trackFor(persona).turns.toList()
-        val out = modelWithTools(facts, q, persona, kids, history)
+        val out = modelWithTools(facts, q, persona, kids, history, stream)
         // 只有最终话术这一趟才发声（逐句过 kids 闸、整句过 guard），工具执行段一字未吐
         val reply = if (out != null) {
             val safe = guard(out, kids)
