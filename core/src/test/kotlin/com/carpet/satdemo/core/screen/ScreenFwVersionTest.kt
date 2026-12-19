@@ -72,4 +72,20 @@ class ScreenFwVersionTest {
         assertTrue(ScreenFwVersion.parse("v1.4.3-1-g0000abc")!! >= latest)
         assertTrue(ScreenFwVersion.parse("v1.4.2")!! < latest) // 低 = 回滚
     }
+
+    @Test
+    fun legacy999BaselineOnlyForMajor999() {
+        // 999.x 老基线：占位版本，两端版本闸会误判"设备更新"，必须靠 force 绕过
+        assertTrue(ScreenFwVersion.parse("999.0.0")!!.isLegacyForceBaseline)
+        assertTrue(ScreenFwVersion.parse("v999.1.2")!!.isLegacyForceBaseline)
+        assertTrue(ScreenFwVersion.parse("999.0.0-3-gabc1234")!!.isLegacyForceBaseline)
+        // 正常版本链路恒 false —— v0.1.0/v0.1.1/v0.1.2 直升 v0.1.2 不得误伤
+        assertTrue(!ScreenFwVersion.parse("v0.1.0")!!.isLegacyForceBaseline)
+        assertTrue(!ScreenFwVersion.parse("v0.1.1")!!.isLegacyForceBaseline)
+        assertTrue(!ScreenFwVersion.parse("v0.1.2")!!.isLegacyForceBaseline)
+        assertTrue(!ScreenFwVersion.parse("v1.4.2")!!.isLegacyForceBaseline)
+        // 解析不了不冒充基线
+        assertTrue(!ScreenFwVersion.isLegacyForceBaseline("junk"))
+        assertTrue(!ScreenFwVersion.isLegacyForceBaseline(null))
+    }
 }
