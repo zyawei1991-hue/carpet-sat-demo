@@ -5,10 +5,25 @@ import com.carpet.satdemo.core.protocol.MsgType
 import com.carpet.satdemo.core.protocol.ScreenCodec
 import com.carpet.satdemo.core.protocol.ScreenMessage
 import java.net.InetSocketAddress
+import java.nio.channels.ByteChannel
+import java.nio.channels.SelectionKey
+import java.nio.channels.SocketChannel
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.java_websocket.WebSocket
+import org.java_websocket.WebSocketAdapter
+import org.java_websocket.WebSocketImpl
+import org.java_websocket.WebSocketServerFactory
+import org.java_websocket.drafts.Draft
+import org.java_websocket.enums.ReadyState
+import org.java_websocket.exceptions.InvalidDataException
+import org.java_websocket.framing.CloseFrame
 import org.java_websocket.handshake.ClientHandshake
+import org.java_websocket.handshake.ServerHandshakeBuilder
+import org.java_websocket.server.DefaultWebSocketServerFactory
 import org.java_websocket.server.WebSocketServer
 
 /**
@@ -25,6 +40,7 @@ import org.java_websocket.server.WebSocketServer
 class ScreenLinkServer(
     private val whitelist: MutableSet<String> = mutableSetOf(DEFAULT_SCREEN_ID),
     port: Int = PORT,
+    private val staleHandshakeSweepMs: Long = STALE_HANDSHAKE_SWEEP_MS,
 ) : WebSocketServer(InetSocketAddress(port)) {
 
     @Volatile
@@ -98,6 +114,40 @@ class ScreenLinkServer(
      */
     private val negotiated = ConcurrentHashMap<WebSocket, Int>()
 
+    /**
+     * TCP 已 accept 但还没完成 WS 握手的连接登记表。
+     *
+     * **这些连接不在 [connections] 里**（库要等握手完成才 addConnection），
+     * 只挂在 selector key 的 attachment 上 —— 上一版清扫扫 [connections] 永远扫不到它们，
+     * 屏侧每 40s 一拨的僵尸就这样一路堆到把服务拖死（12-20 联测实证：后半段连 TCP
+     * 建连都超时）。登记在 factory 建连接那一刻（= 内核 accept 之后立刻），
+     * 销账在 [onClose] 与清扫关掉之后。
+     */
+    private val accepted: MutableSet<WebSocket> = ConcurrentHashMap.newKeySet()
+
+    init {
+        setWebSocketFactory(object : WebSocketServerFactory {
+            private val delegate = DefaultWebSocketServerFactory()
+            override fun createWebSocket(listener: WebSocketAdapter, draft: Draft): WebSocketImpl =
+                delegate.createWebSocket(listener, draft).also(::track)
+            override fun createWebSocket(listener: WebSocketAdapter, drafts: List<Draft>): WebSocketImpl =
+                delegate.createWebSocket(listener, drafts).also(::track)
+            override fun wrapChannel(channel: SocketChannel, key: SelectionKey): ByteChannel =
+                delegate.wrapChannel(channel, key)
+            override fun close() = delegate.close()
+        })
+    }
+
+    /**
+     * accept 计数 + 未握手登记，挂在 factory 建连接这一格（= TCP accept 成功）。
+     * **不能挂在握手关口**：僵尸连接根本不发 Upgrade，挂在那里会把它整段漏掉，
+     * 现场又会把「屏一直在敲」错读成「屏根本没进这张网」。
+     */
+    private fun track(ws: WebSocket) {
+        attempts.incrementAndGet()
+        accepted.add(ws)
+    }
+
     val clientCount: Int get() = connections.count { it.isOpen }
 
     /** 有没有任何一条连接能收对话。App 上那句"圆屏可以说话"要读这个，不靠猜 */
@@ -118,9 +168,35 @@ class ScreenLinkServer(
     /** 台账要显示"允许哪几台接入"，所以这一份得能被读 */
     fun allowed(): Set<String> = whitelist.toSet()
 
-    override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
-        attempts.incrementAndGet()
+    /**
+     * 握手阶段的关口：HTTP Upgrade 到达、WS 升级完成**之前**。
+     *
+     * 12-20 屏侧联测实锤的病：拒绝逻辑原先长在 [onOpen] 里 —— 升级已经完成才 close，
+     * 服务端先答 101 再掐线；而服务一旦僵死（内核 accept 了但从没有应用层字节出去），
+     * 屏侧每 40s 一拨、errno=119 挂满超时窗，"没人应门"和"把门关上"在串口上长得一模一样。
+     * 把拒绝提前到这一格并抛 [InvalidDataException]，Java-WebSocket 会**先写一行真实的
+     * HTTP/1.1 404 WebSocket Upgrade Failure** 再关连接 —— 屏侧（或 PC 直测）只要收到任何
+     * HTTP 字节，就证明服务进程活着，现场不再需要两头互相甩锅。
+     *
+     * 接入计数不在这格：挂在这里会把不发 Upgrade 的僵尸连接整段漏掉——它们连 HTTP 都
+     * 不会发，计数已挪到 factory 建连接那一格（= TCP accept），见 [track]。
+     */
+    override fun onWebsocketHandshakeReceivedAsServer(
+        conn: WebSocket,
+        draft: Draft,
+        request: ClientHandshake,
+    ): ServerHandshakeBuilder {
         if (!accepting) {
+            onRejected("「允许圆屏接入」没开（屏到了，是 App 把它挡下的）——握手阶段直接回 HTTP，不再升级后掐线")
+            throw InvalidDataException(CloseFrame.REFUSE, "demo lock")
+        }
+        return super.onWebsocketHandshakeReceivedAsServer(conn, draft, request)
+    }
+
+    override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
+        // 计数已挪到 accept 那格（factory track），这里不再重复记
+        if (!accepting) {
+            // 正常到不了这一格（握手阶段已拒）；留它只兜「握手与 onOpen 之间开关被关掉」的窄窗
             onRejected("「允许圆屏接入」没开（屏到了，是 App 把它挡下的）")
             conn.close(CLOSE_POLICY, "demo lock")
             return
@@ -157,11 +233,68 @@ class ScreenLinkServer(
         onMessage(msg)
     }
 
+    /**
+     * 半开/僵死连接的清扫线程。Java-WebSocket 自带的 connectionLostTimeout 只盯 OPEN
+     * 状态（ping/pong），而卡在 [ReadyState.NOT_YET_CONNECTED] 的 —— TCP 已被 accept、
+     * HTTP Upgrade 一直没到或没被处理 —— 不在任何超时机制里，也**不在 [connections] 里**
+     * （库要等握手完成才收录）：屏侧每 40s 一拨的僵尸就这样一路堆到把服务拖死
+     * （12-20 屏侧实测后半段连 TCP 建连都超时）。每 [staleHandshakeSweepMs] 扫一遍
+     * [accepted] 登记表，凡停在 NOT_YET_CONNECTED 的一律关掉：健康握手毫秒级完成，
+     * 会停留一个清扫周期的只剩僵尸。
+     */
+    private var reaper: ScheduledExecutorService? = null
+
     override fun onStart() {
-        // Java-WebSocket 1.5 要求实现；接入日志由 DemoRuntime 打，这里不重复
+        // Java-WebSocket 1.5 要求实现；接入日志由 DemoRuntime 打，这里不重复。
+        // 清扫线程幂等起：stop→start 的重启会再进这一格，不许堆出第二条
+        if (reaper == null) {
+            reaper = Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "screen-link-reaper").apply { isDaemon = true }
+            }.also { ex ->
+                ex.scheduleWithFixedDelay(
+                    {
+                        runCatching {
+                            accepted.removeAll { conn ->
+                                when (conn.readyState) {
+                                    ReadyState.NOT_YET_CONNECTED -> {
+                                        // 库的礼貌关闭对未握手连接只走到 flushAndClose，
+                                        // fd 释放要等 selector 线程收尾；屏 40s 一拨的节奏
+                                        // 等不起排队 —— 关完立刻摘 key、关通道，本轮就释放
+                                        conn.close(CLOSE_POLICY, "handshake stale")
+                                        (conn as? WebSocketImpl)?.let { impl ->
+                                            runCatching { impl.selectionKey?.cancel() }
+                                            runCatching { impl.channel?.close() }
+                                        }
+                                        false
+                                    }
+                                    // 关完的下一个周期销账；[onClose] 也会销，这里只兜漏
+                                    ReadyState.CLOSED -> true
+                                    else -> false
+                                }
+                            }
+                        }
+                    },
+                    staleHandshakeSweepMs,
+                    staleHandshakeSweepMs,
+                    TimeUnit.MILLISECONDS,
+                )
+            }
+        }
+    }
+
+    /**
+     * 1.5.6 没有 onStop 回调，停机入口全链汇到 `stop(int, String)`（stop()→stop(0)→这里），
+     * 覆写这一格收清扫线程；重启（start）时 [onStart] 会再起，幂等。
+     */
+    override fun stop(timeoutMs: Int, closeMessage: String) {
+        reaper?.shutdownNow()
+        reaper = null
+        accepted.clear()
+        super.stop(timeoutMs, closeMessage)
     }
 
     override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
+        accepted.remove(conn)
         negotiated.remove(conn)
         var gone: String? = null
         val it2 = known.entries.iterator()
@@ -279,5 +412,8 @@ class ScreenLinkServer(
         const val PORT = 8443
         const val CLOSE_POLICY = 1000
         const val DEFAULT_SCREEN_ID = "WS175B-A3F7"
+
+        /** 现场默认清扫周期：屏 40s 一拨的节奏下，30s 一扫保证堆不过两拨 */
+        const val STALE_HANDSHAKE_SWEEP_MS = 30_000L
     }
 }
