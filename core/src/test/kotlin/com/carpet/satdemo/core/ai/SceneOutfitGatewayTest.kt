@@ -31,6 +31,23 @@ class SceneOutfitGatewayTest {
     private fun gw(p: AiProvider, sink: MutableList<String> = mutableListOf()) =
         AiGateway(skills = SkillRegistry(emptyList()), provider = p, log = { sink.add(it) })
 
+    /**
+     * review① 真流式桩：首句经 onSentence 吐带标注的一行（走 sceneGate），整段返回值也带同一标注（走 learnScene）。
+     * 旧的 [TaggedProvider] 只回整段、从不吐 onSentence，恰好漏掉「标注首句 + learnScene 同轮两票」这条真流式路径。
+     */
+    private class StreamingTaggedProvider(private val reply: String) : AiProvider {
+        override val label = "真流式标注桩"
+        override val live = true
+        override suspend fun complete(f: String, h: List<ChatTurn>, q: String, p: Persona) = f
+        override suspend fun completeStream(
+            f: String, h: List<ChatTurn>, q: String, p: Persona, onSentence: (String) -> Unit,
+        ): String? {
+            // 真流式：把首行标注当第一句吐出去（TTS 消音由 sceneGate 负责），正文第二句吐；整段仍带标注
+            reply.lineSequence().filter { it.isNotBlank() }.forEach { onSentence(it) }
+            return reply
+        }
+    }
+
     @Test
     fun `L2 标注指令进了事实表 调用侧三条路都覆盖`() {
         val p = TaggedProvider("[SCENE:story]\n从前有座山")
@@ -79,6 +96,29 @@ class SceneOutfitGatewayTest {
         val reply = runBlocking { g.ask("今天天气不错", SkillContext()) }
         assertEquals("随便聊聊", reply.text)
         assertEquals(SceneKey.OUTFIT_DAILY, g.autoOutfit)
+    }
+
+    @Test
+    fun `真流式同轮两票去重 首句与整段标注只记一票 三轮才换装`() {
+        // review①：真流式下首句（sceneGate）与整段（learnScene）各带一次 [SCENE:story]。
+        // 若两处都记票，一次问答投两票 → 两轮就够 MIN_STABLE_VOTES=3，会把门槛砍半。
+        // 去重后一轮一票：第 2 轮仍 DAILY，第 3 轮才 STORY。
+        val spoken = mutableListOf<String>()
+        val p = StreamingTaggedProvider("[SCENE:story]\n故事正文")
+        val g = AiGateway(skills = SkillRegistry(emptyList()), provider = p, log = {})
+        runBlocking {
+            // 第 1、2 轮：各只记 1 票 → 不过半，维持 DAILY
+            g.ask("讲个故事", SkillContext(), onSentence = { spoken.add(it) })
+            assertEquals(SceneKey.OUTFIT_DAILY, g.autoOutfit)
+            g.ask("再讲一个", SkillContext(), onSentence = { spoken.add(it) })
+            assertEquals(SceneKey.OUTFIT_DAILY, g.autoOutfit, "同轮两票未去重：2 轮就翻 STORY 了")
+            // 第 3 轮：3 票过半 → STORY
+            g.ask("还要听", SkillContext(), onSentence = { spoken.add(it) })
+            assertEquals(SceneKey.OUTFIT_STORY, g.autoOutfit)
+        }
+        // 标注行被 sceneGate 剥掉，不进 TTS
+        assertTrue(spoken.none { it.contains("[SCENE") }, "标注行漏进 TTS：${spoken}")
+        assertEquals(listOf("故事正文", "故事正文", "故事正文"), spoken)
     }
 
     @Test

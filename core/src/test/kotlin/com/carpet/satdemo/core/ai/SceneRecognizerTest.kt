@@ -122,6 +122,38 @@ class SceneRecognizerTest {
     }
 
     @Test
+    fun `生产路径三参数恒默认_判据同源`() {
+        // review② 入口对应表判据：生产唯一调用（AiGateway.learn -> recognizeOutfit(stable)）只传 scene，
+        // safeCard/mixed/vehicleHit 恒默认。三闸各自在别处落过同一判据，本函数与上游当同源共守。
+        // ① scene：生产唯一非默认参数 —— vote 稳定才映射，null 回 DAILY
+        val stable = SceneRecognizer.vote(listOf(SceneKey.story, SceneKey.story, SceneKey.story))
+        assertEquals(SceneKey.story, stable)
+        assertEquals(SceneKey.OUTFIT_STORY, SceneRecognizer.recognizeOutfit(stable))
+        assertEquals(SceneKey.OUTFIT_DAILY, SceneRecognizer.recognizeOutfit(null))
+
+        // ② safeCard：生产由屏侧 noteScreenCard 强制 0，网关恒传默认；直接传 true 时本函数同样强制 0
+        assertEquals(SceneKey.OUTFIT_DAILY, SceneRecognizer.recognizeOutfit(SceneKey.story, safeCard = true))
+
+        // ③ mixed：生产由 learn() 的 mixedSceneCount(q)>=2 分支「维持」短路，恒传默认；
+        //    同源判据——本函数 mixed=true 与上游「维持」都不得换装
+        val mixedQ = "用英语讲个故事"
+        assertTrue(SceneRecognizer.mixedSceneCount(mixedQ) >= 2)
+        assertEquals(SceneKey.OUTFIT_DAILY, SceneRecognizer.recognizeOutfit(SceneKey.story, mixed = true))
+
+        // ④ vehicleHit：生产由 learn() 的 isVehicleQuestion(q) 分支直接钉 CAR，恒传默认；
+        //    同源判据——本函数 vehicleHit=true 与上游短路都钉 CAR
+        val vehicleQ = "油量还剩多少"
+        assertTrue(SceneRecognizer.isVehicleQuestion(vehicleQ))
+        assertEquals(SceneKey.OUTFIT_CAR, SceneRecognizer.recognizeOutfit(SceneKey.story, vehicleHit = true))
+
+        // 三参数全默认时与只传 scene 完全等价（生产路径形态）
+        assertEquals(
+            SceneRecognizer.recognizeOutfit(stable),
+            SceneRecognizer.recognizeOutfit(stable, safeCard = false, mixed = false, vehicleHit = false),
+        )
+    }
+
+    @Test
     fun `车况词与混合句判据 供L2短路用`() {
         assertTrue(SceneRecognizer.isVehicleQuestion("油量还剩多少"))
         assertTrue(SceneRecognizer.isVehicleQuestion("看下胎压"))

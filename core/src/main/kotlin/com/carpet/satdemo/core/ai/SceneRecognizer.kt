@@ -182,6 +182,21 @@ object SceneRecognizer {
      * 3) 混合句（两个及以上非车况场景同现）→ 维持现路由，不换 outfit（传 null 让它保持）。
      * 4) L3 稳定后的 [scene] → 映射；没法稳定 → DAILY(0)。
      *
+     * **入口对应表（review②：生产路径只传 scene，另三参数恒默认，落点写清）**：
+     * 本函数是纯函数 / 三闸集中裁决点，生产调用只有一个 —— [AiGateway] 的 `learn()` 里
+     * `recognizeOutfit(stable)`，只传 [scene]。另三参数的「生产来源」与「何时非默认」如下，
+     * 说明为何生产侧恒为默认 false（不是漏接，是同一道闸已在别处落过）：
+     *
+     * | 参数 | 生产来源 | 何时非默认 / 为何生产恒默认 |
+     * |---|---|---|
+     * | [scene] | `AiGateway.learn()` → `vote(recentScenes)` 的 L3 稳定结果 | 唯一实际传参：投票过半且≥MIN_STABLE_VOTES 才非 null，否则 null→DAILY |
+     * | [safeCard] | 屏侧 `DemoRuntime.noteScreenCard`（SOS/越界卡面强制 outfit=0） | 安全卡面闸在屏侧落地，网关够不到卡面状态 → 生产恒 false；仅当将来有「卡面状态回灌 core」的调用方时才非默认，当前仅单测覆盖 |
+     * | [mixed] | `AiGateway.learn()` → `mixedSceneCount(q) >= 2` | 混合句在 `learn()` 的 `when` 分支里已「维持现 outfit」短路，不走到本函数 → 生产恒 false；直接调用本函数（单测/未来调用方）才非默认 |
+     * | [vehicleHit] | `AiGateway.learn()` → `isVehicleQuestion(q)` | 车况词在 `learn()` 的 `when` 分支里已直接钉 CAR 短路，不走到本函数 → 生产恒 false；直接调用本函数（单测/未来调用方）才非默认 |
+     *
+     * 三闸在本函数与 `learn()` 的 `when` 分支是**同一判据的两处表达**（判据同源、行为一致），
+     * 由 `生产路径三参数恒默认_判据同源` 用例钉死；任一处改判据而另一处没跟，用例会红。
+     *
      * @param scene L3 投票稳定后的场景；null=没稳定出来
      * @param safeCard 当前是不是安全卡面（SOS/越界）；true 时强制 0
      * @param mixed 本轮是不是混合句（多场景词同现）；true 时维持现路由

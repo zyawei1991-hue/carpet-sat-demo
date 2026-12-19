@@ -84,13 +84,26 @@ class AiGateway(
         }
 
     /**
+     * review① 同轮去重：一次 ask 就是一轮，流式首句 [sceneGate] 与整段 [learnScene] 都会解析到
+     * 同一个 `[SCENE:xxx]` 标注。真流式下若两处各记一票，一次问答会投两票，把 [SceneRecognizer.MIN_STABLE_VOTES]
+     * 的门槛事实上砍半（2 轮就换装）。这一轮共用一枚 [AtomicBoolean]，先记到者胜、同轮第二票丢弃。
+     * 每轮 ask 新建一枚，天然不跨轮、不跨会话；[newSession] 不必额外清。
+     */
+    private class SceneVoteOnce {
+        val spent = AtomicBoolean(false)
+        /** 首次调用记一票返回 true；同轮重复调用返回 false（不记票、不换装）。 */
+        fun claim(): Boolean = spent.compareAndSet(false, true)
+    }
+
+    /**
      * L2 流式首句消音：模型按标注指令会在首行吐 `[SCENE:xxx]`，那行不能让 TTS 念出来。
      * 只剥首句里的标注行；解析出的场景也在这里顺手记一笔（与整段 [learnScene] 同源）。
      * 剥完若为空（整句就是一个标注）就不往下传，避免空串触发一次无意义的合成。
+     * [voteOnce] 保证同一轮里 streaming 先记过票后，整段收口不再重复记（review①）。
      */
-    private fun sceneGate(downstream: (String) -> Unit, question: String): (String) -> Unit = { s ->
+    private fun sceneGate(downstream: (String) -> Unit, question: String, voteOnce: SceneVoteOnce): (String) -> Unit = { s ->
         val key = SceneKey.parseModelTag(s)
-        if (key != null) learn(key, "流式首句", question)
+        if (key != null && voteOnce.claim()) learn(key, "流式首句", question)
         val stripped = SceneKey.stripModelTag(s)
         if (stripped.isNotBlank()) downstream(stripped)
     }
@@ -98,10 +111,11 @@ class AiGateway(
     /**
      * L2 整段收口：从模型回答里解析首行标注 → 更新投票窗与 [autoOutfit]，剥掉标注行再交 guard。
      * 解析失败 / auto / 未知词一律不改状态（维持现路由、不换装），正文原样返回。
+     * [voteOnce] 保证同一轮里 streaming 已记过票时整段不再重复记（review①）。
      */
-    private fun learnScene(raw: String, question: String): String {
+    private fun learnScene(raw: String, question: String, voteOnce: SceneVoteOnce): String {
         val key = SceneKey.parseModelTag(raw) ?: return SceneKey.stripModelTag(raw)
-        learn(key, "整段", question)
+        if (voteOnce.claim()) learn(key, "整段", question)
         return SceneKey.stripModelTag(raw)
     }
 
@@ -225,6 +239,8 @@ class AiGateway(
     ): AiReply {
         val q = question.trim()
         if (q.isEmpty()) return AiReply("想说点什么？", skill = null, source = ReplySource.LocalRule)
+        // review① 一轮一票：本轮流式首句与整段收口共用这枚去重闸，真流式下不再同轮投两票
+        val voteOnce = SceneVoteOnce()
         // 场景自动识别（方案 §2 第一批，P2 owner 已批）：12-08 B3 那条「story 兜底」扩成
         // 全场景 L1 词表 + L3 滞回，三道兜底闸都在 SceneRecognizer 里。
         // **只换人格道，不换页归属**（入账的 scene 照旧）；手动锁/具体页那轮不参与（Locked 原样回传）；
@@ -251,9 +267,9 @@ class AiGateway(
             // L2 标注指令追加到事实表尾：走 system 那条路，流式/非流式/responses 三条路全覆盖，
             // disableThinking 重试分支也自动带上（设计稿 §2.2）。
             val facts = summarize(ctx, persona, nowMs()) + "\n" + SceneKey.TAG_INSTRUCTION
-            val out = model(facts + hintLine(effectiveHint) + memoryLine(q), q, persona, onSentence = sceneGate(kidsGate(onSentence, kids), q))
+            val out = model(facts + hintLine(effectiveHint) + memoryLine(q), q, persona, onSentence = sceneGate(kidsGate(onSentence, kids), q, voteOnce))
             return record(
-                if (out != null) AiReply(guard(learnScene(out, q), kids), skill = null, source = ReplySource.Model)
+                if (out != null) AiReply(guard(learnScene(out, q, voteOnce), kids), skill = null, source = ReplySource.Model)
                 else AiReply(noMatch(persona), skill = null, source = ReplySource.LocalFallback),
                 q,
                 persona,
@@ -294,7 +310,7 @@ class AiGateway(
         val spokeAny = AtomicBoolean(false)
         val earlyFired = AtomicBoolean(false)
         // L2：流式首句若带 [SCENE:xxx] 由 sceneGate 剥掉并解析，不会被 TTS 念出来；spokeAny 判定照旧
-        val streamGate: (String) -> Unit = { s -> spokeAny.set(true); sceneGate(kidsGate(onSentence, kids), q)(s) }
+        val streamGate: (String) -> Unit = { s -> spokeAny.set(true); sceneGate(kidsGate(onSentence, kids), q, voteOnce)(s) }
         val out: String? = coroutineScope {
             val job = if (result.line != null && provider.live && localFirstMs > 0) launch {
                 delay(localFirstMs)
