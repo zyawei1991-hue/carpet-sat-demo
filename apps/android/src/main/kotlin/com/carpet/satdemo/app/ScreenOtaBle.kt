@@ -100,6 +100,10 @@ class ScreenOtaBle(
     private var rxChar: BluetoothGattCharacteristic? = null
     private var txChar: BluetoothGattCharacteristic? = null
 
+    /** 单帧 payload 上限 = MTU-3（onMtuChanged 落定；未协商兜底 20=默认 ATT MTU 的余量） */
+    @Volatile
+    private var chunkSize = 20
+
     /** 0xFE 分片重组缓冲（屏→App 的长回执也走同一分片形） */
     private var pending: MutableMap<Int, ByteArray> = mutableMapOf()
     private var pendingTotal = -1
@@ -122,10 +126,10 @@ class ScreenOtaBle(
         gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
     }
 
-    /** 发一条 JSON（明文或信封）；超过单帧的自动分片，出站一次一帧排队走 */
+    /** 发一条 JSON（明文或信封）；按协商 MTU 分片（每帧 ≤ 单包上限，永不触发栈截断），排队走 */
     fun send(json: String) {
         val rxc = rxChar ?: run { onState("ble-rx-not-ready"); return }
-        val frames = ScreenOtaBleProtocol.chunkFrames(json.toByteArray(Charsets.UTF_8))
+        val frames = ScreenOtaBleProtocol.chunkFrames(json.toByteArray(Charsets.UTF_8), maxFrame = chunkSize)
         frames.forEachIndexed { i, f ->
             val mode = if (i < frames.size - 1) BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
             else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
@@ -185,13 +189,24 @@ class ScreenOtaBle(
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     onState("ble-connected")
-                    g.discoverServices()
+                    // 12-20 联测实锤：不协商 MTU（默认 ATT 23 → 单写上限 20B），244B 帧
+                    // 被栈截断成 20B 发出——屏重组出 {"action":"pairinSZhH_Es5WbD69Jw"}。
+                    // 先把 MTU 抬到 517（帧 244B 需要 ≥247），落定后才发现服务，
+                    // 分块大小在 send() 时按协商结果取。
+                    g.requestMtu(517)
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     onState("ble-disconnected")
                     close()
                 }
             }
+        }
+
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            // 照 BleBytePipe 的成熟模式：MTU-3 = 单包可载字节数；协商失败兜底 20
+            chunkSize = if (status == BluetoothGatt.GATT_SUCCESS && mtu > 3) mtu - 3 else 20
+            onState("ble-mtu-$chunkSize")
+            g.discoverServices()
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
