@@ -117,9 +117,17 @@ class ScreenLinkServerHandshakeTest {
                 "清扫周期过了僵尸连接还挂着（accept 队列就是这么被堆死的）",
             )
         }
-        // 扫完服务端必须还活着：下一拨正常握手照常有 HTTP 应答
-        val line = dialUpgrade()
-        assertTrue(line.startsWith("HTTP/1.1 101"), "清扫之后服务端不再应答正常握手：\"$line\"")
-        assertEquals(base + 2, s.attemptCount, "两次敲门（一次僵尸一次正常）只数到 ${s.attemptCount}，基线 $base")
+        // 僵尸被 accept 也被计数（accept 计数新语义的钉子：探测 base + 僵尸 = base+1）
+        assertEquals(base + 1, s.attemptCount, "僵尸敲门只数到 ${s.attemptCount}，基线 $base")
+        // 扫完服务端必须还活着：下一拨正常握手照常有 HTTP 应答。全量并发下 selector 线程
+        // 刚清完僵尸可能有百毫秒级抖动（12-20 1.29.87 首轮闸门实锤单拨 5s 撞空），判据不变
+        // ——101 应答必须回来——给 10s 重拨窗口，不把调度抖动误判成服务倒了
+        var revived = false
+        val deadline = System.currentTimeMillis() + 10_000
+        while (System.currentTimeMillis() < deadline && !revived) {
+            if (dialUpgrade().startsWith("HTTP/1.1 101")) revived = true
+        }
+        assertTrue(revived, "清扫之后 10s 内服务端没有一次正常应答握手")
+        assertTrue(s.attemptCount >= base + 2, "正常握手未计入 attemptCount（${s.attemptCount}，基线 $base）")
     }
 }
