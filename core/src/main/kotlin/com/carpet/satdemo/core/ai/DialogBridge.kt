@@ -10,6 +10,23 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /**
+ * B 方案工具链的**生产接线点**配置（宿主注入，core 不认识设置页）。
+ *
+ * [enabled] 每次取文本时现读：默认关闭的宿主给 `{ false }`，接线代码在生产路径里、
+ * 但现有行为一个字节不变；owner 拍板后把开关翻开即可，无需再改 core。
+ * [stream] true = 走第三批的流式聚合那趟（SSE 跨 chunk 拼 tool_calls），默认 false 非流式。
+ *
+ * 工具与本机技能的关系：本机技能（[SkillRegistry.match]）**始终优先** —— 命中技能的问题
+ * 走原技能路径（本机规则 + 先答后补），不进工具循环；只有没命中任何技能的问题，
+ * 才让模型在 [AiGateway.askWithTools] 里按白名单自己决定是否调工具。两条路径共用同一条
+ * onSentence 出口（早到句/双声消音/首字打点全在桥层），发声纪律一致。
+ */
+data class ToolWiring(
+    val enabled: () -> Boolean,
+    val stream: () -> Boolean = { false },
+)
+
+/**
  * 对话的**唯一一条接线**：谁说话 → 入账 → 该不该触发技能 → 答 → 回镜给圆屏。
  *
  * 为什么这段逻辑住在 core 而不是 App 里：它是这个产品最容易做错、又最不能在手机上试错的部分
@@ -81,6 +98,12 @@ class DialogBridge(
      * 才发现它其实回过"，那是另一类事故。
      */
     private val proxyEnabled: () -> Boolean = { true },
+    /**
+     * B 方案工具链接线点的唯一注入口。默认 null = 完全走 [gateway.ask]，一个字节不变。
+     * 注入后，[ToolWiring.enabled] 为真且本轮问题没命中本机技能时，取文本那一刀改走
+     * [AiGateway.askWithTools]，复用 [AiGateway] 里同一套 dispatchTool 四红线循环。
+     */
+    private val toolWiring: ToolWiring? = null,
 ) {
     private var turnSeq = 0
 
@@ -155,47 +178,60 @@ class DialogBridge(
         // 主调度器 FIFO 下续体读到的一定是已置位的值
         var earlyId: String? = null
         try {
-            val reply = gateway.ask(
-                q, context(id), personaScene, turnId = id,
-                hint = hint,
-                onSentence = { s ->
-                    val line = s.trim()
-                    if (line.isNotEmpty()) launch {
-                        if (!streamed) {
-                            streamed = true
-                            // 流式下"首字回"的真实含义提前到第一句生成完 —— 打点吃的就是这一刻
-                            trace?.firstToken(id)
-                        }
-                        // 双声修复（owner 2026-12-18 现场「手机上语音有两个声音」）：
-                        // 先答（onLocalFirst）已经开口念过一遍后，模型这批流式句再 onStreamSentence
-                        // 就成了同一轮的第二遍声音。消音口径对齐 core AiGateway.answeredEarly
-                        // 「先答已播就不再开口」—— 这里不能用 reply.answeredEarly 字段（本场景
-                        // 模型最终回来了、该字段为 false），改用桥自己维护的早到句标记 earlyId，
-                        // 与整段落地时 replaceAiText 同一判据。文字不丢：整段落地时 earlyId != null
-                        // 分支仍把早到句就地换成整段答句。
-                        if (earlyId == null) {
-                            onStreamSentence(
-                                DialogPayload(
-                                    turnId = id,
-                                    dir = DialogDir.down,
-                                    text = line,
-                                    source = DialogSource.model,
-                                    skill = null,
-                                    origin = via,
-                                ),
-                            )
-                        }
+            // B 方案工具链：工具路径与普通/技能路径共用这一条 onSentence 出口 ——
+            // 流式早到句、双声消音、首字打点全留在桥层，两条路径的发声纪律逐字一致。
+            val emit: (String) -> Unit = { s ->
+                val line = s.trim()
+                if (line.isNotEmpty()) launch {
+                    if (!streamed) {
+                        streamed = true
+                        // 流式下"首字回"的真实含义提前到第一句生成完 —— 打点吃的就是这一刻
+                        trace?.firstToken(id)
                     }
-                },
-                onLocalFirst = { early ->
-                    // §5.1-2 早到那句自成一轮（"$id-e"）：去重键是 turnId:from，
-                    // 蹭同一个 id 会把后面整段答案当重复静默丢掉
-                    launch {
-                        earlyId = "$id-e"
-                        say(early, via, "$id-e", to)
+                    // 双声修复（owner 2026-12-18 现场「手机上语音有两个声音」）：
+                    // 先答（onLocalFirst）已经开口念过一遍后，模型这批流式句再 onStreamSentence
+                    // 就成了同一轮的第二遍声音。消音口径对齐 core AiGateway.answeredEarly
+                    // 「先答已播就不再开口」—— 这里不能用 reply.answeredEarly 字段（本场景
+                    // 模型最终回来了、该字段为 false），改用桥自己维护的早到句标记 earlyId，
+                    // 与整段落地时 replaceAiText 同一判据。文字不丢：整段落地时 earlyId != null
+                    // 分支仍把早到句就地换成整段答句。
+                    if (earlyId == null) {
+                        onStreamSentence(
+                            DialogPayload(
+                                turnId = id,
+                                dir = DialogDir.down,
+                                text = line,
+                                source = DialogSource.model,
+                                skill = null,
+                                origin = via,
+                            ),
+                        )
                     }
-                },
-            )
+                }
+            }
+            val tw = toolWiring
+            // 开关关、或问题命中本机技能 → 原路径，一个字节不变（本机规则优先于模型工具调用）。
+            val wantTools = tw?.enabled?.invoke() == true && gateway.skills.match(q) == null
+            val reply = if (wantTools && tw != null) {
+                gateway.askWithTools(
+                    q, context(id), personaScene, turnId = id,
+                    hint = hint, stream = tw.stream(), onSentence = emit,
+                )
+            } else {
+                gateway.ask(
+                    q, context(id), personaScene, turnId = id,
+                    hint = hint,
+                    onSentence = emit,
+                    onLocalFirst = { early ->
+                        // §5.1-2 早到那句自成一轮（"$id-e"）：去重键是 turnId:from，
+                        // 蹭同一个 id 会把后面整段答案当重复静默丢掉
+                        launch {
+                            earlyId = "$id-e"
+                            say(early, via, "$id-e", to)
+                        }
+                    },
+                )
+            }
             if (!streamed) trace?.firstToken(id)
             // 整段到底等了多久要在日志里看得见：现场说"AI 变慢了"时，
             // 分不清是模型慢、取数慢还是合成慢，这三种要改的地方完全不同

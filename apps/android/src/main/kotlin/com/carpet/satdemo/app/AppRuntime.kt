@@ -11,6 +11,7 @@ import com.carpet.satdemo.core.ai.AzureSpeech
 import com.carpet.satdemo.core.ai.BuiltinSkills
 import com.carpet.satdemo.core.ai.CozeProvider
 import com.carpet.satdemo.core.ai.DialogBridge
+import com.carpet.satdemo.core.ai.ToolWiring
 import com.carpet.satdemo.core.ai.EmergencyWords
 import com.carpet.satdemo.core.ai.MicUplink
 import com.carpet.satdemo.core.ai.OpenAiCompatProvider
@@ -243,6 +244,21 @@ class AppRuntime(
     }
 
     private val prefs = host.getSharedPreferences("demo", 0)
+
+    /**
+     * B 方案工具链的**生产开关**（owner 拍板后翻开，默认关 = 非流式路径一个字节不变）。
+     * 只读进 dialog 的 [ToolWiring]：命中本机技能的问题仍走原技能路径，没命中且开关开时
+     * 才让模型按白名单自己决定调不调工具（复用 core 的 dispatchTool 四红线循环）。
+     * 落盘：owner 翻开后重启不丢；setter 即时生效（wiring 每次现读）。
+     */
+    private val _toolsEnabled = MutableStateFlow(prefs.getBoolean(KEY_TOOLS_ENABLED, false))
+    val toolsEnabled: StateFlow<Boolean> = _toolsEnabled
+
+    fun setToolsEnabled(on: Boolean) {
+        _toolsEnabled.value = on
+        prefs.edit().putBoolean(KEY_TOOLS_ENABLED, on).apply()
+        runtime.log(if (on) "模型工具调用 → 开（没命中本机技能的问题走工具白名单）" else "模型工具调用 → 关（回到原非流式路径）")
+    }
 
     /**
      * 圆屏固件 OTA（1.29.69 一期）。状态机/加密/握手在 core（OtaFlow / PairingHandshake），
@@ -2547,6 +2563,9 @@ class AppRuntime(
         quietEnabled = { kidsQuiet },
         // 批 0：分身卡上那个开关的落点。每次用时现读，关掉的瞬间下一句就不代答
         proxyEnabled = { avatarProxy },
+        // B 方案生产接线：开关每次现读；当前只接非流式工具路径（stream 默认 false）。
+        // 流式聚合那趟（7309eb5）作为后续开关项，owner 要时再翻 stream() 即可，core 无需再改。
+        toolWiring = ToolWiring(enabled = { _toolsEnabled.value }),
     )
 
     /** 唯一的那份对话时间线。圆屏和手机都只是它的两个入口 */
@@ -3972,6 +3991,7 @@ class AppRuntime(
         private const val KEY_VENDOR_EPH = "vendor_eph"
         private const val KEY_ACCEPT_SCREENS = "accept_screens"
         private const val KEY_SOS_ACTIVATED = "sos_activated"
+        private const val KEY_TOOLS_ENABLED = "tools_enabled"
         private const val KEY_MAP_SDK_AGREE = "amap-map-sdk-agreed"
         private const val KEY_AI_URL = "ai_url"
         private const val KEY_AI_KEY = "ai_key"
