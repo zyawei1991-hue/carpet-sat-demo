@@ -1,3 +1,7 @@
+package com.carpet.satdemo.app
+
+import com.carpet.satdemo.core.link.SosCopy
+
 /**
  * 圆屏 OTA 配对/升级文案的 App 侧唯一口径。
  *
