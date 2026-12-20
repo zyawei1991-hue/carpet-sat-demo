@@ -208,9 +208,9 @@ class ScreenOtaStoreTest {
         s.tick()
         val failed = s.pairing.value
         assertTrue(failed is ScreenOtaStore.PairingUi.Failed)
-        // 12-20 碰屏口径（屏侧源码推翻旧「物理键」记）：超时文案必须教碰屏并兼容英文卡
+        // 12-20 终版口径（屏侧 1.75 屏源码实核）：超时文案必须教短按 BOOT 键并点名旧屏英文卡
         assertTrue("文案要可操作：${(failed as ScreenOtaStore.PairingUi.Failed).reason}",
-            failed.reason.contains("碰屏确认") && failed.reason.contains("Confirm pairing"))
+            failed.reason.contains("短按圆屏开机键（BOOT）") && failed.reason.contains("Press the boot button"))
     }
 
     @Test

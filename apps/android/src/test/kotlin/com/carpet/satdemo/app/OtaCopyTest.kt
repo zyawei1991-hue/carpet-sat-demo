@@ -8,33 +8,30 @@ import java.io.File
 /**
  * 件②：OTA 配对/升级文案与屏侧对齐 + 红线照旧。
  *
- * **12-20 更正口径**（屏侧源码+实时状态实锤，推翻 12-18 台账「短按物理键」旧记）：
- * 确认动作是**碰屏**（v0.1.0 英文卡 Confirm pairing / Tap to confirm pairing、
- * v0.1.2 中文卡「确认配对」/「碰屏幕确认配对」）。用户卡在 v0.1.0 上过这一关，
- * 文案必须兼容英文卡。判据：等确认/超时/重新配对三句**只许教碰屏、不许再教物理键**，
- * 且点名中文卡的同时带上英文卡名，不让用户对着英文卡找不到 App 说的东西。
+ * **12-20 二次更正（终版口径，屏侧按 1.75 屏源码 waveshare_s3_175c 实核）**：
+ * 车屏无触摸确认，**唯一确认动作 = 短按 BOOT 物理键**（v0.1.0 英文卡 Press the boot
+ * button、v0.1.2 中文卡按 boot 键）；「Confirm pairing/确认配对」只是菜单状态名，不出现
+ * 在配对大卡上。今早「碰屏」口径系屏侧看岔分支的误报，已由屏侧更正。
+ * 判据：等确认/超时/重新配对三句**必须教短按 BOOT 键**、点名旧屏英文卡文案
+ * 「Press the boot button」（用户正卡在 v0.1.0 上过这一关），不许再教碰屏。
  * 红线判据：不得出现「对方收到 / 已送达 / 已读」—— 升级只是发出指令、等屏受理，
  * 不是对方已收到（3s 没回执就是没递到，不许冒充）。
  */
 class OtaCopyTest {
 
     @Test
-    fun `配对文案按碰屏口径且兼容英文确认卡`() {
-        // 碰屏：三句引导文案都教「碰」，不教「物理键/BOOT」（12-20 屏侧源码口径）
-        assertTrue(OtaCopy.NEED_BUTTON_PRESS.contains("碰一碰圆屏（点按屏幕）"))
-        assertTrue(OtaCopy.HANDSHAKE_TIMEOUT.contains("碰屏确认"))
-        assertTrue(OtaCopy.PAIRING_REQUIRED.contains("碰屏确认"))
+    fun `配对文案按 BOOT 键口径且点名旧屏英文卡`() {
+        // 短按 BOOT 键：三句引导文案都教按键并写清键名（12-20 屏侧 1.75 屏源码终版口径）
+        assertTrue(OtaCopy.NEED_BUTTON_PRESS.contains("短按圆屏开机键（BOOT）"))
+        assertTrue(OtaCopy.HANDSHAKE_TIMEOUT.contains("短按圆屏开机键（BOOT）"))
+        assertTrue(OtaCopy.PAIRING_REQUIRED.contains("短按开机键 BOOT") || OtaCopy.PAIRING_REQUIRED.contains("短按圆屏开机键（BOOT）"))
         listOf(OtaCopy.NEED_BUTTON_PRESS, OtaCopy.HANDSHAKE_TIMEOUT, OtaCopy.PAIRING_REQUIRED).forEach { line ->
-            assertFalse("12-20 已推翻「短按物理键」口径，文案又教回去了：$line", line.contains("物理键"))
-            assertFalse("BOOT 键是 12-18 误记，不许再出现：$line", line.contains("BOOT"))
+            assertFalse("12-20 终版口径=短按 BOOT 键，不许再教碰屏（屏无触摸确认）：$line", line.contains("碰"))
+            assertFalse("「Confirm pairing」只是菜单状态名，不在配对大卡上，不许当卡名指路：$line", line.contains("Confirm pairing"))
         }
-        // 兼容 v0.1.0 英文卡：用户正卡在英文 Confirm pairing 上过这一关，App 必须点名它
-        assertTrue(OtaCopy.NEED_BUTTON_PRESS.contains("Confirm pairing"))
-        assertTrue(OtaCopy.HANDSHAKE_TIMEOUT.contains("Confirm pairing"))
-        // 中文卡也点名（v0.1.2 升上去以后就是它）
-        assertTrue(OtaCopy.NEED_BUTTON_PRESS.contains("确认配对"))
-        assertTrue(OtaCopy.HANDSHAKE_TIMEOUT.contains("确认配对"))
-        assertTrue(OtaCopy.PAIRING_REQUIRED.contains("确认配对"))
+        // 兼容 v0.1.0 英文卡：用户正卡在英文卡上过这一关，App 必须点名卡上的真实英文
+        assertTrue(OtaCopy.NEED_BUTTON_PRESS.contains("Press the boot button"))
+        assertTrue(OtaCopy.HANDSHAKE_TIMEOUT.contains("Press the boot button"))
         // 会话重置文案不再留英文 counter，改中文「计数」与屏侧中文卡同口径
         assertTrue(OtaCopy.SESSION_RESET.contains("计数"))
         assertFalse(OtaCopy.SESSION_RESET.contains("counter"))
