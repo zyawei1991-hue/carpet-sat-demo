@@ -6,9 +6,19 @@ import com.carpet.satdemo.core.protocol.ScreenCodec
 import com.carpet.satdemo.core.protocol.ScreenMessage
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.java_websocket.WebSocket
+import org.java_websocket.WebSocketAdapter
+import org.java_websocket.WebSocketImpl
+import org.java_websocket.drafts.Draft
+import org.java_websocket.enums.ReadyState
+import org.java_websocket.exceptions.InvalidDataException
 import org.java_websocket.handshake.ClientHandshake
+import org.java_websocket.handshake.ServerHandshakeBuilder
+import org.java_websocket.server.DefaultWebSocketServerFactory
 import org.java_websocket.server.WebSocketServer
 
 /**
@@ -25,6 +35,13 @@ import org.java_websocket.server.WebSocketServer
 class ScreenLinkServer(
     private val whitelist: MutableSet<String> = mutableSetOf(DEFAULT_SCREEN_ID),
     port: Int = PORT,
+    /**
+     * 一条 TCP 连上来、迟迟不发完 WS Upgrade 就算僵死，[HANDSHAKE_TIMEOUT_MS] 毫秒后回收。
+     * 单测里调小以便几十毫秒内看到效果；现场默认 5s（屏 40s 一拨，5s 足够完成握手）。
+     */
+    private val handshakeTimeoutMs: Long = HANDSHAKE_TIMEOUT_MS,
+    /** [reapStaleHandshakes] 的扫描周期，单测调小 */
+    private val reapIntervalMs: Long = REAP_INTERVAL_MS,
 ) : WebSocketServer(InetSocketAddress(port)) {
 
     @Volatile
@@ -33,6 +50,42 @@ class ScreenLinkServer(
             field = value
             if (!value) closeClients()
         }
+
+    /**
+     * 每条 TCP 连接 accept 进来的时刻（毫秒），键是连接对象本身。
+     *
+     * 这是"半开连接回收"的账本：Java-WebSocket 1.5.6 单 selector 线程 accept 之后才等人发
+     * HTTP Upgrade，对端的 [onOpen] 要等握手走完才回调。卡在握手阶段的连接既不在 [known]
+     * 也不在 negotiated 里，库自己只在 ReadyState.OPEN 上跑 connectionLostTimeout（默认 60s），
+     * 所以半开连接没有任何回收 —— 屏每 40s 拨一次、连续数小时，堆积的连接把 selector 和
+     * accept backlog 堵死，最终 TCP 建连也超时（12-20 现场实证）。这里自己记时刻、定时扫。
+     */
+    private val acceptedAt = ConcurrentHashMap<WebSocket, Long>()
+
+    /** 被握手阶段拒绝的连接数（accepting=false 时也有字节应答，不再静默挂死） */
+    private val handshakeRejects = AtomicInteger(0)
+
+    val handshakeRejectCount: Int get() = handshakeRejects.get()
+
+    /** 被回收的僵死半开连接数，现场日志/单测都靠它确认回收真的发生 */
+    private val staleReaped = AtomicInteger(0)
+
+    val staleReapCount: Int get() = staleReaped.get()
+
+    @Volatile
+    private var reaper: ScheduledExecutorService? = null
+
+    init {
+        // 覆写 factory，在每条连接刚被 accept（还没握手）时记一笔时刻。
+        // 这是唯一能覆盖"卡在握手阶段、永远到不了 onOpen"的连接的位置。
+        setWebSocketFactory(object : DefaultWebSocketServerFactory() {
+            override fun createWebSocket(wsl: WebSocketAdapter, drafts: List<Draft>): WebSocketImpl {
+                val conn = super.createWebSocket(wsl, drafts)
+                acceptedAt[conn] = System.currentTimeMillis()
+                return conn
+            }
+        })
+    }
 
     @Volatile
     var onMessage: (ScreenMessage) -> Unit = {}
@@ -118,13 +171,38 @@ class ScreenLinkServer(
     /** 台账要显示"允许哪几台接入"，所以这一份得能被读 */
     fun allowed(): Set<String> = whitelist.toSet()
 
-    override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
+    /**
+     * 握手阶段就把"没放行"和"协议不合"变成一条真实的 HTTP 响应发回去。
+     *
+     * 根因就在这里：Java-WebSocket 只有在 `onWebsocketHandshakeReceivedAsServer` 正常返回时
+     * 才会写 101 字节；一旦这条钩子抛 [InvalidDataException]，库会走
+     * `closeConnectionDueToWrongHandshake` —— 先 write 一条 `HTTP/1.1 404 WebSocket Upgrade
+     * Failure` 的响应（有字节），再关连接（见 1.5.6 字节码，非我臆测）。
+     *
+     * 旧代码在 [onOpen] 里 `conn.close()` 拒绝：那时 101 已经是"过去式"，但屏侧抓到的是
+     * "http=0 / errno=119 握手超时" —— 因为连接根本没走到写响应那一步就被静默 close 了，
+     * 屏只能干等到超时。把拒绝前移到握手阶段，屏能立刻收到 HTTP 字节：
+     * 收到任何 HTTP 回复（401 也算）即坐实"服务活着，只是没放行/协议不合"，排查不再互相甩锅。
+     *
+     * 注意白名单要等 hello 帧里的 screen_id，握手里拿不到，那一路仍在 [onMessage] 里 close。
+     */
+    override fun onWebsocketHandshakeReceivedAsServer(
+        conn: WebSocket,
+        draft: Draft,
+        request: ClientHandshake,
+    ): ServerHandshakeBuilder {
         attempts.incrementAndGet()
         if (!accepting) {
-            onRejected("「允许圆屏接入」没开（屏到了，是 App 把它挡下的）")
-            conn.close(CLOSE_POLICY, "demo lock")
-            return
+            handshakeRejects.incrementAndGet()
+            onRejected("「允许圆屏接入」没开（握手阶段回 HTTP 404 字节应答，不再静默挂死）")
+            throw InvalidDataException(REJECT_HTTP_STATUS, "pairing not established: demo lock")
         }
+        return super.onWebsocketHandshakeReceivedAsServer(conn, draft, request)
+    }
+
+    override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
+        // 握手走完了，从半开账本里摘掉；这条连接从此由 connectionLostTimeout 管活
+        acceptedAt.remove(conn)
         // 首帧必须是 hello，否则拿不到 screen_id 没法校验白名单
     }
 
@@ -158,10 +236,35 @@ class ScreenLinkServer(
     }
 
     override fun onStart() {
-        // Java-WebSocket 1.5 要求实现；接入日志由 DemoRuntime 打，这里不重复
+        // 半开回收守护：单 selector 线程 accept 后卡在握手的连接不会被库自己的
+        // connectionLostTimeout（只在 OPEN 上跑）回收，只能自己定时扫（见 acceptedAt 注释）。
+        reaper = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "screenlink-handshake-reaper").apply { isDaemon = true }
+        }.also { ex ->
+            ex.scheduleAtFixedRate(
+                { runCatching { reapStaleHandshakes() } },
+                reapIntervalMs, reapIntervalMs, TimeUnit.MILLISECONDS,
+            )
+        }
+    }
+
+    /**
+     * 回收卡在握手阶段的半开连接：留在 [acceptedAt] 里的就是 accept 了但没走到 [onOpen] 的。
+     * 屏每 40s 拨一次、连续数小时，这些连接既不会收到响应也不会被库回收，堆满 accept 队列后
+     * 连 TCP 建连都超时（12-20 现场实证）。这里按 accept 时刻超时关闭，计数留给日志/单测确认。
+     */
+    private fun reapStaleHandshakes() {
+        val deadline = System.currentTimeMillis() - handshakeTimeoutMs
+        acceptedAt.forEach { (conn, t) ->
+            if (t < deadline && acceptedAt.remove(conn, t)) {
+                staleReaped.incrementAndGet()
+                runCatching { conn.close(CLOSE_POLICY, "handshake timeout") }
+            }
+        }
     }
 
     override fun onClose(conn: WebSocket, code: Int, reason: String, remote: Boolean) {
+        acceptedAt.remove(conn)
         negotiated.remove(conn)
         var gone: String? = null
         val it2 = known.entries.iterator()
@@ -279,5 +382,11 @@ class ScreenLinkServer(
         const val PORT = 8443
         const val CLOSE_POLICY = 1000
         const val DEFAULT_SCREEN_ID = "WS175B-A3F7"
+        /** 一条 TCP 连上来、5s 内没走完 WS Upgrade 就算僵死半开，交给 reaper 回收 */
+        const val HANDSHAKE_TIMEOUT_MS = 5_000L
+        /** reaper 扫描周期 */
+        const val REAP_INTERVAL_MS = 1_000L
+        /** Java-WebSocket 握手失败时实际写出的响应是 HTTP/1.1 404，这里只作语义标注 */
+        const val REJECT_HTTP_STATUS = 404
     }
 }
