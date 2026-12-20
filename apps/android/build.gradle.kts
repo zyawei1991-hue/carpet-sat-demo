@@ -219,6 +219,17 @@ dependencies {
     // ycbtsdk 用 com.google.gson.Gson 序列化回调 HashMap（javap 核实），和 owner 老工程同版本
     implementation("com.google.code.gson:gson:2.8.6")
 
+    // 星迈/即米（Starmax）运动健康手表 SDK：官方 demo 包 androidsdksimple20250306.zip 里
+    // app/src/main/libs/bluetoothsdk-release.aar 原样拷入（1,343,018 B）。它只做 Protobuf 命令帧
+    // 编解码（StarmaxBleClient / StarmaxSend / MapStarmaxNotify），BLE 扫描连接那层要宿主自己写。
+    // 依赖两条都是 aar 里 javap 核实过的、且不传递：
+    //  - classes.jar 全是 io.reactivex.Single/Observable（RxJava2 的包名，和上面的 rxjava3 不是一套，
+    //    两者包名不同可共存），漏了运行期 NoClassDefFoundError；
+    //  - Notify$Reply 等是 com.google.protobuf.GeneratedMessageLite 子类，demo 用 protobuf-javalite 3.18.1。
+    implementation(files("libs/bluetoothsdk-release.aar"))
+    implementation("io.reactivex.rxjava2:rxjava:2.2.21")
+    implementation("com.google.protobuf:protobuf-javalite:3.18.1")
+
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     /**
