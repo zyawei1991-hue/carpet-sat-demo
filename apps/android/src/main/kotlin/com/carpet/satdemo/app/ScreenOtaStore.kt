@@ -120,7 +120,12 @@ class ScreenOtaStore(
 
     /** 走 BLE 配对握手（发明文 hello）；用户要短按圆屏 BOOT 键确认（12-20 屏侧 1.75 屏源码终版口径） */
     fun startPairing() {
-        val hs = PairingHandshake(now = clock)
+        // 12-20 联调实锤（屏侧 error_pairing_invalid_hello）：现屏是 community 模式
+        // （EFUSE_AUTH 未开），pairing_auth 只认 "none"；旧默认 fleet_ecdsa_p256_v1 是
+        // 设计期的假设——App 侧根本没有 fleet 验签能力（deviceProofVerifier 是恒放行桩、
+        // ProofUnverified 只打日志），发 fleet 是自相矛盾。固定 "none"，等 fleet 根公钥
+        // 到位、屏侧 EFUSE_AUTH 真开了，再按设备配置注入（构造参数现成）。
+        val hs = PairingHandshake(pairingAuth = "none", now = clock)
         handshake = hs
         handshakeStartedAt = clock()
         _pairing.value = PairingUi.Handshaking

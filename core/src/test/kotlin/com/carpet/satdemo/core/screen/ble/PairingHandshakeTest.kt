@@ -86,6 +86,29 @@ class PairingHandshakeTest {
         return readyEv.sessionId
     }
 
+    /**
+     * 12-20 屏侧源码实核钉子（link_pairing.c:57 NONCE_BYTES=16，handle_client_hello :746-749）：
+     * hello 的 mobile_pub 必须是 65B 且首字节 0x04、mobile_nonce 必须 16B、
+     * pairing_auth/policy 按屏侧合法值（community=none / confirm_press）。
+     * 15:41 联调 error_pairing_invalid_hello 的复盘：auth 发错时屏拒，这些形状字段
+     * 是握手成立的前提，逐条钉死——任一处改坏，本测试先红。
+     */
+    @Test
+    fun `hello 形状按屏侧规格 mobile_pub65B头04 nonce16B auth_none policy_confirm_press`() {
+        val hs = PairingHandshake(now = { 1_000L })
+        val hello = hs.clientHello()
+        val obj = Json.parseToJsonElement(hello) as JsonObject
+        assertEquals("pairing_client_hello", (obj["action"] as JsonPrimitive).content)
+        assertEquals("5", (obj["version"] as JsonPrimitive).content)
+        assertEquals("none", (obj["pairing_auth"] as JsonPrimitive).content)
+        assertEquals("confirm_press", (obj["pairing_policy"] as JsonPrimitive).content)
+        val pub = HatchLinkCrypto.unb64u((obj["mobile_pub"] as JsonPrimitive).content)!!
+        assertEquals(65, pub.size, "mobile_pub 必须 65B（0x04 未压缩点）")
+        assertEquals(0x04.toByte(), pub[0], "mobile_pub 首字节必须 0x04")
+        val nonce = HatchLinkCrypto.unb64u((obj["mobile_nonce"] as JsonPrimitive).content)!!
+        assertEquals(16, nonce.size, "mobile_nonce 必须 16B（NONCE_BYTES=16）")
+    }
+
     @Test
     fun communityHappyPath() {
         val now = longArrayOf(1_000L)

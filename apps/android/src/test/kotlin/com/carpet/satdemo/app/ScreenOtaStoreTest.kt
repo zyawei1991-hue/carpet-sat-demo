@@ -50,8 +50,9 @@ class ScreenOtaStoreTest {
                 .put("device_nonce", HatchLinkCrypto.b64u(deviceNonce))
                 .put("transcript_hash", HatchLinkCrypto.b64u(transcript))
                 .put("session_id", sessionId)
-                // fleet 设备（默认 pairing_auth=fleet_ecdsa_p256_v1）按 v5 规格必带 device_proof，
-                // 缺了握手就该拒 —— 上一版测试桩漏了这个字段，5 条配对链测试全红就是它
+                // App 侧 12-20 起固定 pairing_auth="none"（community 屏只认 none），
+                // none 模式屏不要求 device_proof；此字段保留只为兼容旧 fleet 口径注释，
+                // 屏侧 handle_client_hello 对 none 不校验它 —— 带着也无妨
                 .put("device_proof", "proof-blob")
                 .toString()
         }
