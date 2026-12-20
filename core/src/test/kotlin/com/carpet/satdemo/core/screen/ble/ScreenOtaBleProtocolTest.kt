@@ -71,6 +71,28 @@ class ScreenOtaBleProtocolTest {
         assertEquals("crc mismatch", f.detail)
     }
 
+    /**
+     * 12-20 联调实锤钉子：屏的状态回执统一是 {"type":"status","status":"<名>"}
+     * （link_pairing.c:1050-1051）。旧抠法 type 优先 → token="status" → Unparsed 静默
+     * → 20:50 的 error_operation_in_progress 被吞、误报「没递到」。三形状各钉一条。
+     */
+    @Test
+    fun `屏状态双键形按 status 值路由`() {
+        // ① status 键优先于 type：error_operation_in_progress 命中 CommandError/BUSY
+        val busy = assertIs<ScreenOtaBleReply.CommandError>(
+            ScreenOtaBleProtocol.parseReply("""{"type":"status","status":"error_operation_in_progress"}"""),
+        )
+        assertEquals("error_operation_in_progress", busy.kind)
+        // ② 同形的状态值也认：ota_starting 走 Starting（status 值优先，type="status" 不再误吞）
+        assertIs<ScreenOtaBleReply.Starting>(
+            ScreenOtaBleProtocol.parseReply("""{"type":"status","status":"ota_starting"}"""),
+        )
+        // ③ 单键 status 形（无 type）照旧认
+        assertIs<ScreenOtaBleReply.CommandError>(
+            ScreenOtaBleProtocol.parseReply("""{"status":"error_operation_in_progress"}"""),
+        )
+    }
+
     @Test
     fun parsesCommandErrors() {
         listOf(

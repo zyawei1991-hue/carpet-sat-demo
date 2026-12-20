@@ -152,7 +152,12 @@ object OtaFlow {
                     ScreenOtaBleReply.Skipped -> OtaPhase.UpToDate(p.latest, e.atMs)
                     is ScreenOtaBleReply.ScreenFailed -> OtaPhase.Failed(OtaFailReason.SCREEN_FAILED, r.detail)
                     is ScreenOtaBleReply.CommandError -> cmdError(r.kind)
-                    is ScreenOtaBleReply.Unparsed -> p // 认不出的回执不改变状态，等超时如实报
+                    // 12-20 改显性：20:50 联测实锤「error_operation_in_progress 被 Unparsed
+                    // 静默吞掉 → 3s 超时误报 NOT_DELIVERED」——屏明明回了话，我们说没递到，
+                    // 两头互相甩锅。现在收到看不懂的回执立刻显性失败并带 raw 片段，
+                    // 现场从「猜」变「读一行」。
+                    is ScreenOtaBleReply.Unparsed ->
+                        OtaPhase.Failed(OtaFailReason.SCREEN_FAILED, "收到看不懂的回执：${r.raw.take(80)}")
                 }
                 is OtaEvent.Tick ->
                     if (e.atMs - p.sentAtMs >= RECEIPT_TIMEOUT_MS) OtaPhase.Failed(OtaFailReason.NOT_DELIVERED) else p

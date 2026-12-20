@@ -49,13 +49,21 @@ object ScreenOtaBleProtocol {
         }
     }
 
-    /** 解析明文回执 JSON。取 type/action/status/result/error 里第一个非空的当回执 token，认不出给 Unparsed。 */
+    /**
+     * 解析明文回执 JSON。取 type/action/status/result/error 里第一个非空的当回执 token，认不出给 Unparsed。
+     *
+     * 12-20 联调实锤（屏侧 link_pairing.c:1050-1051）：屏的状态回执统一是
+     * `{"type":"status","status":"<名>"}` 双键形——旧抠法「type 优先」会先命中 token="status"
+     * → 不在白名单 → Unparsed 静默 → 3s 超时误报「没递到」（20:50 error_operation_in_progress
+     * 就是这么被吞的）。现在 **status 键优先于 type**，`{"type":"status","status":"error_x"}`
+     * 直接命中 CommandError/BUSY。
+     */
     fun parseReply(text: String): ScreenOtaBleReply {
         val obj = runCatching {
             kotlinx.serialization.json.Json.parseToJsonElement(text) as? JsonObject
         }.getOrNull() ?: return ScreenOtaBleReply.Unparsed(text)
 
-        val token = listOf("type", "action", "status", "result", "error")
+        val token = listOf("status", "type", "action", "result", "error")
             .mapNotNull { k -> (obj[k] as? JsonPrimitive)?.content }
             .firstOrNull { it.isNotBlank() && it != "null" }
             ?: return ScreenOtaBleReply.Unparsed(text)
