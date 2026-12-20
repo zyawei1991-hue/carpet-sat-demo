@@ -1,13 +1,28 @@
 package com.carpet.satdemo.app.ui
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import com.carpet.satdemo.app.OtaCopy
 import com.carpet.satdemo.app.ScreenOtaStore
 import com.carpet.satdemo.core.screen.OtaFailReason
 import com.carpet.satdemo.core.screen.OtaPhase
+import com.carpet.satdemo.app.ui.Grid
+import com.carpet.satdemo.app.ui.Ink
+import com.carpet.satdemo.app.ui.SectionHead
+import com.carpet.satdemo.app.ui.Type
 
 /**
  * 圆屏固件 OTA 的那一段（1.29.69 一期，挂在「我的设备」卡里）。
@@ -84,4 +99,48 @@ private fun pairingLine(p: ScreenOtaStore.PairingUi): String? = when (p) {
     ScreenOtaStore.PairingUi.NeedButtonPress -> OtaCopy.NEED_BUTTON_PRESS
     is ScreenOtaStore.PairingUi.Active -> "配对已确认（120 秒内有效）"
     is ScreenOtaStore.PairingUi.Failed -> "配对：${p.reason}"
+}
+
+/**
+ * 手表连接/配对入口（12-21 用户要求：与「连接圆屏」同页——它也是一种硬件连接，
+ * 不该只藏在工程页）。扫表只显示 GTR2 系（WatchProbe 内已过滤），连 MAC → 配对 →
+ * 推测试告警验通道；红线闸在 core WatchBridge（11 条），这里只搬状态。
+ * 工程页「真表 BLE 探测（只读）」保留作 UUID 枚举调试用。
+ */
+@Composable
+fun WatchSection(app: com.carpet.satdemo.app.AppRuntime) {
+    val watchState by app.starmaxWatch.state.collectAsState()
+    val watchDevices by app.starmaxWatch.devices.collectAsState()
+    val watchLog by app.starmaxWatch.log.collectAsState()
+    SectionHead("配对手表", "表先用星迈官方 App（Runmefit）配对，再回这里连接；告警上腕走 11 条红线闸")
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Button(onClick = { app.starmaxWatch.scan() }) { Text("扫表") }
+        Spacer(Modifier.width(Grid.x8))
+        Text("状态：$watchState", style = Type.Body)
+    }
+    if (watchDevices.isNotEmpty()) {
+        Text("扫到 ${watchDevices.size} 台，点一台连接：", style = Type.Caption, color = Ink.TextHigh)
+        watchDevices.forEach { entry ->
+            val mac = entry.substringBefore("|")
+            Button(
+                onClick = { app.starmaxWatch.connect(mac) },
+                colors = ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.TextHigh),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text(entry, style = Type.Caption) }
+        }
+    }
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Button(onClick = { app.starmaxWatch.pair() }) { Text("配对") }
+        Spacer(Modifier.width(Grid.x8))
+        Button(onClick = { app.watchPushTestAlert() }) { Text("推测试告警") }
+        Spacer(Modifier.width(Grid.x8))
+        Button(onClick = { app.starmaxWatch.disconnect() }) { Text("断开") }
+    }
+    if (watchLog.isNotEmpty()) {
+        Text(
+            watchLog,
+            style = Type.Caption.copy(fontFamily = FontFamily.Monospace),
+            color = Ink.TextMid,
+        )
+    }
 }

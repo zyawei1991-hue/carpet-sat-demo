@@ -5,7 +5,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -216,50 +218,6 @@ fun EngineerScreen(app: AppRuntime, onBack: () -> Unit) {
             }
         }
 
-        InkGroup("真表告警上腕（SDK 真打通）") {
-            val watchState by app.starmaxWatch.state.collectAsState()
-            val watchDevices by app.starmaxWatch.devices.collectAsState()
-            val watchLog by app.starmaxWatch.log.collectAsState()
-            Text(
-                "星迈 SDK 真表通道：扫表→连 MAC→配对→推测试告警。经 core 完整 11 条红线闸，SDK 编 Protobuf 帧经 BLE 写出。默认不连不推，产品界面零变化。",
-                style = Type.Caption, color = Ink.TextLow,
-            )
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Button(onClick = { app.starmaxWatch.scan() }) { Text("扫表") }
-                Spacer(Modifier.width(Grid.x8))
-                Text("状态：$watchState", style = Type.Body)
-            }
-            if (watchDevices.isNotEmpty()) {
-                Text("扫到 ${watchDevices.size} 台，点一台连接：", style = Type.Caption, color = Ink.TextHigh)
-                watchDevices.forEach { entry ->
-                    val mac = entry.substringBefore("|")
-                    Button(
-                        onClick = { app.starmaxWatch.connect(mac) },
-                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.TextHigh),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(entry, style = Type.Caption) }
-                }
-            }
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Button(onClick = { app.starmaxWatch.pair() }) { Text("配对") }
-                Spacer(Modifier.width(Grid.x8))
-                Button(onClick = { app.watchPushTestAlert() }) { Text("推测试告警") }
-            }
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                Button(onClick = { app.watchPushRedlineAlert() }) { Text("推红线文案(验闸)") }
-                Spacer(Modifier.width(Grid.x8))
-                Button(onClick = { app.starmaxWatch.disconnect() }) { Text("断开") }
-            }
-            if (watchLog.isNotEmpty()) {
-                Text("—— 通道日志 ——", style = Type.Caption, color = Ink.TextHigh)
-                Text(
-                    watchLog,
-                    style = Type.Caption.copy(fontFamily = FontFamily.Monospace),
-                    color = Ink.TextMid,
-                )
-            }
-        }
-
         InkGroup("SOS 演示") {
             // 演示口径：产品页那颗 SOS 钮默认置灰（未开通），彩排要用时在这里打开
             EngRow("SOS 已开通（产品页钮才响应长按）", flags.sosActivated) {
@@ -385,9 +343,19 @@ fun EngineerScreen(app: AppRuntime, onBack: () -> Unit) {
                 }
             }
 
-            Text("事件日志", style = Type.Body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-            status.log.takeLast(20).forEach { line ->
-                Text(line, style = Type.Caption.copy(fontFamily = FontFamily.Monospace))
+            // 12-21 用户要求：记录全展开把页面拉得很长——折叠成一行可展开（MaintFold 同形）
+            val logOpenState = androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable { logOpenState.value = !logOpenState.value }
+                    .defaultMinSize(minHeight = 48.dp),
+                horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+            ) {
+                Text("事件日志（${if (logOpenState.value) "点一下收起" else "点一下展开"}）", style = Type.Body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+            }
+            if (logOpenState.value) {
+                status.log.takeLast(20).forEach { line ->
+                    Text(line, style = Type.Caption.copy(fontFamily = FontFamily.Monospace))
+                }
             }
         }
     }

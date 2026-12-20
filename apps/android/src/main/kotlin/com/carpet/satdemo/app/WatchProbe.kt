@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
@@ -47,6 +48,7 @@ class WatchProbe(private val context: Context) {
 
     private var gatt: BluetoothGatt? = null
     private val found = LinkedHashMap<String, BluetoothDevice>()
+    private var scanCbRef: ScanCallback? = null
 
     private fun line(s: String) {
         _report.value = if (_report.value.isEmpty()) s else _report.value + "\n" + s
@@ -58,13 +60,23 @@ class WatchProbe(private val context: Context) {
         val scanner = adapter.bluetoothLeScanner ?: run { _state.value = "failed:no-scanner"; return }
         found.clear()
         _devices.value = emptyList()
-        _report.value = "开始扫描全部 BLE 广播（不过滤 UUID）…"
+        _report.value = "开始扫描（只显示 GTR2 系手表，其余 BLE 设备已过滤）…"
         _state.value = "scanning"
         runCatching { scanner.stopScan(scanCb) } // 上一轮若还挂着先停，避免 OUT_OF_HARDWARE_RESOURCES(5)
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
-        scanner.startScan(null, settings, scanCb)
+        // 12-21 用户实测：不过滤会刷进一屏无关蓝牙设备（BTM0573173 等）。
+        // ScanFilter 按广播名前缀过滤比拿到结果再删更省电也更准；GTR2 前缀大小写都收
+        val gtr2Filter = ScanFilter.Builder().setDeviceName("GTR2").build()
+        val prefixCb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val name = result.device?.name ?: result.scanRecord?.deviceName ?: ""
+                if (name.startsWith("GTR2", ignoreCase = true)) scanCb.onScanResult(callbackType, result)
+            }
+        }
+        scanCbRef = prefixCb
+        scanner.startScan(listOf(gtr2Filter), settings, prefixCb)
     }
 
     private val scanCb = object : ScanCallback() {

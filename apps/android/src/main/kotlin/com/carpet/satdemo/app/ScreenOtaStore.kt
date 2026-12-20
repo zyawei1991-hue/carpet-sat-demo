@@ -62,6 +62,23 @@ class ScreenOtaStore(
     /** 日志口子（默认不响；AppRuntime 接 runtime.log）。只为联调定位，不参与控制流 */
     var onLog: (String) -> Unit = {}
 
+    /**
+     * provision_v2 的凭据数据源（12-21 屏侧 v0.1.5/0.1.6 协议定稿）：
+     * 返回 (ssid, password, accessToken, refreshToken)；任一必填项缺失/空白 → 返回 null，
+     * 调用方跳过 provision_v2 只走 device.ota（旧轨迹），并如实提示 300s 健康验证回滚风险。
+     * 数据来源见 AppRuntime.provisionCredentials：ssid/password=本机热点，token=屏账号体系
+     * （App 现无该登录态——数字钥匙 Xinye 的 accessToken 是临时鉴权且非屏账号，不能挪用）。
+     */
+    var provisionCredentials: (() -> ProvisionCredentials?)? = null
+
+    /** provision_v2 必填四项（屏侧 v0.1.6 定稿）；可选项在 [provisionPayload] 里按来源给 */
+    data class ProvisionCredentials(
+        val ssid: String,
+        val password: String,
+        val accessToken: String,
+        val refreshToken: String,
+    )
+
     private var handshake: PairingHandshake? = null
     private var handshakeStartedAt: Long = 0
     private var pendingUpgradeUrl: String? = null // 点了升级但要先配对：确认后自动补发
@@ -182,6 +199,17 @@ class ScreenOtaStore(
                 PairingEvent.ConfirmRequired -> _pairing.value = PairingUi.NeedButtonPress
                 is PairingEvent.Confirmed -> {
                     _pairing.value = PairingUi.Active(clock() + PairingHandshake.READY_TTL_MS)
+                    // 12-21 屏侧 v0.1.5/0.1.6 协议：确认后**先 provision_v2 再 device.ota**
+                    //（同一 120s 确认窗、此顺序——ota_starting 后屏主动断 BLE 释放内存，
+                    // 再想发就发不进去了）。无凭据则跳过 provision 只走 device.ota 旧轨迹
+                    //（屏 300s 健康验证没配网会回滚旧版——如实提示，不冒充）。
+                    val creds = provisionCredentials?.invoke()
+                    if (creds != null) {
+                        onLog("OTA：发 provision_v2（热点 ${creds.ssid}），等 wifi_connecting→connected→auth_ok")
+                        hs.sealCommand(provisionPayload(creds))?.let { onSendBle(it) }
+                    } else {
+                        onLog("OTA：无屏账号凭据，跳过 provision_v2 只发 device.ota——屏重启后 300s 健康验证若无网会回滚旧版")
+                    }
                     // 点过升级在等这一刻：确认后立刻发，不等不排队（READY 只有 120s）
                     pendingUpgradeUrl?.let { fireUpgrade(it); pendingUpgradeUrl = null }
                 }
@@ -202,6 +230,23 @@ class ScreenOtaStore(
     }
 
     // ---- 内部 ----
+
+    /**
+     * provision_v2 明文 JSON（屏侧 v0.1.6 定稿字段）。必填四项非空；可选 ota_url/ota_force
+     * 顺带带上（屏端 start_wifi_join_ota_if_requested 支持内嵌，省一轮）——ota_url 用当前
+     * 暂存的升级目标，force 按 999 基线判（与 sendOta 同源，不重复实现）。
+     */
+    private fun provisionPayload(creds: ProvisionCredentials): String {
+        val obj = org.json.JSONObject()
+        obj.put("action", "provision_v2")
+        obj.put("ssid", creds.ssid)
+        obj.put("password", creds.password)
+        obj.put("access_token", creds.accessToken)
+        obj.put("refresh_token", creds.refreshToken)
+        obj.put("token_type", "device")
+        pendingUpgradeUrl?.let { obj.put("ota_url", it); obj.put("url", it) }
+        return obj.toString()
+    }
 
     private fun sendOta(url: String) {
         val hs = handshake

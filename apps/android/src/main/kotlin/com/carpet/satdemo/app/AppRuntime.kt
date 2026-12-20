@@ -327,7 +327,30 @@ class AppRuntime(
      */
     val screenOta = ScreenOtaStore(fetchManifest = { url -> fetchScreenOtaManifest(url) })
 
+    /**
+     * provision_v2 凭据数据源（12-21 屏侧 v0.1.6 协议定稿）：ssid/password 取**手机当前热点**
+     * （WifiManager.getConnectionInfo——App 自己就是圆屏的接入点，屏要连的就是它）；
+     * access_token/refresh_token：App 现无屏账号登录态（数字钥匙 Xinye 的 accessToken 是
+     * 临时鉴权且非屏账号体系，不能挪用）——返回 null = 跳过 provision_v2 只走 device.ota，
+     * UI 如实提示 300s 健康验证回滚风险。真凭据接好前缺省 null，行为与 1.29.89 一致。
+     */
+    private fun provisionCredentials(): ScreenOtaStore.ProvisionCredentials? {
+        return runCatching {
+            val wm = host.getSystemService(Context.WIFI_SERVICE) as? android.net.wifi.WifiManager
+            val wifiInfo = wm?.connectionInfo ?: return null
+            val ssid = wifiInfo.ssid?.removeSurrounding("\"")?.takeIf { it.isNotBlank() && it != "<unknown ssid>" }
+                ?: return null
+            // 热点密码系统不向本 App 暴露（自己开的热点系统知道但 API 不给第三方读）——
+            // 拿不到就如实返回 null，不编造。token 同理。等真凭据通道（owner/屏侧给）再补。
+            null
+        }.getOrNull()
+    }
+
     private var otaBle: ScreenOtaBle? = null
+
+    init {
+        screenOta.provisionCredentials = { provisionCredentials() }
+    }
 
     @Volatile
     private var otaTickerStarted = false

@@ -271,4 +271,37 @@ class ScreenOtaStoreTest {
         const val MANIFEST_JSON =
             """{"latest":"v1.4.3","url":"https://ota.example.com/carpet/fw.bin","sha256":"ab","size":123,"notes":"n"}"""
     }
+    // ---- 12-21 provision_v2（屏侧 v0.1.5/0.1.6 协议：确认后先配网再 device.ota，同一 120s 窗）----
+
+    /** 有凭据：确认后 sent[0]=provision_v2 信封（counter 0）、sent[1]=device.ota 信封（counter 1）；两帧都到假屏 */
+    @Test
+    fun `有凭据时确认后先发 provision_v2 再发 device_ota`() {
+        val s = store()
+        s.provisionCredentials = {
+            ScreenOtaStore.ProvisionCredentials("我的热点", "热点密码", "acc-token", "ref-token")
+        }
+        val screen = s.pairAndFire(FakeScreen(), fw = "v1.4.4")
+        // 发送顺序：hello、finished、provision_v2、device.ota —— provision 在前
+        val provEnv = sent[sent.size - 2]
+        val otaEnv = sent.last()
+        val provInner = requireNotNull(screen.openFromApp(provEnv)) { "provision 信封解不开" }
+        assertTrue(provInner.contains("\"provision_v2\""), "provision 信封没有 provision_v2：$provInner")
+        assertTrue(provInner.contains("\"token_type\":\"device\""), "缺 token_type=device：$provInner")
+        assertTrue(provInner.contains("我的热点") && provInner.contains("热点密码"), "凭据没进信封")
+        assertTrue(provInner.contains("ota_url"), "升级 URL 没内嵌进 provision_v2")
+        val otaInner = requireNotNull(screen.openFromApp(otaEnv)) { "device.ota 信封解不开" }
+        assertTrue(otaInner.contains("\"device.ota\""), "第二帧不是 device.ota：$otaInner")
+    }
+
+    /** 无凭据（缺省）：不发 provision_v2，直接 device.ota（旧轨迹，屏 300s 健康验证回滚风险如实提示过） */
+    @Test
+    fun `无凭据时跳过 provision_v2 只发 device_ota`() {
+        val s = store() // provisionCredentials 默认 null
+        val screen = s.pairAndFire(FakeScreen(), fw = "v1.4.4")
+        // 发送序列：hello、finished、device.ota —— 无 provision 帧
+        val otaInner = requireNotNull(screen.openFromApp(sent.last())) { "device.ota 信封解不开" }
+        assertTrue(otaInner.contains("\"device.ota\""), "最后一帧不是 device.ota：$otaInner")
+        assertTrue(sent.none { it.contains("provision_v2") }, "无凭据却发了 provision_v2")
+    }
+
 }

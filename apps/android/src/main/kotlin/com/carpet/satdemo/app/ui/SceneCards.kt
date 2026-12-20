@@ -1483,6 +1483,10 @@ fun DeviceManagerCard(s: CardScope) {
             onUpgrade = { s.app.screenOtaUpgrade() },
             onRetry = { s.app.screenOtaRetry() },
         )
+        // ── 手表连接/配对（12-21 用户要求：与「连接圆屏」同页同级——它也是一种硬件连接，
+        // 不该只藏在工程页）：扫表（GTR2 系过滤）→ 连 MAC → 配对 → 推测试告警验通道。
+        // 红线闸在 core（WatchBridge 11 条），UI 只搬状态
+        WatchSection(app = s.app)
         // ── 高级折叠（评审 #8）：接入开关 / 接入点 / 白名单 / 配对细节整包收进来。
         // 普通用户连接只走上面「配对新圆屏」一格，这一折叠默认不开 ──
         MaintFold(
