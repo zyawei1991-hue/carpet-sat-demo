@@ -181,6 +181,41 @@ fun EngineerScreen(app: AppRuntime, onBack: () -> Unit) {
             }
         }
 
+        InkGroup("真表 BLE 探测（只读）") {
+            val probeState by app.watchProbe.state.collectAsState()
+            val probeDevices by app.watchProbe.devices.collectAsState()
+            val probeReport by app.watchProbe.report.collectAsState()
+            Text(
+                "扫附近所有 BLE 设备，连上真表后枚举 GATT UUID。用来拿星迈 SDK 接入所需的 service/characteristic UUID——只读，不写设备。",
+                style = Type.Caption, color = Ink.TextLow,
+            )
+            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Button(onClick = { app.watchProbe.scan() }) { Text("扫真表") }
+                Spacer(Modifier.width(Grid.x8))
+                Text("状态：$probeState", style = Type.Body)
+            }
+            if (probeDevices.isNotEmpty()) {
+                Text("扫到 ${probeDevices.size} 台，点一台连接：", style = Type.Caption, color = Ink.TextHigh)
+                probeDevices.forEach { entry ->
+                    // entry = "MAC|名称|RSSI"
+                    val mac = entry.substringBefore("|")
+                    Button(
+                        onClick = { app.watchProbe.connect(mac) },
+                        colors = ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.TextHigh),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text(entry, style = Type.Caption) }
+                }
+            }
+            if (probeReport.isNotEmpty()) {
+                Text("—— 探测报告（长按复制回传）——", style = Type.Caption, color = Ink.TextHigh)
+                Text(
+                    probeReport,
+                    style = Type.Caption.copy(fontFamily = FontFamily.Monospace),
+                    color = Ink.TextMid,
+                )
+            }
+        }
+
         InkGroup("SOS 演示") {
             // 演示口径：产品页那颗 SOS 钮默认置灰（未开通），彩排要用时在这里打开
             EngRow("SOS 已开通（产品页钮才响应长按）", flags.sosActivated) {

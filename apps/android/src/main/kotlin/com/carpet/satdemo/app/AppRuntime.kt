@@ -220,6 +220,13 @@ class AppRuntime(
     private val _bleState = MutableStateFlow("idle")
     val bleState: StateFlow<String> = _bleState
 
+    /**
+     * 真表 BLE 探测器（只读，不碰 GT1005/圆屏那两条链路）。工程页「真表 BLE 探测」分组用：
+     * 扫真表 → 枚举 GATT UUID → 老板回传 [WatchProbe.report]，SDK 到位后照此接入。
+     * 默认不启动——只有工程页点了才扫，产品路径零变化。
+     */
+    val watchProbe by lazy { WatchProbe(host) }
+
     fun bleConnect() {
         if (_bleState.value == "linked") {
             blePipe.disconnect()
