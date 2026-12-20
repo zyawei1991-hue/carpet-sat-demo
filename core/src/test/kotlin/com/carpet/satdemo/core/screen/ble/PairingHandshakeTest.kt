@@ -95,7 +95,9 @@ class PairingHandshakeTest {
      */
     @Test
     fun `hello 形状按屏侧规格 mobile_pub65B头04 nonce16B auth_none policy_confirm_press`() {
-        val hs = PairingHandshake(now = { 1_000L })
+        // community 口径（12-20 屏侧实核）：ScreenOtaStore 实调传 pairingAuth="none"——
+        // 此钉子按同口径构造，钉的是「生产路径发出的 hello 形状」；类默认 fleet 值已被调用侧覆盖
+        val hs = PairingHandshake(pairingAuth = "none", now = { 1_000L })
         val hello = hs.clientHello()
         val obj = Json.parseToJsonElement(hello) as JsonObject
         assertEquals("pairing_client_hello", (obj["action"] as JsonPrimitive).content)
