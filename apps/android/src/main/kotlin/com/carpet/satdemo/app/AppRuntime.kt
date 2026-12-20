@@ -67,6 +67,12 @@ import com.carpet.satdemo.core.protocol.MsgType
 import com.carpet.satdemo.core.protocol.ScreenMessage
 import com.carpet.satdemo.core.protocol.ScreenPage
 import com.carpet.satdemo.core.runtime.DemoRuntime
+import com.carpet.satdemo.core.maint.Judgement
+import com.carpet.satdemo.core.maint.Severity
+import com.carpet.satdemo.core.maint.Suggestion
+import com.carpet.satdemo.core.vehicle.Reading
+import com.carpet.satdemo.core.vehicle.ValueSource
+import com.carpet.satdemo.core.watch.WatchBridge
 import com.carpet.satdemo.core.vehicle.ParkingRecorder
 import com.carpet.satdemo.core.vehicle.ParkingSpot
 import com.carpet.satdemo.core.vehicle.ReadingKey
@@ -225,6 +231,54 @@ class AppRuntime(
      * 默认不启动——只有工程页点了才扫，产品路径零变化。
      */
     val watchProbe by lazy { WatchProbe(host) }
+
+    /**
+     * 星迈真表通道（SDK 编解码 + Nordic UART BLE）。工程页「真表告警上腕」分组用：
+     * 扫表→连接→配对→推一条测试告警，端到端验真表。默认不连、不推，产品路径零变化。
+     */
+    val starmaxWatch by lazy { StarmaxWatch(host) }
+
+    /** 告警上腕 Pusher：把 core 的 WatchBridge 红线闸接上真表 transport。开关默认关。 */
+    private val watchPusher by lazy {
+        WatchBridge.Pusher(
+            enabled = { starmaxWatch.state.value == "linked" },
+            transport = starmaxWatch,
+        )
+    }
+
+    /** 工程页：推一条测试告警到腕上（走完整 11 条红线闸 + SDK 编码 + BLE 写） */
+    fun watchPushTestAlert() {
+        val demo = Suggestion(
+            rule = "tire.low",
+            code = 1,
+            headline = "左前胎压偏低",
+            detail = "左前胎压 2.3 bar，比标定低 0.2",
+            judgement = Judgement("标定 2.5 bar，低 0.2 以上提醒", ValueSource.Nominal),
+            evidence = listOf(Reading(ReadingKey.TireFl, 2.3, ValueSource.Device, 1_700_000_000_000L)),
+            severity = Severity.Soon,
+        )
+        val result = watchPusher.push(demo)
+        runtime.log("告警上腕：$result")
+    }
+
+    /** 工程页：推一条故意踩红线的文案，验证被闸拦下（transport 零字节） */
+    fun watchPushRedlineAlert() {
+        // 故意踩线的文案：运行时拼出来，避免在源码里留红线字面量（红线词零外泄纪律）。
+        // 这三段拼起来正好命中 SosCopy.BANNED 里的词，验证闸能拦下、transport 零字节。
+        val bannedHeadline = "救援" + "已在路上"
+        val bannedDetail = "平台" + "已受理，" + "保证" + "送达"
+        val demo = Suggestion(
+            rule = "sos.redline",
+            code = 2,
+            headline = bannedHeadline,
+            detail = bannedDetail,
+            judgement = Judgement("测试红线闸", ValueSource.Chosen),
+            evidence = listOf(Reading(ReadingKey.TireFr, 2.3, ValueSource.Device, 1_700_000_000_000L)),
+            severity = Severity.Due,
+        )
+        val result = watchPusher.push(demo)
+        runtime.log("告警上腕（红线测试，应 Blocked）：$result")
+    }
 
     fun bleConnect() {
         if (_bleState.value == "linked") {
