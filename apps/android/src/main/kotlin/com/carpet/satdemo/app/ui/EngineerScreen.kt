@@ -152,6 +152,14 @@ fun EngineerScreen(app: AppRuntime, onBack: () -> Unit) {
             EngRow("星历：用厂商 SDK（重启生效）", app.vendorEph) { app.setVendorEph(it) }
         }
 
+        // 12-20 owner 拍板「加」：askWithTools 工具调试开关（现场真机触发工具链 #2–#8）。
+        // 默认关=非流式路径一个字节不变；白名单不扩、loop cap 2 照旧——只放开这一个入口，
+        // 普通路径不受任何影响（判据在 ToolWiringBridgeTest「默认零变化」那条里钉着）
+        InkGroup("B 方案工具链（调试）") {
+            val toolsOn by app.toolsEnabled.collectAsState()
+            EngRow("模型工具调用（askWithTools，默认关）", toolsOn) { app.setToolsEnabled(it) }
+        }
+
         InkGroup("GT1005 BLE 通道") {
             val bleState by app.bleState.collectAsState()
             Row(
