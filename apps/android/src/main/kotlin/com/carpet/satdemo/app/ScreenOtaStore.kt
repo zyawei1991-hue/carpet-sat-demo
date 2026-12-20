@@ -22,7 +22,7 @@ import org.json.JSONObject
  * 所以能在单测里拿假输入打全链。
  *
  * 配对纪律（屏侧 v5）：device.ota 只在配对确认后 120s 内受理 —— 点「升级」时还没确认就先走
- * 配对（用户短按屏上物理键），确认后**立即**把命令发出去，不等、不排队。
+ * 配对（用户碰屏确认），确认后**立即**把命令发出去，不等、不排队。
  */
 class ScreenOtaStore(
     /** 拉 stable.json（AppRuntime 好 okhttp 去做，做完把原文交回来） */
@@ -39,7 +39,7 @@ class ScreenOtaStore(
     sealed class PairingUi {
         data object Idle : PairingUi()
         data object Handshaking : PairingUi()
-        /** 屏在等用户短按物理键 */
+        /** 屏在等用户碰屏确认 */
         data object NeedButtonPress : PairingUi()
         /** 已确认，READY 120s 窗口内可发敏感命令 */
         data class Active(val untilMs: Long) : PairingUi()
@@ -94,7 +94,7 @@ class ScreenOtaStore(
         }
     }
 
-    /** 点「升级」：配对已确认就立刻发；没确认先配对（要按屏上物理键），确认后自动补发 */
+    /** 点「升级」：配对已确认就立刻发；没确认先配对（要碰屏确认），确认后自动补发 */
     fun upgradeTapped(url: String? = null) {
         val target = url ?: (_phase.value as? OtaPhase.UpdateAvailable)?.url ?: return
         val hs = handshake
@@ -118,7 +118,7 @@ class ScreenOtaStore(
         if (_phase.value is OtaPhase.Checking) check()
     }
 
-    /** 走 BLE 配对握手（发明文 hello）；用户要在屏上短按物理键 */
+    /** 走 BLE 配对握手（发明文 hello）；用户要碰屏确认（12-20 屏侧源码口径，推翻旧「物理键」记） */
     fun startPairing() {
         val hs = PairingHandshake(now = clock)
         handshake = hs

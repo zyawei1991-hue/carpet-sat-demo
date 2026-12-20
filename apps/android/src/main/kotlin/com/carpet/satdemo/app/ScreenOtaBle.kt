@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothProfile
 import android.content.Context
 import com.carpet.satdemo.core.screen.ble.ScreenOtaBleProtocol
+import java.util.ArrayDeque
 import java.util.UUID
 
 /**
@@ -20,8 +21,19 @@ import java.util.UUID
  * - TX `d75dc4ca-7b2b-4e9c-8f0a-1d2e3f4a5b6c`（READ + NOTIFY，屏→App）
  *
  * **加密不在这一层** —— 本类只搬字节：出站按 [ScreenOtaBleProtocol.chunkFrames] 分片
- * （[0xFE, idx, total, payload]，屏重组上限 8KB），入站把 0xFE 帧拼回 UTF-8 文本交给
+ * （`[0xFE, idx, total, payload]`，屏重组上限 8KB），入站把 0xFE 帧拼回 UTF-8 文本交给
  * [onMessage]（是明文还是 pairing_encrypted 信封，由 PairingHandshake 判，这里不判）。
+ *
+ * ## 12-20 联测实锤的两条坑（本版修掉，别再犯）：
+ *
+ * 1. **Android BLE 栈同一时刻只认一笔 GATT 操作**。旧版在 `onServicesDiscovered` 里发完
+ *    CCCD 描述符写就立刻 `ble-ready`，宿主毫秒级跟进 `writeCharacteristic`——撞上还在途的
+ *    描述符写，第二笔被栈静默丢弃（返回值还没人看），屏侧零配对帧、App 侧 15s 超时，
+ *    两边各自等一个永远不来的对方。现在 **`ble-ready` 后移到 `onDescriptorWrite` 成功之后**。
+ * 2. **多帧连发同样是裸奔**：旧版 `forEachIndexed` 不等 `onCharacteristicWrite` 就发下一帧，
+ *    还逐帧改同一个 characteristic 对象。现在出站走**一次一帧的队列**，上一帧的回调（或
+ *    一次拒绝重试）推进下一帧；`writeCharacteristic`/`writeDescriptor` 返回 false 报
+ *    `ble-write-rejected`/`ble-desc-rejected`（宿主能从日志里看见，不再是静默黑洞）。
  *
  * 没有单测（Robolectric 摸不到真 GATT）—— 协议正确性全在 core 的纯逻辑测试里，
  * 这层的验收是联调现场：连上、发现服务、TX notify 能进来。
@@ -92,22 +104,71 @@ class ScreenOtaBle(
     private var pending: MutableMap<Int, ByteArray> = mutableMapOf()
     private var pendingTotal = -1
 
+    /**
+     * 出站帧队列：**一次只允许一帧在途**。入队多帧时也由 [onCharacteristicWrite] 逐帧推进，
+     * 不再裸连发（裸连发会在栈里被静默丢弃——12-20 联测实锤的坑）。
+     */
+    private val outbox = ArrayDeque<Pair<ByteArray, Int>>()
+
+    /** 当前在途帧的写类型；null = 队列空闲。由回调推进/清空，主线程与 GATT 回调线程共用 */
+    @Volatile
+    private var inFlight: Pair<ByteArray, Int>? = null
+
+    /** 拒绝重试只做一次：同帧第二次仍 false/失败就报错弃发，避免死循环 */
+    private var retriedCurrent = false
+
     fun connect(device: BluetoothDevice) {
         onState("ble-connecting")
         gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
     }
 
-    /** 发一条 JSON（明文或信封）；超过单帧的自动分片 */
+    /** 发一条 JSON（明文或信封）；超过单帧的自动分片，出站一次一帧排队走 */
     fun send(json: String) {
         val rxc = rxChar ?: run { onState("ble-rx-not-ready"); return }
         val frames = ScreenOtaBleProtocol.chunkFrames(json.toByteArray(Charsets.UTF_8))
         frames.forEachIndexed { i, f ->
-            rxc.value = f
             val mode = if (i < frames.size - 1) BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
             else BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
-            rxc.writeType = mode
-            gatt?.writeCharacteristic(rxc) ?: onState("ble-gone")
+            outbox.addLast(f to mode)
         }
+        drainOutbox(rxc)
+    }
+
+    /**
+     * 取队列下一帧发。返回 false 只代表「这笔没交出去」（栈忙/连接没了），
+     * 已对当前帧做过一次 [retriedCurrent] 重试；真正的失败会走 onState 报出来。
+     */
+    private fun drainOutbox(rxc: BluetoothGattCharacteristic) {
+        if (inFlight != null) return
+        val next = outbox.pollFirst() ?: return
+        writeFrame(next, rxc)
+    }
+
+    private fun writeFrame(frame: Pair<ByteArray, Int>, rxc: BluetoothGattCharacteristic) {
+        val g = gatt ?: run { onState("ble-gone"); return }
+        rxc.value = frame.first
+        rxc.writeType = frame.second
+        val ok = g.writeCharacteristic(rxc)
+        if (ok) {
+            inFlight = frame
+            retriedCurrent = false
+        } else {
+            // 栈拒绝（多半是上一笔还在途）。重试一次，仍拒绝就报出来弃发——静默丢弃是 12-20 的病根
+            if (!retriedCurrent) {
+                retriedCurrent = true
+                onState("ble-write-rejected")
+                writeFrame(frame, rxc)
+            } else {
+                onState("ble-write-rejected")
+                skipCurrent()
+            }
+        }
+    }
+
+    /** 弃掉当前在途帧（连续拒绝/连接没了），清干净再取下一帧 —— 下一帧仍会被 [drainOutbox] 拉起来 */
+    private fun skipCurrent() {
+        inFlight = null
+        retriedCurrent = false
     }
 
     fun close() {
@@ -115,6 +176,8 @@ class ScreenOtaBle(
         gatt = null
         rxChar = null
         txChar = null
+        outbox.clear()
+        skipCurrent()
     }
 
     private val callback = object : BluetoothGattCallback() {
@@ -146,11 +209,42 @@ class ScreenOtaBle(
                 return
             }
             g.setCharacteristicNotification(txChar, true)
-            txChar?.getDescriptor(CCCD)?.let {
-                it.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                g.writeDescriptor(it)
+            val cccd = txChar?.getDescriptor(CCCD)
+            if (cccd == null) {
+                // 没有 CCCD 就没有 notify 可订阅：TX 回包全断，等下去只会白等 15s
+                onState("ble-desc-missing")
+                close()
+                return
             }
-            onState("ble-ready")
+            cccd.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            val ok = g.writeDescriptor(cccd)
+            if (!ok) {
+                onState("ble-desc-write-failed")
+                close()
+            }
+            // 不在这里宣布 ble-ready —— 撞在途描述符写会把宿主毫秒级跟进的第一帧
+            // 挤下栈（12-20 实锤），就绪判定后移到 onDescriptorWrite 成功之后
+        }
+
+        override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            if (descriptor.uuid != CCCD) return
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                onState("ble-ready")
+            } else {
+                onState("ble-desc-failed")
+                close()
+            }
+        }
+
+        override fun onCharacteristicWrite(g: BluetoothGatt, ch: BluetoothGattCharacteristic, status: Int) {
+            if (ch.uuid != RX) return
+            skipCurrent()
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                // 上一帧写失败了：报出来再走下一帧（信封靠 counter 纪律，丢了会整会话重握手，
+                // 不在这里偷偷重发同帧——重发同一密文会打乱 counter 单调性）
+                onState("ble-write-failed")
+            }
+            rxChar?.let { drainOutbox(it) }
         }
 
         @Deprecated("Deprecated in Java")

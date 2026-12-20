@@ -6,17 +6,32 @@ import org.junit.Test
 import java.io.File
 
 /**
- * 件②：OTA 配对/升级文案与屏侧 v0.1.2 对齐 + 红线照旧。
+ * 件②：OTA 配对/升级文案与屏侧对齐 + 红线照旧。
  *
- * 对齐判据：屏侧 v0.1.2 配对卡显示「确认配对」，App 侧等按键/超时/重新配对文案必须点名同一张卡，
- * 不让用户面对"屏上写确认配对、App 说物理键"的两套指路。
+ * **12-20 更正口径**（屏侧源码+实时状态实锤，推翻 12-18 台账「短按物理键」旧记）：
+ * 确认动作是**碰屏**（v0.1.0 英文卡 Confirm pairing / Tap to confirm pairing、
+ * v0.1.2 中文卡「确认配对」/「碰屏幕确认配对」）。用户卡在 v0.1.0 上过这一关，
+ * 文案必须兼容英文卡。判据：等确认/超时/重新配对三句**只许教碰屏、不许再教物理键**，
+ * 且点名中文卡的同时带上英文卡名，不让用户对着英文卡找不到 App 说的东西。
  * 红线判据：不得出现「对方收到 / 已送达 / 已读」—— 升级只是发出指令、等屏受理，
  * 不是对方已收到（3s 没回执就是没递到，不许冒充）。
  */
 class OtaCopyTest {
 
     @Test
-    fun `配对文案点名屏侧确认配对卡`() {
+    fun `配对文案按碰屏口径且兼容英文确认卡`() {
+        // 碰屏：三句引导文案都教「碰」，不教「物理键/BOOT」（12-20 屏侧源码口径）
+        assertTrue(OtaCopy.NEED_BUTTON_PRESS.contains("碰一碰圆屏（点按屏幕）"))
+        assertTrue(OtaCopy.HANDSHAKE_TIMEOUT.contains("碰屏确认"))
+        assertTrue(OtaCopy.PAIRING_REQUIRED.contains("碰屏确认"))
+        listOf(OtaCopy.NEED_BUTTON_PRESS, OtaCopy.HANDSHAKE_TIMEOUT, OtaCopy.PAIRING_REQUIRED).forEach { line ->
+            assertFalse("12-20 已推翻「短按物理键」口径，文案又教回去了：$line", line.contains("物理键"))
+            assertFalse("BOOT 键是 12-18 误记，不许再出现：$line", line.contains("BOOT"))
+        }
+        // 兼容 v0.1.0 英文卡：用户正卡在英文 Confirm pairing 上过这一关，App 必须点名它
+        assertTrue(OtaCopy.NEED_BUTTON_PRESS.contains("Confirm pairing"))
+        assertTrue(OtaCopy.HANDSHAKE_TIMEOUT.contains("Confirm pairing"))
+        // 中文卡也点名（v0.1.2 升上去以后就是它）
         assertTrue(OtaCopy.NEED_BUTTON_PRESS.contains("确认配对"))
         assertTrue(OtaCopy.HANDSHAKE_TIMEOUT.contains("确认配对"))
         assertTrue(OtaCopy.PAIRING_REQUIRED.contains("确认配对"))

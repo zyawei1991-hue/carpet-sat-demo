@@ -282,7 +282,7 @@ class AppRuntime(
 
     /**
      * 「升级」入口：BLE 没连先扫连（按 Service UUID 过滤），ble-ready 那一刻接着走
-     * 配对（用户短按屏上物理键）→ pairing_confirmed 后自动补发 device.ota
+     * 配对（用户碰屏确认）→ pairing_confirmed 后自动补发 device.ota
      * （排队逻辑在 [ScreenOtaStore.upgradeTapped]，READY 只有 120s，确认后立刻发、不等）。
      */
     fun screenOtaUpgrade() {
