@@ -102,7 +102,8 @@ class ScreenOtaRenderTest {
 
     @Test
     fun needButtonPressCopyNamesScreenConfirmCard() {
-        // 件②：App 侧等按键文案点名屏侧 v0.1.2 的「确认配对」卡，两端指路一致
+        // 件②：App 侧等确认文案教短按 BOOT 键并点名旧屏英文卡真实文案（12-20 终版口径：
+        // 「Confirm pairing/确认配对」只是菜单状态名，不在配对大卡上，不许当卡名指路）
         val clicks = mutableListOf<String>()
         val s = store()
         s.onScreenHello("v1.4.2")
@@ -112,7 +113,8 @@ class ScreenOtaRenderTest {
         s.onBleMessage("""{"type":"confirm_required"}""")
         mount(s, clicks)
         compose.onNodeWithText(com.carpet.satdemo.app.OtaCopy.NEED_BUTTON_PRESS).assertExists()
-        assertTrue(com.carpet.satdemo.app.OtaCopy.NEED_BUTTON_PRESS.contains("确认配对"))
+        assertTrue(com.carpet.satdemo.app.OtaCopy.NEED_BUTTON_PRESS.contains("短按圆屏开机键（BOOT）"))
+        assertTrue(com.carpet.satdemo.app.OtaCopy.NEED_BUTTON_PRESS.contains("Press the boot button"))
     }
 
     @Test
