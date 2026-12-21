@@ -268,6 +268,18 @@ class ScreenOtaStore(
     }
 
     private fun feedReply(reply: ScreenOtaBleReply) {
+        when (reply) {
+            // 12-21 现场实测：屏「无交互、自己重启、版本没变」时 App 这头一片静默——
+            // 屏到底回了什么必须可见。认不出的回执不再悄悄吞，原样进日志；
+            // 关键节点（开始下载/报错/进度）同步上固件卡提示行。
+            is ScreenOtaBleReply.Unparsed -> {
+                onLog("OTA 回执（认不出）：${reply.raw.take(160)}")
+                bleHint.value = "屏回了一条认不出格式的回执：${reply.raw.take(80)}（截图发我）"
+            }
+            else -> {}
+        }
+        // 回执正文同步到固件卡提示行（ota_starting/error_*/进度都能看见）
+        onLog("OTA 回执：${reply::class.simpleName} $reply".take(200))
         if (reply is ScreenOtaBleReply.Unparsed) return // 认不出的不改变状态，别猜
         _phase.value = OtaFlow.reduce(_phase.value, OtaEvent.BleReply(reply, clock()))
     }

@@ -99,6 +99,23 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
         runCatching { scanner?.stopScan(scanCb) }
     }
 
+    /**
+     * App 启动时自动回连上次配对成功的手表（12-21 现场反馈：每次重开 App 都要重新扫表配对）。
+     * 没有记录/表不在旁边就静默失败（状态回 idle），不打扰——扫表入口照常可用。
+     */
+    fun autoReconnect() {
+        val mac = runCatching {
+            context.getSharedPreferences("watch_link", Context.MODE_PRIVATE).getString("last_mac", null)
+        }.getOrNull() ?: return
+        if (_state.value == "linked" || _state.value == "connecting") return
+        val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return
+        val dev = runCatching { adapter.getRemoteDevice(mac) }.getOrNull() ?: return
+        // connect() 只认 found 表里的设备（防误连没见过的 MAC）——回连的 MAC 是我们自己存的，登记进去
+        found[mac] = dev
+        line("自动回连上次的手表 $mac …")
+        connect(mac)
+    }
+
     private val scanCb = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val dev = result.device
@@ -198,6 +215,14 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
     private fun linked(g: BluetoothGatt) {
         gatt = g
         _state.value = "linked"
+        // 12-21 现场实测：重开 App 要重新扫表配对，很烦（华为表蓝牙开着会自动回连）——
+        // 配对成功的 MAC 记到 prefs，下次 App 启动时 autoReconnect 直接连它
+        runCatching {
+            g.device?.address?.let { mac ->
+                context.getSharedPreferences("watch_link", Context.MODE_PRIVATE)
+                    .edit().putString("last_mac", mac).apply()
+            }
+        }
         line("LINKED（已连上手表，MTU 分片=$chunkSize）")
         pumpNext()
     }

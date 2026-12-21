@@ -1608,6 +1608,8 @@ class AppRuntime(
         // 起来就把 1Hz 那圈跑上：状态卡要在首屏自己动，等用户按"启动服务"就变成又要学一遍旧控制台的操作。
         // 退到后台会被 stop 掉，所以这一句在 monitorsUp 之外，每次回到前台都能把自己接回来
         if (!runtime.status.value.running) setGuard(true) else retryGuard()
+        // 12-21 现场反馈：每次重开 App 都要重新扫表配对很烦——有配对记录就自动回连（表不在旁边静默失败）
+        runCatching { starmaxWatch.autoReconnect() }
         if (!monitorsUp) {
             monitorsUp = true
             location = LocationMonitor(host) { lat, lon, source, hdop, age ->

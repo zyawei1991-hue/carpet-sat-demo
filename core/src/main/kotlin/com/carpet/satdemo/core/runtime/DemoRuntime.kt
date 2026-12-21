@@ -236,6 +236,43 @@ class DemoRuntime(
             next.onServerError = { ex -> reportServerFailure(next, ex) }
         }
         engine.modem.attachPassthrough(passthrough)
+        wireServerCallbacks()
+        devices.subscribe { _devices.value = it }
+        engine.onSosProgress = { p ->
+            if (p is SosProgress.SatSending && p.attempt > 1) log("SOS 第 ${p.attempt} 次重发")
+        }
+        // 端口被占（上一次退出没干净、或者桌面上还开着另一个实例）**不能把 App 带走**：
+        // 屏连不上是一件事，手机连状态都看不到是另一件更糟的事。记下原因、1Hz 照跑，
+        // 首页那行字改口说"接入点起不来" —— 不许继续报"服务运行中"
+        val bindFail = runCatching { server.start() }.exceptionOrNull()
+        val lan = if (bindFail == null) lanAddress() else null
+        _status.value = _status.value.copy(
+            running = true,
+            localIp = lan?.host,
+            serverError = bindFail?.let { serverFailureLine(it) },
+        )
+        if (bindFail == null) {
+            // 接口名要一起进日志：手机同时开着 Wi-Fi 和热点时，"报哪个地址"就是现场最难查的那件事
+            log("展示端接入点 ws://${lan?.host ?: "没找到"}:${ScreenLinkServer.PORT}" +
+                (lan?.let { "（取自 ${it.iface}）" } ?: " —— 手机没连 Wi-Fi 也没开热点，屏找不到这条路"))
+        } else {
+            log(
+                "展示端接入点起不来：${_status.value.serverError}" +
+                    "（${bindFail.message ?: bindFail.javaClass.simpleName}）—— 1Hz 照跑，但屏连不上",
+            )
+            // 12-21 现场实测：杀掉 App 进程立刻重进，旧进程的监听 socket 还没释放干净，
+            // 新进程 bind 直接失败，页面上就挂着「服务没起来」。换新实例延迟重试两次
+            //（2s/5s——旧进程退出是异步的，一般 1-2s 内端口就回来了）。
+            if (bindFail is java.net.BindException) retryBindAfterStaleProcess()
+        }
+        if (autoTick) loop = scope.launch { tickForever() }
+    }
+
+    /**
+     * server 的回调接线——start() 和 bind 重试换新实例后都要走这一份（12-21 重试抽出）。
+     * 回调语义与原文逐字一致，只是从 start() 里搬出来：换实例不重接，屏的命令就没人处理。
+     */
+    private fun wireServerCallbacks() {
         server.onMessage = { msg ->
             if (msg.t == MsgType.command) {
                 // 处理只在这一份里做。[onCommand] 降级成"看一眼"：App 和彩排台各写一个 when 的话，
@@ -272,31 +309,29 @@ class DemoRuntime(
         server.onRejected = { why -> log("展示端接入被挡：$why") }
         // 往死连接上写会抛。不记这一句，"屏掉线之后另一块屏也不更新了"就只能靠猜
         server.onSendError = { why -> log("展示端写入失败，已断开这条连接：$why") }
-        devices.subscribe { _devices.value = it }
-        engine.onSosProgress = { p ->
-            if (p is SosProgress.SatSending && p.attempt > 1) log("SOS 第 ${p.attempt} 次重发")
+    }
+
+    private fun retryBindAfterStaleProcess() {
+        scope.launch {
+            for (delayMs in longArrayOf(2_000, 5_000)) {
+                kotlinx.coroutines.delay(delayMs)
+                if (stopping || !_status.value.running) return@launch // 已被 stop() 打断就别再折腾
+                val previous = server
+                server = ScreenLinkServer(previous.allowed().toMutableSet()).also { next ->
+                    next.accepting = previous.accepting
+                    next.onServerError = { ex -> reportServerFailure(next, ex) }
+                }
+                wireServerCallbacks()
+                val again = runCatching { server.start() }.exceptionOrNull()
+                if (again == null) {
+                    val lan = lanAddress()
+                    _status.value = _status.value.copy(running = true, localIp = lan?.host, serverError = null)
+                    log("展示端接入点重试成功：ws://${lan?.host ?: "没找到"}:${ScreenLinkServer.PORT}（杀进程后旧端口已释放）")
+                    return@launch
+                }
+                log("接入点重试仍失败：${serverFailureLine(again)}")
+            }
         }
-        // 端口被占（上一次退出没干净、或者桌面上还开着另一个实例）**不能把 App 带走**：
-        // 屏连不上是一件事，手机连状态都看不到是另一件更糟的事。记下原因、1Hz 照跑，
-        // 首页那行字改口说"接入点起不来" —— 不许继续报"服务运行中"
-        val bindFail = runCatching { server.start() }.exceptionOrNull()
-        val lan = if (bindFail == null) lanAddress() else null
-        _status.value = _status.value.copy(
-            running = true,
-            localIp = lan?.host,
-            serverError = bindFail?.let { serverFailureLine(it) },
-        )
-        if (bindFail == null) {
-            // 接口名要一起进日志：手机同时开着 Wi-Fi 和热点时，"报哪个地址"就是现场最难查的那件事
-            log("展示端接入点 ws://${lan?.host ?: "没找到"}:${ScreenLinkServer.PORT}" +
-                (lan?.let { "（取自 ${it.iface}）" } ?: " —— 手机没连 Wi-Fi 也没开热点，屏找不到这条路"))
-        } else {
-            log(
-                "展示端接入点起不来：${_status.value.serverError}" +
-                    "（${bindFail.message ?: bindFail.javaClass.simpleName}）—— 1Hz 照跑，但屏连不上",
-            )
-        }
-        if (autoTick) loop = scope.launch { tickForever() }
     }
 
     /**
