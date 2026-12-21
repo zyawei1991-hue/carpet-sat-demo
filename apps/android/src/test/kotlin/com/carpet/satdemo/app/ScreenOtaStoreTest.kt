@@ -280,28 +280,33 @@ class ScreenOtaStoreTest {
         s.provisionCredentials = {
             ScreenOtaStore.ProvisionCredentials("我的热点", "热点密码", "acc-token", "ref-token")
         }
-        val screen = s.pairAndFire(FakeScreen(), fw = "v1.4.4")
-        // 发送顺序：hello、finished、provision_v2、device.ota —— provision 在前
-        val provEnv = sent[sent.size - 2]
-        val otaEnv = sent.last()
-        val provInner = requireNotNull(screen.openFromApp(provEnv)) { "provision 信封解不开" }
-        assertTrue(provInner.contains("\"provision_v2\""), "provision 信封没有 provision_v2：$provInner")
-        assertTrue(provInner.contains("\"token_type\":\"device\""), "缺 token_type=device：$provInner")
-        assertTrue(provInner.contains("我的热点") && provInner.contains("热点密码"), "凭据没进信封")
-        assertTrue(provInner.contains("ota_url"), "升级 URL 没内嵌进 provision_v2")
-        val otaInner = requireNotNull(screen.openFromApp(otaEnv)) { "device.ota 信封解不开" }
-        assertTrue(otaInner.contains("\"device.ota\""), "第二帧不是 device.ota：$otaInner")
+        // fw 必须低于 manifest latest(v1.4.3) 才会放行升级链；高于 latest 会判"已是最新"不发 hello
+        val screen = s.pairAndFire(FakeScreen(), fw = "v1.4.2")
+        // 按序拆信封（假屏按 counter 收）：finished(0)、provision_v2(1)、device.ota(2)
+        val frames = sent.drop(1) // [0] 是 clientHello，之后都是 App→屏 的加密信封
+        assertEquals("App 应发 3 帧信封", 3, frames.size)
+        requireNotNull(screen.openFromApp(frames[0])) { "finished 信封解不开" }
+        val provInner = requireNotNull(screen.openFromApp(frames[1])) { "provision 信封解不开" }
+        assertTrue("provision 信封没有 provision_v2：$provInner", provInner.contains("\"provision_v2\""))
+        assertTrue("缺 token_type=device：$provInner", provInner.contains("\"token_type\":\"device\""))
+        assertTrue("凭据没进信封", provInner.contains("我的热点") && provInner.contains("热点密码"))
+        assertTrue("升级 URL 没内嵌进 provision_v2", provInner.contains("ota_url"))
+        val otaInner = requireNotNull(screen.openFromApp(frames[2])) { "device.ota 信封解不开" }
+        assertTrue("第二帧不是 device.ota：$otaInner", otaInner.contains("\"device.ota\""))
     }
 
     /** 无凭据（缺省）：不发 provision_v2，直接 device.ota（旧轨迹，屏 300s 健康验证回滚风险如实提示过） */
     @Test
     fun `无凭据时跳过 provision_v2 只发 device_ota`() {
         val s = store() // provisionCredentials 默认 null
-        val screen = s.pairAndFire(FakeScreen(), fw = "v1.4.4")
-        // 发送序列：hello、finished、device.ota —— 无 provision 帧
-        val otaInner = requireNotNull(screen.openFromApp(sent.last())) { "device.ota 信封解不开" }
-        assertTrue(otaInner.contains("\"device.ota\""), "最后一帧不是 device.ota：$otaInner")
-        assertTrue(sent.none { it.contains("provision_v2") }, "无凭据却发了 provision_v2")
+        val screen = s.pairAndFire(FakeScreen(), fw = "v1.4.2")
+        // 按序拆：只有 finished(counter 0) + device.ota(counter 1) 两帧，无 provision 帧
+        val frames = sent.drop(1)
+        assertEquals("无凭据应只发 2 帧信封", 2, frames.size)
+        requireNotNull(screen.openFromApp(frames[0])) { "finished 信封解不开" }
+        val otaInner = requireNotNull(screen.openFromApp(frames[1])) { "device.ota 信封解不开" }
+        assertTrue("最后一帧不是 device.ota：$otaInner", otaInner.contains("\"device.ota\""))
+        assertTrue("无凭据却发了 provision_v2", sent.none { it.contains("provision_v2") })
     }
 
 }
