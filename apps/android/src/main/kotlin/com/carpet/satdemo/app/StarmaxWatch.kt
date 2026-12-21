@@ -84,7 +84,9 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
         val scanner = adapter.bluetoothLeScanner ?: run { _state.value = "failed:no-scanner"; return }
         found.clear()
         _devices.value = emptyList()
-        line("开始扫描（Nordic UART 服务 ${SERVICE}）…")
+        // 12-21 现场实测：无过滤会刷进一屏无关蓝牙设备。只收名称含 GTR 的（GTR2-1BT1 等）——
+        // 不用 ScanFilter.setDeviceName（那是精确等值匹配，"GTR2" 匹配不到 "GTR2-1BT1"），回调里判
+        line("开始扫描（只显示名称含 GTR 的手表）…")
         _state.value = "scanning"
         runCatching { scanner.stopScan(scanCb) }
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
@@ -100,6 +102,9 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
     private val scanCb = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             val dev = result.device
+            val nm = dev.name ?: result.scanRecord?.deviceName ?: ""
+            // 只收 GTR 系（12-21 现场口径：GTR2-1BT1 能过，无关设备不进列表）
+            if (!nm.contains("GTR", ignoreCase = true)) return
             val addr = dev.address ?: return
             if (found.containsKey(addr)) return
             found[addr] = dev

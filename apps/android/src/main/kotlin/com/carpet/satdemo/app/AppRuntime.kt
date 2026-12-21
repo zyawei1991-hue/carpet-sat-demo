@@ -373,6 +373,7 @@ class AppRuntime(
 
     /** 查版本（stable.json vs hello.fw）——网络在 IO 线程 */
     fun screenOtaCheck() {
+        screenOta.bleHint.value = null // 新动作开始，上一轮升级提示清掉
         scope.launch(Dispatchers.IO) { screenOta.check() }
     }
 
@@ -392,10 +393,12 @@ class AppRuntime(
         }
         if (otaBleConnecting) return
         otaBleConnecting = true
+        screenOta.bleHint.value = "正在搜圆屏的蓝牙（10 秒内），请保持屏已上电、在附近…"
         runtime.log("OTA：扫描圆屏（按 Service UUID 过滤，10s 窗口）")
         ScreenOtaBle.scanForScreen(
             host,
             onFound = { dev ->
+                screenOta.bleHint.value = "找到圆屏蓝牙，正在连接…"
                 val b = ScreenOtaBle(
                     context = host,
                     onMessage = { raw -> screenOta.onBleMessage(raw) },
@@ -409,7 +412,10 @@ class AppRuntime(
                             }
                             st.startsWith("ble-") -> {
                                 otaBleReady = false
-                                if (st == "ble-disconnected") otaBleConnecting = false
+                                if (st == "ble-disconnected") {
+                                    otaBleConnecting = false
+                                    screenOta.bleHint.value = "圆屏蓝牙断了：把屏拿近点再点一次升级"
+                                }
                             }
                         }
                     },
@@ -420,6 +426,7 @@ class AppRuntime(
             },
             onMiss = {
                 otaBleConnecting = false
+                screenOta.bleHint.value = "10 秒没搜到圆屏的蓝牙：确认屏已上电、在附近，再点一次升级"
                 runtime.log("OTA：没扫到圆屏（确认屏已上电、在附近，再点一次升级）")
             },
         )

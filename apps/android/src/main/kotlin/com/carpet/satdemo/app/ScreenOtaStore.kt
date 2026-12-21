@@ -59,6 +59,13 @@ class ScreenOtaStore(
     /** 发一帧到屏（明文或信封 JSON；0xFE 分片在传输层做） */
     var onSendBle: (String) -> Unit = {}
 
+    /**
+     * 升级链路各环节的现场提示（12-21 现场实测：点升级"没反应"是因为失败只进工程页日志，
+     * 页面上看不见——扫屏中/没扫到/连上了/握手已发 等关键节点写这里，固件卡上直接显示）。
+     * null = 没有进行中的升级动作。
+     */
+    val bleHint = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+
     /** 日志口子（默认不响；AppRuntime 接 runtime.log）。只为联调定位，不参与控制流 */
     var onLog: (String) -> Unit = {}
 
@@ -146,6 +153,7 @@ class ScreenOtaStore(
         handshake = hs
         handshakeStartedAt = clock()
         _pairing.value = PairingUi.Handshaking
+        bleHint.value = "配对握手已发给圆屏：请在屏上短按开机键（BOOT）确认"
         onSendBle(hs.clientHello())
     }
 

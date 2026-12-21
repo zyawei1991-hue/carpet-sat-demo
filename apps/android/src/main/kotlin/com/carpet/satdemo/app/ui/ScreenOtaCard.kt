@@ -41,12 +41,15 @@ fun ScreenOtaSection(
 ) {
     val phase by store.phase.collectAsState()
     val pairing by store.pairing.collectAsState()
+    val bleHint by store.bleHint.collectAsState()
 
     HairLine()
     SectionHead("圆屏固件", "查版本、升级都在这；升级时圆屏会重启一次")
     val (line, bad) = phaseLine(phase)
     Text(line, style = Type.Caption, color = if (bad) Ink.Sat else Ink.TextMid)
     pairingLine(pairing)?.let { Text(it, style = Type.Caption, color = Ink.TextHigh) }
+    // 12-21：升级链路各环节的现场提示（搜圆屏中/没搜到/握手已发）——原来只进工程页日志，页面上看不见
+    bleHint?.let { Text(it, style = Type.Caption, color = Ink.TextHigh) }
     when (phase) {
         is OtaPhase.Idle -> GhostAction("检查新版本") { onCheck() }
         // 配对握手在进行/等按键时不放「升级」——手一抖就是两条指令；
@@ -150,7 +153,8 @@ fun WatchSection(app: com.carpet.satdemo.app.AppRuntime) {
 @Composable
 private fun JudgeTypeRow(app: com.carpet.satdemo.app.AppRuntime) {
     val judge by app.starmaxWatch.judgeWechat.collectAsState()
-    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+    // 12-21 现场实测：说明文案塞进同一行 Row 会被挤成一字一行竖排——按钮一行、说明另起一行
+    Column {
         Button(
             onClick = { app.starmaxWatch.judgeWechat.value = !judge },
             colors = if (judge) ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.TextHigh)
@@ -158,7 +162,6 @@ private fun JudgeTypeRow(app: com.carpet.satdemo.app.AppRuntime) {
         ) {
             Text(if (judge) "推送类型：Wechat(10)·判别实验" else "推送类型：Other(18)·现状兜底")
         }
-        Spacer(Modifier.width(Grid.x8))
         Text(
             "表无反应时切一下类型各推一次：能显示=类型问题，仍不显示=查表端通知开关/绑定",
             style = Type.Caption, color = Ink.TextMid,
