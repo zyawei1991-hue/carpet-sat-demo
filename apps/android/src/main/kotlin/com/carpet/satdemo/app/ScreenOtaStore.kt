@@ -268,11 +268,14 @@ class ScreenOtaStore(
 
     companion object {
         /**
-         * stable.json 的默认地址（12-15 镜像切换）：raw.githubusercontent 国内直连时好时坏
-         *（12-15 上午实测 curl 直接挂住超时），换成 jsDelivr 系镜像 cdn.jsdmirror.com
-         *（12-14 夜实测 json 1.27s、bin Range 206/0.73s 全场最快）。jsDelivr 的分支文件有 5 分钟
-         * 边缘缓存（max-age=300）—— stable.json 改完头几分钟老内容可能还在，属已知口径。
+         * stable.json 的默认地址（12-21 B 方案定稿，owner 拍板）：换到新机2 服务器
+         * go.digivita.fit。旧常量指 qoder.zone 镜像站（12-15 从 raw.githubusercontent 因国内
+         * 直连不稳换过来，又因 Sites 写侧持续不可用停在旧内容），latest 仍是 v0.1.4 ≤ 屏已刷
+         * v0.1.5，App 判 UpToDate 显示「已是最新版本」挡住 OTA 入口——本次一并修正。
+         * jsDelivr 系镜像的 5 分钟边缘缓存口径不再适用：新机2 是自建源，改清单即时生效。
          */
+        const val DEFAULT_MANIFEST_URL =
+            "https://go.digivita.fit/ota/stable.json"
         /**
          * 握手阶段兜底时长。12-20 与屏侧对齐拉到 120s：屏侧配对卡上屏后起 60s 确认定时器
          * （状态机确认窗 120s），App 原 15s 会在用户还在看卡/找键的功夫就把配对掐了
@@ -280,8 +283,6 @@ class ScreenOtaStore(
          * 的 READY 窗（120s）同长，谁先到点谁先收，用户按键落在窗内的概率最大。
          */
         const val HANDSHAKE_TIMEOUT_MS = 120_000L
-        const val DEFAULT_MANIFEST_URL =
-            "https://muse-ota-pkg-pfx9xy3gfer.qoder.zone/ota/stable.json"
 
         /**
          * stable.json 五字段：latest / url / sha256 / size / notes。
