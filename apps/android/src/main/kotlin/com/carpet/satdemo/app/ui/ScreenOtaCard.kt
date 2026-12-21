@@ -136,11 +136,32 @@ fun WatchSection(app: com.carpet.satdemo.app.AppRuntime) {
         Spacer(Modifier.width(Grid.x8))
         Button(onClick = { app.starmaxWatch.disconnect() }) { Text("断开") }
     }
+    JudgeTypeRow(app)
     if (watchLog.isNotEmpty()) {
         Text(
             watchLog,
             style = Type.Caption.copy(fontFamily = FontFamily.Monospace),
             color = Ink.TextMid,
+        )
+    }
+}
+
+/** 判别实验开关行（12-21）：Other=兜底类型表端大概率不渲染，Wechat=专属图标类型；推一次切一次对照 */
+@Composable
+private fun JudgeTypeRow(app: com.carpet.satdemo.app.AppRuntime) {
+    val judge by app.starmaxWatch.judgeWechat.collectAsState()
+    Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Button(
+            onClick = { app.starmaxWatch.judgeWechat.value = !judge },
+            colors = if (judge) ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.TextHigh)
+            else ButtonDefaults.buttonColors(),
+        ) {
+            Text(if (judge) "推送类型：Wechat(10)·判别实验" else "推送类型：Other(18)·现状兜底")
+        }
+        Spacer(Modifier.width(Grid.x8))
+        Text(
+            "表无反应时切一下类型各推一次：能显示=类型问题，仍不显示=查表端通知开关/绑定",
+            style = Type.Caption, color = Ink.TextMid,
         )
     }
 }

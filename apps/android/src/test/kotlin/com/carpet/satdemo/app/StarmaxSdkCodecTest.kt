@@ -23,10 +23,18 @@ class StarmaxSdkCodecTest {
     }
 
     @Test
-    fun `帧确定性 —— 同样输入逐字节一致`() {
+    fun `帧确定性 —— 除时间戳外逐字节一致`() {
+        // 12-21 新机2 反编译实锤：sendMessage 帧第 4-9 字节是编码器写的墙钟时间戳（6B），
+        // 帧天然非确定——旧断言「两次编码逐字节一致」只在两次恰好落在同一秒时侥幸通过，
+        // 换秒必红。这里把时间戳段置零后再比：断言「除时间戳外编码确定」，这才是真表可复现的口径。
         val a = StarmaxSend().sendMessage(MessageType.Other, "到点｜保养", "该做保养了")
         val b = StarmaxSend().sendMessage(MessageType.Other, "到点｜保养", "该做保养了")
-        assertArrayEquals(a, b, "同一条告警两次编码必须逐字节一致，真表复现才对得上")
+        val mask = { f: ByteArray ->
+            ByteArray(f.size).also { copy -> f.copyInto(copy); for (i in 4..9) copy[i] = 0 }
+        }
+        assertArrayEquals(mask(a), mask(b), "同一条告警两次编码，除墙钟时间戳(4-9)外必须逐字节一致")
+        // 时间戳段本身是活的（不为全零），证明屏蔽段没把编码器写的时间戳误当常量
+        assertTrue((4..9).any { a[it] != 0.toByte() }, "帧 4-9 应是编码器写的时间戳，不该为全零")
     }
 
     @Test

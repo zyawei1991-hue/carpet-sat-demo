@@ -67,6 +67,13 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
     private val _devices = MutableStateFlow<List<String>>(emptyList())
     val devices: StateFlow<List<String>> = _devices
 
+    /**
+     * 判别实验开关（12-21 新机2 反编译结论：Other=18 是 fromEnumType 的兜底/未识别类型，
+     * 固件大概率没有渲染分支——「回 ACK 无反应」最可疑点）。false=Other（现状），
+     * true=Wechat(10) 专属图标类型；同文案各推一次即可判别是类型问题还是通知开关问题。
+     */
+    val judgeWechat = MutableStateFlow(false)
+
     private fun line(s: String) {
         _log.value = if (_log.value.isEmpty()) s else _log.value + "\n" + s
     }
@@ -205,14 +212,15 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
     override fun send(message: WatchBridge.WatchMessage): Boolean {
         val g = gatt ?: run { line("未连接，拒推"); return false }
         if (_state.value != "linked") { line("未 LINKED，拒推"); return false }
-        // SDK 纯编码器：MessageType.Other 表示通用通知（车况告警不是社交消息）
+        // 判别实验开关决定上腕类型；Wechat(10) 有专属图标，Other(18) 是兜底类型
+        val mt = if (judgeWechat.value) MessageType.Wechat else MessageType.Other
         val frame = runCatching {
-            StarmaxSend().sendMessage(MessageType.Other, message.title, message.content)
+            StarmaxSend().sendMessage(mt, message.title, message.content)
         }.getOrElse {
             line("SDK 编码失败：${it.message}")
             return false
         }
-        line("推送「${message.title}」→ ${message.content}（${frame.size}B 帧）")
+        line("推送「${message.title}」→ ${message.content}（${frame.size}B 帧，类型=${mt.name}）")
         write(frame)
         return true
     }
