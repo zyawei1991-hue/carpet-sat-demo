@@ -21,19 +21,44 @@ class WatchNotifyListener : NotificationListenerService() {
 
     private val runtime: AppRuntime? get() = (application as? CarpetApp)?.appRuntime
 
+    /** 诊断行进工程页手表日志（12-22）：监听没被系统绑、通知被哪步拦下，页面上要能看见 */
+    private fun diag(s: String) {
+        runCatching { runtime?.starmaxWatch?.diagLine(s) }
+    }
+
+    override fun onListenerConnected() {
+        diag("通知使用权：系统已绑定监听服务（onListenerConnected）")
+    }
+
+    override fun onListenerDisconnected() {
+        diag("通知使用权：系统解绑了监听（onListenerDisconnected）")
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val n = sbn ?: return
-        val app = runtime ?: return
+        val app = runtime ?: run { return } // runtime 未就绪时丢事件但没有诊断可打——启动极早期才可能
         val extras = n.notification?.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val text = firstNonNull(
             extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
             extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
         )
-        val source = NotifyForward.classify(n.packageName, n.notification.category) ?: return
+        val source = NotifyForward.classify(n.packageName, n.notification.category)
+        // 只对关心的包留痕，别的 App 通知不刷屏
+        if (source == null) {
+            if (n.packageName == NotifyForward.WECHAT_PKG) {
+                diag("微信通知缺识别信息：category=${n.notification?.category} title=$title text=$text")
+            }
+            return
+        }
+        diag("通知通路收到 $source：title=${title?.take(12)} 判定中…")
         val pair = when (source) {
-            NotifyForward.Source.Wechat -> NotifyForward.wechatText(title, text) ?: return
-            NotifyForward.Source.Sms -> NotifyForward.smsText(title, text) ?: return
+            NotifyForward.Source.Wechat -> NotifyForward.wechatText(title, text) ?: run {
+                diag("$source 通知无可上腕内容（用户关了通知详情/微信隐藏）"); return
+            }
+            NotifyForward.Source.Sms -> NotifyForward.smsText(title, text) ?: run {
+                diag("$source 通知无可上腕内容"); return
+            }
             else -> return // 分类函数今天只会给这两类，兜底写死防以后扩类漏改
         }
         // 同一条通知的 posted 回调会因更新反复来（微信连发尤其明显）：包名+通知id+postTime 当键

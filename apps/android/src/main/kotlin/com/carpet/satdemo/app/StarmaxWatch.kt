@@ -13,6 +13,8 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.os.Build
 import com.carpet.satdemo.core.watch.NotifyForward
 import com.carpet.satdemo.core.watch.WatchBridge
@@ -64,6 +66,13 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
     private var writing = false
     private val found = LinkedHashMap<String, BluetoothDevice>()
 
+    // 12-22 现场反馈：微信/短信/来电大多在 App 退后台时进来，此时链路常已掉
+    // （截图里 LINKED→断开 反复出现），回连原来只挂在"回前台"——后台永远接不回来。
+    // 意外断开自动回连（封顶 5 次、2s 起步 15s 封顶）；手动「断开」不触发。
+    private val main = Handler(Looper.getMainLooper())
+    private var reconnectTries = 0
+    private var manualDown = false
+
     /** 扫到的设备 `MAC|名称|RSSI`，供工程页点选 */
     private val _devices = MutableStateFlow<List<String>>(emptyList())
     val devices: StateFlow<List<String>> = _devices
@@ -78,6 +87,9 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
     private fun line(s: String) {
         _log.value = if (_log.value.isEmpty()) s else _log.value + "\n" + s
     }
+
+    /** 通知通路的诊断行也进这块日志（12-22）：事件到了哪一环、被谁拦下，页面上直接看 */
+    fun diagLine(s: String) = line(s)
 
     fun scan() {
         val adapter: BluetoothAdapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)
@@ -105,9 +117,8 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
      * 没有记录/表不在旁边就静默失败（状态回 idle），不打扰——扫表入口照常可用。
      */
     fun autoReconnect() {
-        val mac = runCatching {
-            context.getSharedPreferences("watch_link", Context.MODE_PRIVATE).getString("last_mac", null)
-        }.getOrNull() ?: return
+        manualDown = false
+        val mac = lastMac() ?: return
         if (_state.value == "linked" || _state.value == "connecting") return
         val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return
         val dev = runCatching { adapter.getRemoteDevice(mac) }.getOrNull() ?: return
@@ -115,6 +126,30 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
         found[mac] = dev
         line("自动回连上次的手表 $mac …")
         connect(mac)
+    }
+
+    private fun lastMac(): String? = runCatching {
+        context.getSharedPreferences("watch_link", Context.MODE_PRIVATE).getString("last_mac", null)
+    }.getOrNull()
+
+    /** 意外断开后的自动回连（12-22）：后台也能接回链路，通知上腕才有"随时在线"的底 */
+    private fun scheduleReconnect() {
+        val mac = lastMac() ?: return
+        if (reconnectTries >= 5) {
+            line("回连 5 次没成，停止重试（回到 App 页面会再试）")
+            return
+        }
+        reconnectTries++
+        val delay = minOf(2_000L * reconnectTries, 15_000L)
+        line("表断了，${delay / 1000}s 后自动回连（第 $reconnectTries/5 次）…")
+        main.postDelayed({
+            if (_state.value == "linked" || _state.value == "connecting") return@postDelayed
+            val adapter = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter ?: return@postDelayed
+            val dev = runCatching { adapter.getRemoteDevice(mac) }.getOrNull() ?: return@postDelayed
+            found[mac] = dev
+            line("自动回连上次的手表 $mac …")
+            connect(mac)
+        }, delay)
     }
 
     private val scanCb = object : ScanCallback() {
@@ -163,6 +198,7 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
                 _state.value = "disconnected"
                 line("断开")
                 g.close()
+                if (!manualDown) scheduleReconnect()
             }
         }
 
@@ -216,6 +252,7 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
     private fun linked(g: BluetoothGatt) {
         gatt = g
         _state.value = "linked"
+        reconnectTries = 0
         // 12-21 现场实测：重开 App 要重新扫表配对，很烦（华为表蓝牙开着会自动回连）——
         // 配对成功的 MAC 记到 prefs，下次 App 启动时 autoReconnect 直接连它
         runCatching {
@@ -229,6 +266,8 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
     }
 
     fun disconnect() {
+        manualDown = true
+        main.removeCallbacksAndMessages(null)
         gatt?.close()
         gatt = null
         writeChar = null

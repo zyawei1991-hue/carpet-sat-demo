@@ -35,8 +35,13 @@ class WatchNotifyFeed(
             if (i?.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
             // 系统这条广播的 extras 就是裸 "state"/"incoming_number"（Telephony 没有公开常量类，
             // 个别 SDK 的 Telephony.ExtraState 拼法不同）——按官方文档的键名直接取
-            if (i.getStringExtra("state") != "RINGING") return
+            val state = i.getStringExtra("state")
             val number = i.getStringExtra("incoming_number")?.trim().orEmpty()
+            // 12-22 诊断留痕：广播到底到没到、系统给没给号码，页面上当场看（RINGING 才往下走）
+            if (state != "IDLE" && state != "OFFHOOK") {
+                note("来电广播：state=$state 号码=${number.ifEmpty { "(系统没给)" }}")
+            }
+            if (state != "RINGING") return
             val d = router.onIncomingCall(number.ifEmpty { null })
             note("来电上腕：$d")
         }
@@ -45,11 +50,13 @@ class WatchNotifyFeed(
     private val smsReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) {
             if (i?.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) return
-            val parts = Telephony.Sms.Intents.getMessagesFromIntent(i) ?: return
-            val first = parts.firstOrNull() ?: return
+            val parts = Telephony.Sms.Intents.getMessagesFromIntent(i)
+            if (parts == null || parts.isEmpty()) { note("短信广播到了但解析不出消息体"); return }
+            val first = parts.first()
             val sender = runCatching { first.originatingAddress }.getOrNull()
             val body = parts.joinToString("") { runCatching { it.messageBody }.getOrNull().orEmpty() }
             val ts = runCatching { first.timestampMillis }.getOrNull()
+            note("短信广播：sender=$sender 长度=${body.length}")
             val d = router.onSms(sender, body, ts)
             note("短信上腕：$d")
         }

@@ -223,6 +223,9 @@ private fun WatchNotifyRows(app: com.carpet.satdemo.app.AppRuntime) {
         FwdSwitchRow("短信上腕", fwdSms) { app.setWatchFwd(NotifyForward.Source.Sms, it) }
         FwdSwitchRow("来电提醒上腕", fwdPhone) { app.setWatchFwd(NotifyForward.Source.Phone, it) }
 
+        // 12-22 现场二分：走通知通路推一条模拟微信，区分"通道问题"还是"事件源头问题"
+        Button(onClick = { app.watchPushTestNotify() }) { Text("推测试通知") }
+
         // 前置条件三行：绿=已就绪；点右侧按钮去补齐
         CondRow(
             label = if (listenerOn) "通知使用权：已开启" else "通知使用权：未开启（微信/短信收不到）",

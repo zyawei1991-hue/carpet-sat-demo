@@ -301,7 +301,24 @@ class AppRuntime(
     ) {
         val d = watchNotifyRouter.onNotify(source, key, title, content)
         _watchNotifyNote.value = "通知上腕($pkg)：$d"
+        starmaxWatch.diagLine("通知上腕($pkg)：$d") // 12-22 诊断留痕：判定结果进页面日志
         if (d is NotifyForward.Dispatch.Sent) runtime.log("通知上腕 已推 $source")
+    }
+
+    /**
+     * 页面按钮「推测试通知」（12-22 现场二分用）：走通知通路全程（含 linked 判定与去重），
+     * 内容是模拟微信消息。它显示、真微信不显示 → 事件源头问题（监听绑定/广播）；
+     * 它不显示 → 通道问题（表端类型/开关/链路）。
+     */
+    fun watchPushTestNotify() {
+        val d = watchNotifyRouter.onNotify(
+            NotifyForward.Source.Wechat,
+            "test-${System.currentTimeMillis()}", // 测试键带时间戳，不撞去重窗
+            "微信测试",
+            "这条是手机模拟的微信消息（通知通路）",
+        )
+        _watchNotifyNote.value = "测试通知：$d"
+        starmaxWatch.diagLine("测试通知：$d")
     }
 
     /** 固件卡切换通道开关（写 prefs，即时生效） */
