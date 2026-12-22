@@ -37,10 +37,9 @@ class WatchNotifyFeed(
             // 个别 SDK 的 Telephony.ExtraState 拼法不同）——按官方文档的键名直接取
             val state = i.getStringExtra("state")
             val number = i.getStringExtra("incoming_number")?.trim().orEmpty()
-            // 12-22 诊断留痕：广播到底到没到、系统给没给号码，页面上当场看（RINGING 才往下走）
-            if (state != "IDLE" && state != "OFFHOOK") {
-                note("来电广播：state=$state 号码=${number.ifEmpty { "(系统没给)" }}")
-            }
+            // 12-22 三轮：全状态留痕（IDLE/OFFHOOK 也记）——上版只记 RINGING，华为机广播
+            // 若只发 IDLE 就会"到了但看不见"，导致误判"广播没递"。有记录才能定论。
+            note("来电广播：state=$state 号码=${number.ifEmpty { "(系统没给)" }}")
             if (state != "RINGING") return
             val d = router.onIncomingCall(number.ifEmpty { null })
             note("来电上腕：$d")
