@@ -21,22 +21,33 @@ class WatchNotifyListener : NotificationListenerService() {
 
     private val runtime: AppRuntime? get() = (application as? CarpetApp)?.appRuntime
 
+    /** 非 Composable 上下文取 runtime 的短写法 */
+    private fun app(): AppRuntime? = runtime
+
     /** 诊断行进工程页手表日志（12-22）：监听没被系统绑、通知被哪步拦下，页面上要能看见 */
     private fun diag(s: String) {
         runCatching { runtime?.starmaxWatch?.diagLine(s) }
     }
 
     override fun onListenerConnected() {
+        app()?.listenerBound?.value = true
+        app()?.recordWatchEvent("监听服务：系统已绑定")
         diag("通知使用权：系统已绑定监听服务（onListenerConnected）")
     }
 
     override fun onListenerDisconnected() {
+        app()?.listenerBound?.value = false
+        app()?.recordWatchEvent("监听服务：系统解绑")
         diag("通知使用权：系统解绑了监听（onListenerDisconnected）")
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val n = sbn ?: return
         val app = runtime ?: run { return } // runtime 未就绪时丢事件但没有诊断可打——启动极早期才可能
+        // 诊断专版：所有到达的通知都记一条（含将被分类丢弃的）——微信来没来、系统递没递看缓冲就知道
+        if (n.packageName != application.packageName) {
+            app.recordWatchEvent("到达 ${n.packageName} id=${n.id}")
+        }
         // 自检回显：自家包 + 自检通知 id = "系统→监听服务"这一环已通，先于分类处理
         if (n.packageName == application.packageName && n.id == app.selfTestNotifyId) {
             app.onListenerSelfTestEcho()

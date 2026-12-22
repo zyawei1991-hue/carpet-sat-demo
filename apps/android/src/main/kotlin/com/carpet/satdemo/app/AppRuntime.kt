@@ -267,6 +267,78 @@ class AppRuntime(
     private val _watchNotifyNote = MutableStateFlow("")
     val watchNotifyNote: StateFlow<String> = _watchNotifyNote
 
+    // ---- 12-22 诊断专版：把"事件到没到 App"从猜测变成可导出的硬数据 ----
+
+    /** 通知监听服务是否被系统绑定（onListenerConnected/Disconnected 维护） */
+    val listenerBound = MutableStateFlow(false)
+
+    /**
+     * 通知通路事件环形缓冲（最近 80 条带时间戳）。**所有到达 onNotificationPosted 的
+     * 通知都记一条**（含被分类丢弃的），微信来没来、系统递没递、被哪步拦下一目了然——
+     * 这是从"推测根因"改"看数据定位"的关键。
+     */
+    val watchEventLog = MutableStateFlow<List<String>>(emptyList())
+    private val watchEventBuf = ArrayDeque<String>()
+
+    /** 记一条诊断事件（线程安全：Buf 操作集中在这里） */
+    fun recordWatchEvent(line: String) {
+        val ts = java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US)
+            .format(java.util.Date())
+        synchronized(watchEventBuf) {
+            watchEventBuf.addLast("[$ts] $line")
+            while (watchEventBuf.size > 80) watchEventBuf.removeFirst()
+            watchEventLog.value = watchEventBuf.toList()
+        }
+    }
+
+    /**
+     * 导出诊断快照并拉起系统分享（12-22）：系统信息 + 权限/绑定状态 + 自检结论 +
+     * 事件环形缓冲 + BLE 日志全量，一个 txt。owner 分享面板选飞书发给开发侧，拿到即定位。
+     */
+    fun exportWatchDiagnostics() {
+        runCatching {
+            val sb = StringBuilder()
+            sb.appendLine("=== 车宠卫星 通知上腕诊断快照 ===")
+            sb.appendLine("版本: ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT}) 设备: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
+            val enabledListeners = androidx.core.app.NotificationManagerCompat
+                .getEnabledListenerPackages(host)
+            sb.appendLine("系统已启用通知监听的包: ${enabledListeners.joinToString(",")}")
+            sb.appendLine("其中含本 App: ${enabledListeners.contains(host.packageName)}")
+            sb.appendLine("本 App 监听已绑定: ${listenerBound.value}")
+            sb.appendLine("自检: ${_watchNotifyNote.value.ifEmpty { "(未测)" }}")
+            val pm = host.packageManager
+            fun granted(p: String) = pm.checkPermission(p, host.packageName) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            sb.appendLine("权限: READ_PHONE_STATE=${granted(android.Manifest.permission.READ_PHONE_STATE)} RECEIVE_SMS=${granted(android.Manifest.permission.RECEIVE_SMS)} POST_NOTIFICATIONS=${granted(android.Manifest.permission.POST_NOTIFICATIONS)}")
+            sb.appendLine("电池优化豁免: ${(host.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager).isIgnoringBatteryOptimizations(host.packageName)}")
+            sb.appendLine("通道开关: 微信=${watchFwdWechat.value} 短信=${watchFwdSms.value} 来电=${watchFwdPhone.value}")
+            sb.appendLine("BLE 状态: ${starmaxWatch.state.value}")
+            sb.appendLine()
+            sb.appendLine("--- 通知通路事件（最近 80 条）---")
+            synchronized(watchEventBuf) { watchEventBuf.toList().forEach { sb.appendLine(it) } }
+            sb.appendLine()
+            sb.appendLine("--- BLE/连接日志（全量）---")
+            sb.append(starmaxWatch.log.value)
+            val dir = java.io.File(host.cacheDir, "exports").apply { mkdirs() }
+            val f = java.io.File(dir, "watch-diag-${System.currentTimeMillis()}.txt")
+            f.writeText(sb.toString())
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                host, "${host.packageName}.fileprovider", f)
+            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            host.startActivity(android.content.Intent.createChooser(intent, "发送诊断快照").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            _watchNotifyNote.value = "诊断快照已生成，请在分享面板选飞书发出去"
+            starmaxWatch.diagLine("诊断快照已生成：${f.name}")
+        }.onFailure {
+            _watchNotifyNote.value = "导出诊断失败：${it.message}"
+            starmaxWatch.diagLine("导出诊断失败：${it.message}")
+        }
+    }
+
     /** 分类/去重/开关判定的量都在 core [NotifyForward.Router]；发送复用 starmaxWatch 通道 */
     private val watchNotifyRouter by lazy {
         NotifyForward.Router(
@@ -289,6 +361,7 @@ class AppRuntime(
     private val watchNotifyFeed by lazy {
         WatchNotifyFeed(host, watchNotifyRouter) { note ->
             _watchNotifyNote.value = note
+            recordWatchEvent(note) // 诊断专版：广播侧留痕统一进事件缓冲（导出可见）
             runtime.log("通知上腕 $note")
         }
     }
@@ -304,6 +377,7 @@ class AppRuntime(
         val d = watchNotifyRouter.onNotify(source, key, title, content)
         _watchNotifyNote.value = "通知上腕($pkg)：$d"
         starmaxWatch.diagLine("通知上腕($pkg)：$d") // 12-22 诊断留痕：判定结果进页面日志
+        recordWatchEvent("判定 $pkg/$source → $d")
         if (d is NotifyForward.Dispatch.Sent) runtime.log("通知上腕 已推 $source")
     }
 

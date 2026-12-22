@@ -217,17 +217,43 @@ private fun WatchNotifyRows(app: com.carpet.satdemo.app.AppRuntime) {
     val fwdSms by app.watchFwdSms.collectAsState()
     val fwdPhone by app.watchFwdPhone.collectAsState()
     val note by app.watchNotifyNote.collectAsState()
+    val bound by app.listenerBound.collectAsState()
+    val events by app.watchEventLog.collectAsState()
 
     Column {
         FwdSwitchRow("微信消息上腕", fwdWechat) { app.setWatchFwd(NotifyForward.Source.Wechat, it) }
         FwdSwitchRow("短信上腕", fwdSms) { app.setWatchFwd(NotifyForward.Source.Sms, it) }
         FwdSwitchRow("来电提醒上腕", fwdPhone) { app.setWatchFwd(NotifyForward.Source.Phone, it) }
 
+        // 12-22 诊断专版：三行硬结论——不用看懂日志，直接把这三个词发出去就能定位
+        val wxCount = events.count { it.contains("com.tencent.mm") }
+        Text(
+            "① 监听服务：" + if (bound) "已绑定（系统能把通知递进 App）" else "未绑定（系统没递通知进来）",
+            style = Type.Caption, color = if (bound) Ink.TextMid else Ink.Sat,
+        )
+        Text(
+            "② 微信事件：${if (wxCount > 0) "进过 ${wxCount} 条（最近见下方事件区）" else "一条都没进过 App"}",
+            style = Type.Caption, color = if (wxCount > 0) Ink.TextMid else Ink.Sat,
+        )
+        Text("③ 自检结论：${if (note.isNotEmpty()) note else "未测（点监听自检）"}", style = Type.Caption, color = Ink.TextMid)
+
         // 12-22 现场二分：走通知通路推一条模拟微信，区分"通道问题"还是"事件源头问题"
         Row(verticalAlignment = Alignment.CenterVertically) {
             Button(onClick = { app.watchPushTestNotify() }) { Text("推测试通知") }
             Spacer(Modifier.width(Grid.x8))
             Button(onClick = { app.startListenerSelfTest() }) { Text("监听自检") }
+            Spacer(Modifier.width(Grid.x8))
+            Button(onClick = { app.exportWatchDiagnostics() }) { Text("导出诊断") }
+        }
+
+        // 12-22 诊断专版：事件环形缓冲直接列在页面上（微信来没来一目了然）
+        if (events.isNotEmpty()) {
+            Text("事件流（最近 ${events.size} 条）：", style = Type.Caption, color = Ink.TextMid)
+            Text(
+                events.takeLast(15).joinToString("\n"),
+                style = Type.Caption.copy(fontFamily = FontFamily.Monospace),
+                color = Ink.TextMid,
+            )
         }
 
         // 前置条件三行：绿=已就绪；点右侧按钮去补齐

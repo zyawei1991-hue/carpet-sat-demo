@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 12-22 诊断导出：分享诊断快照文件用（FileProvider 只暴露 cache-dir 下的 exports/） -->
+<paths>
+    <cache-path name="exports" path="exports/" />
+</paths>
