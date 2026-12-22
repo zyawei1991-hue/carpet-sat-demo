@@ -73,6 +73,7 @@ import com.carpet.satdemo.core.maint.Severity
 import com.carpet.satdemo.core.maint.Suggestion
 import com.carpet.satdemo.core.vehicle.Reading
 import com.carpet.satdemo.core.vehicle.ValueSource
+import com.carpet.satdemo.core.watch.NotifyForward
 import com.carpet.satdemo.core.watch.WatchBridge
 import com.carpet.satdemo.core.vehicle.ParkingRecorder
 import com.carpet.satdemo.core.vehicle.ParkingSpot
@@ -245,6 +246,74 @@ class AppRuntime(
             enabled = { starmaxWatch.state.value == "linked" },
             transport = starmaxWatch,
         )
+    }
+
+    // ---- 通知上腕（12-22：微信/短信/来电 → GTR 表）----
+
+    /**
+     * 三通道开关。默认全开——owner 要的就是「接通」，真拦人的是通知使用权/表没连；
+     * 值持久化在 watch_link prefs（与 last_mac 同家），关掉即整通道零字节。
+     */
+    private val watchFwdPrefs by lazy {
+        host.getSharedPreferences("watch_link", Context.MODE_PRIVATE)
+    }
+    val watchFwdWechat = MutableStateFlow(watchFwdPrefs.getBoolean("fwd_wechat", true))
+    val watchFwdSms = MutableStateFlow(watchFwdPrefs.getBoolean("fwd_sms", true))
+    val watchFwdPhone = MutableStateFlow(watchFwdPrefs.getBoolean("fwd_phone", true))
+
+    /** 最近一次通知上腕结果，一句话（固件卡展示用）：来源+判定，不贴用户消息原文 */
+    private val _watchNotifyNote = MutableStateFlow("")
+    val watchNotifyNote: StateFlow<String> = _watchNotifyNote
+
+    /** 分类/去重/开关判定的量都在 core [NotifyForward.Router]；发送复用 starmaxWatch 通道 */
+    private val watchNotifyRouter by lazy {
+        NotifyForward.Router(
+            linked = { starmaxWatch.state.value == "linked" },
+            enabled = { src ->
+                when (src) {
+                    NotifyForward.Source.Wechat -> watchFwdWechat.value
+                    NotifyForward.Source.Sms -> watchFwdSms.value
+                    NotifyForward.Source.Phone -> watchFwdPhone.value
+                    NotifyForward.Source.Alert -> true // 告警路径不走这个 Router
+                }
+            },
+            send = { src, title, content ->
+                starmaxWatch.send(WatchBridge.WatchMessage(title, content, src))
+            },
+        )
+    }
+
+    /** 来电/短信广播通路。startMonitors 里挂一次，权限后批的在下次回前台补挂 */
+    private val watchNotifyFeed by lazy {
+        WatchNotifyFeed(host, watchNotifyRouter) { note ->
+            _watchNotifyNote.value = note
+            runtime.log("通知上腕 $note")
+        }
+    }
+
+    /** [WatchNotifyListener]（通知使用权）抓到一条已分类通知的落点 */
+    fun onWatchNotify(
+        source: NotifyForward.Source,
+        key: String,
+        title: String,
+        content: String,
+        pkg: String,
+    ) {
+        val d = watchNotifyRouter.onNotify(source, key, title, content)
+        _watchNotifyNote.value = "通知上腕($pkg)：$d"
+        if (d is NotifyForward.Dispatch.Sent) runtime.log("通知上腕 已推 $source")
+    }
+
+    /** 固件卡切换通道开关（写 prefs，即时生效） */
+    fun setWatchFwd(source: NotifyForward.Source, on: Boolean) {
+        val (flow, name) = when (source) {
+            NotifyForward.Source.Wechat -> watchFwdWechat to "fwd_wechat"
+            NotifyForward.Source.Sms -> watchFwdSms to "fwd_sms"
+            NotifyForward.Source.Phone -> watchFwdPhone to "fwd_phone"
+            NotifyForward.Source.Alert -> return
+        }
+        flow.value = on
+        runCatching { watchFwdPrefs.edit().putBoolean(name, on).apply() }
     }
 
     /** 工程页：推一条测试告警到腕上（走完整 11 条红线闸 + SDK 编码 + BLE 写） */
@@ -1610,6 +1679,9 @@ class AppRuntime(
         if (!runtime.status.value.running) setGuard(true) else retryGuard()
         // 12-21 现场反馈：每次重开 App 都要重新扫表配对很烦——有配对记录就自动回连（表不在旁边静默失败）
         runCatching { starmaxWatch.autoReconnect() }
+        // 来电/短信广播接收器（12-22 通知上腕）：每次回前台都试挂一次，start 内部幂等且只在有权限时注册——
+        // 用户先同意后启动也不怕，权限批下来后下次回到前台会自动补挂
+        runCatching { watchNotifyFeed.start() }
         if (!monitorsUp) {
             monitorsUp = true
             location = LocationMonitor(host) { lat, lon, source, hdop, age ->

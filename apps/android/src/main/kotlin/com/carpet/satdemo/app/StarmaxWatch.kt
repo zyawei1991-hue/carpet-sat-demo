@@ -14,6 +14,7 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
+import com.carpet.satdemo.core.watch.NotifyForward
 import com.carpet.satdemo.core.watch.WatchBridge
 import com.starmax.bluetoothsdk.MapStarmaxNotify
 import com.starmax.bluetoothsdk.StarmaxSend
@@ -236,14 +237,26 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
     }
 
     /**
+     * 通道 → SDK 消息类型（12-22 通知上腕）。类型码从 aar 的 MessageType 静态构造器实读：
+     * Phone=1、Sms=2、Wechat=10、Other=18。告警路径维持判别实验语义不动；
+     * 通知路径按通道给真实类型，绕开「Other 兜底类型表端不渲染」这个最可疑点。
+     */
+    internal fun messageTypeFor(source: NotifyForward.Source, judge: Boolean): MessageType = when (source) {
+        NotifyForward.Source.Alert -> if (judge) MessageType.Wechat else MessageType.Other
+        NotifyForward.Source.Wechat -> MessageType.Wechat
+        NotifyForward.Source.Sms -> MessageType.Sms
+        NotifyForward.Source.Phone -> MessageType.Phone
+    }
+
+    /**
      * 实现 [WatchBridge.WatchTransport]：把一条腕上消息用 SDK 编码成 Protobuf 帧写出。
      * @return true=帧已成功投递到 BLE 写队列（真表是否显示由 onCharacteristicChanged 回执体现）
      */
     override fun send(message: WatchBridge.WatchMessage): Boolean {
         val g = gatt ?: run { line("未连接，拒推"); return false }
         if (_state.value != "linked") { line("未 LINKED，拒推"); return false }
-        // 判别实验开关决定上腕类型；Wechat(10) 有专属图标，Other(18) 是兜底类型
-        val mt = if (judgeWechat.value) MessageType.Wechat else MessageType.Other
+        // 告警走判别开关；微信/短信/来电按通道真实类型（12-22）
+        val mt = messageTypeFor(message.source, judgeWechat.value)
         val frame = runCatching {
             StarmaxSend().sendMessage(mt, message.title, message.content)
         }.getOrElse {

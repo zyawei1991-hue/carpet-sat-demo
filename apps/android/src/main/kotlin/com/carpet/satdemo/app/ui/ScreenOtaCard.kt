@@ -1,5 +1,12 @@
 package com.carpet.satdemo.app.ui
 
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -7,18 +14,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.core.app.NotificationManagerCompat
 import com.carpet.satdemo.app.OtaCopy
 import com.carpet.satdemo.app.ScreenOtaStore
 import com.carpet.satdemo.core.screen.OtaFailReason
 import com.carpet.satdemo.core.screen.OtaPhase
+import com.carpet.satdemo.core.watch.NotifyForward
 import com.carpet.satdemo.app.ui.Grid
 import com.carpet.satdemo.app.ui.Ink
 import com.carpet.satdemo.app.ui.SectionHead
@@ -140,6 +157,7 @@ fun WatchSection(app: com.carpet.satdemo.app.AppRuntime) {
         Button(onClick = { app.starmaxWatch.disconnect() }) { Text("断开") }
     }
     JudgeTypeRow(app)
+    WatchNotifyRows(app)
     if (watchLog.isNotEmpty()) {
         Text(
             watchLog,
@@ -166,5 +184,109 @@ private fun JudgeTypeRow(app: com.carpet.satdemo.app.AppRuntime) {
             "表无反应时切一下类型各推一次：能显示=类型问题，仍不显示=查表端通知开关/绑定",
             style = Type.Caption, color = Ink.TextMid,
         )
+    }
+}
+
+/**
+ * 通知上腕开关 + 权限引导（12-22）。三条通道各一个开关（默认开），下面把三项前置条件
+ * 摊开显示：通知使用权（微信/短信主干道，只能跳系统页勾选）、电话状态、短信——
+ * 后两个是运行时弹窗权限，按钮就地申请。批完权限调 [AppRuntime.startMonitors] 补挂广播
+ * （那里面的 WatchNotifyFeed.start 幂等，重复调没事）。
+ */
+@Composable
+private fun WatchNotifyRows(app: com.carpet.satdemo.app.AppRuntime) {
+    val ctx = LocalContext.current
+    // 系统页/弹窗回来之后重算一遍权限状态：12-21 的教训，状态行要能自己更新
+    var permTick by rememberSaveable { mutableStateOf(0) }
+    val listenerOn = remember(permTick) {
+        NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
+    }
+    val phoneOk = remember(permTick) {
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_PHONE_STATE) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+    val smsOk = remember(permTick) {
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECEIVE_SMS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+    }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        permTick++
+        if (it) app.startMonitors() // 批下来立刻补挂广播接收器，不用等回前台
+    }
+    val fwdWechat by app.watchFwdWechat.collectAsState()
+    val fwdSms by app.watchFwdSms.collectAsState()
+    val fwdPhone by app.watchFwdPhone.collectAsState()
+    val note by app.watchNotifyNote.collectAsState()
+
+    Column {
+        FwdSwitchRow("微信消息上腕", fwdWechat) { app.setWatchFwd(NotifyForward.Source.Wechat, it) }
+        FwdSwitchRow("短信上腕", fwdSms) { app.setWatchFwd(NotifyForward.Source.Sms, it) }
+        FwdSwitchRow("来电提醒上腕", fwdPhone) { app.setWatchFwd(NotifyForward.Source.Phone, it) }
+
+        // 前置条件三行：绿=已就绪；点右侧按钮去补齐
+        CondRow(
+            label = if (listenerOn) "通知使用权：已开启" else "通知使用权：未开启（微信/短信收不到）",
+            ok = listenerOn,
+            actionText = "去开启",
+        ) {
+            runCatching {
+                ctx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure {
+                // 个别 ROM 不认这个 action，退回本应用通知页
+                runCatching {
+                    ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                        .setData(Uri.fromParts("package", ctx.packageName, null))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+        }
+        CondRow(
+            label = if (phoneOk) "电话状态：已授权" else "电话状态：未授权（来电提醒收不到）",
+            ok = phoneOk,
+            actionText = "授权",
+        ) { permLauncher.launch(Manifest.permission.READ_PHONE_STATE) }
+        CondRow(
+            label = if (smsOk) "短信权限：已授权" else "短信权限：未授权（短信备用通路不可用）",
+            ok = smsOk,
+            actionText = "授权",
+        ) { permLauncher.launch(Manifest.permission.RECEIVE_SMS) }
+
+        if (note.isNotEmpty()) {
+            Text(note, style = Type.Caption, color = Ink.TextMid)
+        }
+        Text(
+            "微信走通知使用权（勾选后无需其它权限）；短信另有广播备用路；来电只在响铃且能看到号码时推一次",
+            style = Type.Caption, color = Ink.TextMid,
+        )
+    }
+}
+
+/** 一个通道一行开关（12-21 教训：一行一件事，别把开关和长文案挤进同一 Row） */
+@Composable
+private fun FwdSwitchRow(label: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = Type.Body, color = Ink.TextHigh)
+        Spacer(Modifier.width(Grid.x8))
+        Switch(
+            checked = on,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(),
+        )
+    }
+}
+
+/** 权限状态一行：左文案右按钮，跳系统页/弹授权都从这走 */
+@Composable
+private fun CondRow(label: String, ok: Boolean, actionText: String, onAction: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = Type.Caption, color = if (ok) Ink.TextMid else Ink.Sat)
+        if (!ok) {
+            Spacer(Modifier.width(Grid.x8))
+            Button(
+                onClick = onAction,
+                colors = ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.TextHigh),
+            ) { Text(actionText, style = Type.Caption) }
+        }
     }
 }

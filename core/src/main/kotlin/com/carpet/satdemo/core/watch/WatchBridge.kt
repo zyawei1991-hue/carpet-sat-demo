@@ -33,10 +33,15 @@ object WatchBridge {
         fun send(message: WatchMessage): Boolean
     }
 
-    /** 推到腕上的一条消息。对应 SDK 的 `sendMessage(messageType, title, content)` 的 title/content */
+    /**
+     * 推到腕上的一条消息。对应 SDK 的 `sendMessage(messageType, title, content)` 的 title/content。
+     * [source] 决定星迈通道的类型档位（12-22）：Alert=告警路径（沿用判别开关 Other/Wechat），
+     * Wechat/Sms/Phone=通知上腕按通道用真实类型——表端对不认识的 Other 大概率不渲染。
+     */
     data class WatchMessage(
         val title: String,
         val content: String,
+        val source: NotifyForward.Source = NotifyForward.Source.Alert,
     )
 
     sealed class WatchPushResult {
