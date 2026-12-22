@@ -37,6 +37,11 @@ class WatchNotifyListener : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val n = sbn ?: return
         val app = runtime ?: run { return } // runtime 未就绪时丢事件但没有诊断可打——启动极早期才可能
+        // 自检回显：自家包 + 自检通知 id = "系统→监听服务"这一环已通，先于分类处理
+        if (n.packageName == application.packageName && n.id == app.selfTestNotifyId) {
+            app.onListenerSelfTestEcho()
+            return
+        }
         val extras = n.notification?.extras ?: return
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val text = firstNonNull(

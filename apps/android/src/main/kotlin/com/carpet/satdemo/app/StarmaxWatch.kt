@@ -182,7 +182,10 @@ class StarmaxWatch(private val context: Context) : WatchBridge.WatchTransport {
         line("连接 $address (${dev.name ?: "(无名)"}) …")
         @Suppress("DEPRECATION")
         if (Build.VERSION.SDK_INT >= 26) {
-            dev.connectGatt(context, false, gattCb, BluetoothDevice.TRANSPORT_LE, BluetoothDevice.PHY_LE_CODED)
+            // 12-22 现场二修：原用 PHY_LE_CODED（长距编码 PHY），GTR2 这类表只支持 1M PHY，
+            // 鸿蒙机上"连上即断"（截图 LINKED→state=0 反复）的头号嫌疑。官方 demo（FastBle）
+            // 不指定 phy——跟着官方走，去掉 phy 参数让系统用默认 1M
+            dev.connectGatt(context, false, gattCb, BluetoothDevice.TRANSPORT_LE)
         } else {
             dev.connectGatt(context, false, gattCb, BluetoothDevice.TRANSPORT_LE)
         }

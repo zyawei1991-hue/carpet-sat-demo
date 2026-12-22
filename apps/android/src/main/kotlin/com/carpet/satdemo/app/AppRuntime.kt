@@ -1,6 +1,8 @@
 package com.carpet.satdemo.app
 
 import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
 import com.carpet.satdemo.core.ai.AiEndpoint
@@ -319,6 +321,64 @@ class AppRuntime(
         )
         _watchNotifyNote.value = "测试通知：$d"
         starmaxWatch.diagLine("测试通知：$d")
+    }
+
+    // ---- 通知监听自检（12-22 鸿蒙排查）：闭环验证"系统→监听服务"这一环 ----
+
+    /** 自检通知的通道/标记，[WatchNotifyListener] 认这个 id 回显 */
+    val selfTestNotifyId = 9_951_001
+
+    /** 自检超时用：AppRuntime 进程级，跟着进程走 */
+    private val selfTestScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main
+    )
+
+    /** 自检是否进行中（listener 收到回显或超时后清掉） */
+    val listenerSelfTestRunning = MutableStateFlow(false)
+
+    /**
+     * 「监听自检」按钮：本 App 自己 post 一条通知 → 系统 → [WatchNotifyListener] 回显。
+     * 5 秒内有回显 = 监听服务被系统绑定、通知能递进来（事件源头没问题）；
+     * 没回显 = 系统没绑监听（鸿蒙最常见：勾了使用权但应用被启动管理拦着）。
+     */
+    fun startListenerSelfTest() {
+        val host0 = host
+        listenerSelfTestRunning.value = true
+        runCatching {
+            val nm = host0.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.createNotificationChannel(
+                NotificationChannel("selftest", "监听自检", NotificationManager.IMPORTANCE_HIGH)
+            )
+            val n = android.app.Notification.Builder(host0, "selftest")
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("通知监听自检")
+                .setContentText("看到这条说明手机通知本身正常")
+                .build()
+            nm.notify(selfTestNotifyId, n)
+        }.onFailure {
+            listenerSelfTestRunning.value = false
+            _watchNotifyNote.value = "自检发通知失败：${it.message}"
+            starmaxWatch.diagLine("自检发通知失败：${it.message}")
+            return
+        }
+        starmaxWatch.diagLine("自检通知已发出，等监听回显（5s 超时）…")
+        // 5 秒超时：没回显就下"未绑定"结论。AppRuntime 进程级存活，自用 scope 即可
+        selfTestScope.launch {
+            kotlinx.coroutines.delay(5_000)
+            if (listenerSelfTestRunning.value) {
+                listenerSelfTestRunning.value = false
+                _watchNotifyNote.value = "自检超时：监听服务没被系统绑定（勾了使用权但没绑上）"
+                starmaxWatch.diagLine("自检超时：系统未绑定通知监听——去手机设置把本 App 的「应用启动管理」改为手动管理并全开")
+            }
+        }
+    }
+
+    /** [WatchNotifyListener] 收到自家自检通知的回显 */
+    fun onListenerSelfTestEcho() {
+        if (!listenerSelfTestRunning.value) return
+        listenerSelfTestRunning.value = false
+        _watchNotifyNote.value = "自检通过：监听服务已绑定、通知能递到 App（事件源头没问题）"
+        starmaxWatch.diagLine("自检通过：监听服务已绑定，通知事件能进 App")
     }
 
     /** 固件卡切换通道开关（写 prefs，即时生效） */

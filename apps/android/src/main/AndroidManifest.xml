@@ -19,6 +19,8 @@
     <!-- 12-22 通知上腕：来电提醒要电话状态，短信备用通路要收短信（微信走下面的通知监听服务，不要额外权限） -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <!-- 12-22 鸿蒙保活：一键申请电池优化白名单的弹窗要这一条 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Android 12 起的 BLE 扫描/连接权限；neverForLocation 让它不必再要模糊定位 -->
     <uses-permission

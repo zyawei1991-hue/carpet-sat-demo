@@ -224,7 +224,11 @@ private fun WatchNotifyRows(app: com.carpet.satdemo.app.AppRuntime) {
         FwdSwitchRow("来电提醒上腕", fwdPhone) { app.setWatchFwd(NotifyForward.Source.Phone, it) }
 
         // 12-22 现场二分：走通知通路推一条模拟微信，区分"通道问题"还是"事件源头问题"
-        Button(onClick = { app.watchPushTestNotify() }) { Text("推测试通知") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(onClick = { app.watchPushTestNotify() }) { Text("推测试通知") }
+            Spacer(Modifier.width(Grid.x8))
+            Button(onClick = { app.startListenerSelfTest() }) { Text("监听自检") }
+        }
 
         // 前置条件三行：绿=已就绪；点右侧按钮去补齐
         CondRow(
@@ -256,8 +260,23 @@ private fun WatchNotifyRows(app: com.carpet.satdemo.app.AppRuntime) {
         ) { permLauncher.launch(Manifest.permission.RECEIVE_SMS) }
 
         if (note.isNotEmpty()) {
-            Text(note, style = Type.Caption, color = Ink.TextMid)
+            Text(note, style = Type.Caption, color = Ink.TextHigh)
         }
+        // 12-22 鸿蒙保活引导：微信/来电都在后台进来，App 被系统管控=事件全丢。
+        // 一键申请电池优化白名单；华为/鸿蒙还要在「应用启动管理」里手动放行
+        Button(
+            onClick = {
+                runCatching {
+                    ctx.startActivity(Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                        .setData(Uri.parse("package:${ctx.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            },
+        ) { Text("申请后台保活（电池优化白名单）") }
+        Text(
+            "华为/鸿蒙必做：设置→应用→应用启动管理→本App→改为「手动管理」并打开 自启动/关联启动/后台活动 三个开关——鸿蒙默认自动管理会杀后台，微信/短信/来电事件就全收不到（华为手表能收消息走的是华为自家通道，不经本App）",
+            style = Type.Caption, color = Ink.TextMid,
+        )
         Text(
             "微信走通知使用权（勾选后无需其它权限）；短信另有广播备用路；来电只在响铃且能看到号码时推一次",
             style = Type.Caption, color = Ink.TextMid,
