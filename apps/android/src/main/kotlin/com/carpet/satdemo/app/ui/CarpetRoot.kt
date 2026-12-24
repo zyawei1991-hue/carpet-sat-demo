@@ -234,8 +234,8 @@ private fun BottomBar(app: AppRuntime, tab: AppRuntime.Tab) {
             .fillMaxWidth()
             // 栏浮在内容之上：一道向上断开的影 + 一根顶线，滚动内容从它底下钻过去时才读得出"栏是栏、内容是内容"
             .shadow(Depth.ElevBar, clip = false)
-            // 12-05：和卡片同一块"受光面"材质（顶亮底沉），栏不再是一整片平色
-            .background(Brush.verticalGradient(listOf(Depth.CardTop, Ink.Card)))
+            // V2 曜黑（12-23 拍板 B 稿）：栏体换玻璃（[Depth.BarTop]→[Depth.Bar]），滚动内容从栏底下透出
+            .background(Brush.verticalGradient(listOf(Depth.BarTop, Depth.Bar)))
             .windowInsetsPadding(WindowInsets.navigationBars),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {

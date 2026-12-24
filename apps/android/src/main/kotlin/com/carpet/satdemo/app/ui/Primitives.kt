@@ -317,13 +317,31 @@ fun InkCard(
         .cardEnter(enterIndex)
         .shadow(elev, shape)
         .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(top, bg)), shape)
-    // 强调卡那根描边：上端吃 [Depth.EdgeTop] 的高光、下端收回 Ink.Outline，顶光的轮廓才闭合
-    val edged = if (lvl === Level.Raised) {
-        box.border(1.dp, androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Depth.EdgeTop, Ink.Outline)), shape)
-    } else box
+    // V2 曜黑骨架（12-23 拍板 B 稿）：所有卡一律 1dp 细描边 —— 玻璃卡底在深页上明度差小，
+    // 描边负责"边缘断得开"；强调卡那根描边上端再吃 [Depth.EdgeTop] 的青高光
+    val edged = when (lvl) {
+        Level.Raised -> box.border(1.dp, androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Depth.EdgeTop, Ink.Outline)), shape)
+        Level.Group -> box
+        Level.Plain -> box.border(1.dp, Ink.Outline, shape)
+    }
     Box(
-        modifier = edged.then(if (lvl === Level.Group) Modifier else Modifier.padding(Grid.Pad)),
+        modifier = edged,
     ) {
+        // B 稿卡左缘那根强调竖条：2dp 青条全高贴左卡缘（画在 padding **外**、上下各缩 12dp
+        // 避开 18dp 圆角），全站卡片同一根。Group 背板不是卡，不立条
+        if (lvl !== Level.Group) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(vertical = 12.dp)
+                    .width(2.dp)
+                    .fillMaxHeight()
+                    .background(Depth.GlowBar, RoundedCornerShape(1.dp)),
+            )
+        }
+        Box(
+            modifier = Modifier.then(if (lvl === Level.Group) Modifier else Modifier.padding(Grid.Pad)),
+        ) {
         // 图标列在最左，内容整体右移：**每张卡的标题从同一条竖线起排**
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -358,6 +376,7 @@ fun InkCard(
                 // 挪到末尾之后图标和标题重新对齐，标注仍然逐卡挂着，一个字没少
                 if (mock) MockChip()
             }
+        }
         }
     }
 }

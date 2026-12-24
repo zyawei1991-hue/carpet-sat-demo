@@ -6,9 +6,9 @@
       留默认的深灰 (#303030) 会闪一下，和 Ink.Deep 明显是两个颜色。
     -->
     <style name="Theme.Carpet" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#0E1116</item>
-        <item name="android:statusBarColor">#0E1116</item>
-        <item name="android:navigationBarColor">#0E1116</item>
-        <item name="android:colorBackground">#0E1116</item>
+        <item name="android:windowBackground">#05070B</item>
+        <item name="android:statusBarColor">#05070B</item>
+        <item name="android:navigationBarColor">#05070B</item>
+        <item name="android:colorBackground">#05070B</item>
     </style>
 </resources>

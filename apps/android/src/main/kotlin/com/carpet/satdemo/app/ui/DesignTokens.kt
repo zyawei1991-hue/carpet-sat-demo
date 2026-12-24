@@ -36,31 +36,31 @@ import androidx.compose.ui.unit.sp
  * **明度阶梯 + 强调卡的一根描边**，语义仍然只靠颜色（§5.2 第 2 条没变：彩色只表达状态，不做装饰）。
  */
 object Ink {
-    /** 窗口底 */
-    val Deep = Color(0xFF080B10)
+    /** 窗口底（V2 曜黑：比 V1.10 再压深一档，让玻璃卡和发光有处着力） */
+    val Deep = Color(0xFF05070B)
 
     /** 分组背板：比窗口底略亮，专门用来"托"一组行，本身不当卡片读 */
-    val Sunk = Color(0xFF11161E)
+    val Sunk = Color(0xFF0A0F16)
 
-    /** 普通卡底。和页面拉开 1.33:1，这是"浮起来"的下限 */
-    val Card = Color(0xFF212834)
+    /** 普通卡底（V2 曜黑：带透明度的玻璃片，下层内容从卡底微微透出；对 Deep 1.26:1 过"浮起来"下限） */
+    val Card = Color(0xCC1A2230)
 
-    /** 强调卡底 / 输入框底。一屏只允许极少数块用到 */
-    val Raise = Color(0xFF2A3340)
+    /** 强调卡底 / 输入框底。一屏只允许极少数块用到（同玻璃档；对 Card 1.17:1） */
+    val Raise = Color(0xCC232E40)
 
     /** 轨道、进度槽、分隔线这类结构灰，不参与语义色 */
-    val Track = Color(0xFF364051)
+    val Track = Color(0xFF2A3648)
 
-    /** 描边。**只画在强调卡上**，普通卡不描边 —— 全屏都是框就等于没有层级 */
-    val Outline = Color(0xFF455468)
+    /** 描边（V2 曜黑：所有卡一律细描边，强调卡另加高光，见 [Depth.EdgeTop]） */
+    val Outline = Color(0xFF37455C)
 
-    val TextHigh = Color(0xFFF2F5F9)
+    val TextHigh = Color(0xFFF2F6FB)
 
     /** 次要文字、值的本色 */
-    val TextMid = Color(0xFFB3BFCE)
+    val TextMid = Color(0xFFA9B6C6)
 
-    /** 说明文字。在卡底和强调卡底上都必须过 4.5:1，上一版就是在这里失的职 */
-    val TextLow = Color(0xFF94A1B4)
+    /** 说明文字。在卡底和强调卡底上都必须过 4.5:1（V2 实算 Raise 上 4.65:1；B 稿 CSS 的 #5D6B7E 只有 3.2，过不了尺子，实装提亮一档） */
+    val TextLow = Color(0xFF8A98AB)
 
     /** 绿=正常 */
     val Ok = Color(0xFF3FB950)
@@ -68,11 +68,11 @@ object Ink {
     /** 黄=等待 */
     val Wait = Color(0xFFE3B341)
 
-    /** 红=SOS / 告警。只有真出事才允许用它；上一版 0xDA3633 在卡底上只有 3.75:1 */
+    /** 红=SOS / 告警。只有真出事才允许用它 */
     val Alert = Color(0xFFFF6B63)
 
-    /** 蓝=卫星链路，同时也是唯一的动作色（按钮、链接、选中） */
-    val Sat = Color(0xFF58A6FF)
+    /** 青=卫星链路，同时也是唯一的动作色（V2 曜黑：从卫星蓝 #58A6FF 换成电光青 #22D3EE，卡底上 9.2:1） */
+    val Sat = Color(0xFF22D3EE)
 
     /**
      * 语义色的"淡底"系数（徽标、图标座）。**统一走这一个数**，
@@ -96,23 +96,30 @@ object Ink {
  * 调用方（发光、染色投影）在自己的文件里写，别把规则带进这张表。
  */
 object Depth {
-    /** 普通卡底的渐变顶（压在 [Ink.Card] 上） */
-    val CardTop = Color(0xFF262F3C)
+    /** 普通卡底的渐变顶（压在 [Ink.Card] 上；V2 曜黑同玻璃档，只抬 4 级明度） */
+    val CardTop = Color(0xCC1E2939)
 
-    /** 强调卡底的渐变顶（压在 [Ink.Raise] 上，只抬 4 级 —— 再高 TextLow 就贴 AA 下限了） */
-    val RaiseTop = Color(0xFF2E3745)
+    /** 强调卡底的渐变顶（压在 [Ink.Raise] 上） */
+    val RaiseTop = Color(0xCC283349)
 
     /** 分组背板的渐变顶（压在 [Ink.Sunk] 上） */
-    val SunkTop = Color(0xFF161C26)
+    val SunkTop = Color(0xFF0F1622)
 
-    /** 强调卡描边的上端高光：顶光下读出一道光泽，下端仍收回到 [Ink.Outline]，不新增一档结构灰 */
-    val EdgeTop = Color(0xFF5A6B82)
+    /** 强调卡描边的上端高光（V2 曜黑：高光走青，与动作色同源） */
+    val EdgeTop = Color(0xFF3FC9E0)
+
+    /** 底栏玻璃（V2 曜黑：栏体半透明，滚动内容从底下透出） */
+    val Bar = Color(0xE60A0F16)
+    val BarTop = Color(0xEE0E1420)
+
+    /** 卡左缘那根强调竖条（B 稿骨架：2dp 青条立在卡左，全站卡片同一根） */
+    val GlowBar = Color(0x6622D3EE)
 
     /** 分档投影。深色底上影子本来就弱，这一档的作用是"边缘断得开"，不是写实光影。
      *  12-05 整体加了一档（2/8 → 3/12）：卡片圆角放大之后，原来的薄影撑不住新的厚度，
      *  强调卡和页面之间又糊回一层 */
     val ElevGroup = 0.dp
-    val ElevCard = 3.dp
+    val ElevCard = 6.dp
     val ElevRaised = 12.dp
     val ElevBar = 10.dp
     val ElevDial = 14.dp
@@ -162,9 +169,10 @@ object Grid {
  * 而 8dp 的 chip 在 24dp 的卡里读起来是"贴了块方角胶带"。
  */
 object Round {
-    val Card = 24.dp
-    val Hero = 32.dp
-    val Chip = 12.dp
+    /** V2 曜黑骨架：卡 18、强调卡 24（从 V1.10 的 24/32 收紧一档，玻璃片收得更利落） */
+    val Card = 18.dp
+    val Hero = 24.dp
+    val Chip = 14.dp
 
     /** 顶部状态条那种胶囊：圆角等于半个高，它才读得出是"一枚状态"而不是一块方格 */
     val Pill = 20.dp
@@ -206,11 +214,12 @@ object Type {
         color = Ink.TextHigh,
     )
 
-    /** 卡片标题。比正文大 3sp、重一档，扫读时第一个抓到的就是它 */
+    /** 卡片标题。比正文大 3sp、重一档，V2 曜黑加半格字距（标题是每屏最先被读到的字） */
     val Title = TextStyle(
         fontSize = 18.sp,
         lineHeight = 24.sp,
         fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.5.sp,
         color = Ink.TextHigh,
     )
     val Body = TextStyle(

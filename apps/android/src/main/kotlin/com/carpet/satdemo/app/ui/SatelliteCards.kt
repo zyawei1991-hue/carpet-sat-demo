@@ -354,8 +354,8 @@ fun SosDial(app: AppRuntime, modifier: Modifier = Modifier) {
                 )
                 .background(
                     androidx.compose.ui.graphics.Brush.verticalGradient(
-                        // 开通 = Alert 及其受光顶；未开通 = 卡底档，整颗置灰（owner 11-25 拍板）
-                        listOf(if (activated) Ink.Alert.copy(alpha = 0.72f) else Depth.CardTop, if (activated) Ink.Alert else Ink.Card),
+                        // 开通 = Alert 及其受光顶；未开通 = V2 玻璃底档（置灰语义不变，owner 11-25 拍板）
+                        listOf(if (activated) Ink.Alert.copy(alpha = 0.72f) else Depth.BarTop, if (activated) Ink.Alert else Depth.Bar),
                     ),
                     CircleShape,
                 )
