@@ -91,7 +91,9 @@ private fun Page(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(Grid.x4)) {
-                Text(title, style = Type.Hero)
+                // V2 曜黑页头细则（12-23 第二批）：标题加字距（B 稿曜黑页头的锚点样式），
+                // 只改这一处页头，Type.Hero 在别处（数据大字）不受影响
+                Text(title, style = Type.Hero.copy(letterSpacing = 2.sp))
                 Text(subtitle, style = Type.Caption)
             }
             if (title == "家人") PixelAvatar(UiEmotion.happy, diameter = 56.dp, live = false)
