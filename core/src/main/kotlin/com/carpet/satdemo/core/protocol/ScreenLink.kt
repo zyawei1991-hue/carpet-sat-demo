@@ -550,6 +550,13 @@ data class UiState(
      * 安全卡面（SOS/越界）一律写 0，不换装不换脸。
      */
     @SerialName("outfit") val outfit: Int? = null,
+    /**
+     * 场景识别 → 屏端换装入口 `muse_pixel_set_scene(int)` 的直连字段（12-24 owner 拍板立项，台账 reczz28kGMyWgdSe）。
+     * 与 [outfit] 同源同值：0 日常 / 1 车载 / 2 亲子 / 3 故事 / 4 英语；屏侧 on_state 一行接线，
+     * 值变化时才调 `muse_pixel_set_scene`，按屏侧自身 0–3 枚举口径收敛（第 4 套语义在设计稿侧写死）。
+     * 加性字段，null 或老固件忽略该键按 0 处理，不升契约版本；安全卡面（SOS/越界）强制 0。
+     */
+    @SerialName("scene") val scene: Int? = null,
 )
 
 @Serializable

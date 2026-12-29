@@ -165,6 +165,12 @@
               "minimum": 0,
               "maximum": 4,
               "description": "场景识别→小羊变装（台账 reczz28kGMyWgdSe）：0 日常/1 车载/2 亲子/3 故事/4 英语。加性字段，null 或老固件不认识该键按 0 处理，不升契约版本；SOS/越界安全卡面强制 0。屏侧只在值变化时调 muse_pixel_set_scene。"
+            },
+            "scene": {
+              "type": ["integer", "null"],
+              "minimum": 0,
+              "maximum": 4,
+              "description": "场景识别→屏端 muse_pixel_set_scene(int) 直连字段（12-24 拍板立项，台账 reczz28kGMyWgdSe）：与 outfit 同源同值 0 日常/1 车载/2 亲子/3 故事/4 英语，屏侧 on_state 一行接线、变化时才调，按屏侧 0–3 枚举口径收敛。加性字段，null 或老固件不认识该键按 0 处理，不升契约版本；SOS/越界安全卡面强制 0。"
             }
           }
         },
