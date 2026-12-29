@@ -227,6 +227,19 @@ class AppRuntime(
     val bleState: StateFlow<String> = _bleState
 
     /**
+     * 圆屏「待连接/不在场」提示每次打开 APP 只给一次（12-24 现场反馈 #1，台账 reczz28qzcsxQXg3）。
+     * 常驻内存不落 prefs：这次打开消费掉以后，切 Tab / 断线重连都不再反复弹；
+     * 下次冷启 AppRuntime 重建自动复位，恰好兑现「仅每次打开 APP 时提示」。
+     */
+    private val _screenOfflineHintConsumed = MutableStateFlow(false)
+    val screenOfflineHintConsumed: StateFlow<Boolean> = _screenOfflineHintConsumed
+
+    /** 用户点「知道了」或圆屏首次连上后调用；同一次打开内不可逆 */
+    fun consumeScreenOfflineHint() {
+        _screenOfflineHintConsumed.value = true
+    }
+
+    /**
      * 真表 BLE 探测器（只读，不碰 GT1005/圆屏那两条链路）。工程页「真表 BLE 探测」分组用：
      * 扫真表 → 枚举 GATT UUID → 老板回传 [WatchProbe.report]，SDK 到位后照此接入。
      * 默认不启动——只有工程页点了才扫，产品路径零变化。

@@ -1188,8 +1188,14 @@ private fun FullTurnRows(
     if (turns.isEmpty()) {
         Text("还没有逐轮原文 · 聊过之后这里才有", style = Type.Caption, color = Ink.TextLow)
     } else {
+        // 12-24 现场反馈 #24（台账 reczz28qzcsxQXg3）：原文一多「我的」页就一屏到底。
+        // 默认只沉最近 3 轮，更早的收在一条展开入口后面（与首页气泡「只看最近几句」同口径），
+        // 一条不删，用户想翻随时展开。
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        val folded = 3
+        val shown = if (expanded || turns.size <= folded) turns else turns.takeLast(folded)
         HairLine()
-        turns.forEach { t ->
+        shown.forEach { t ->
             val head = buildString {
                 append(t.dayKey).append(" · ").append(speakerLabel(t.speaker))
                 t.scene?.let { append(" · ").append(it) }
@@ -1203,6 +1209,12 @@ private fun FullTurnRows(
                 }
             }
             HairLine()
+        }
+        if (turns.size > folded) {
+            GhostAction(
+                if (expanded) "收起，只看最近 $folded 轮"
+                else "看更早的 ${turns.size - folded} 轮（共 ${turns.size} 轮）",
+            ) { expanded = !expanded }
         }
         Row(
             modifier = Modifier
