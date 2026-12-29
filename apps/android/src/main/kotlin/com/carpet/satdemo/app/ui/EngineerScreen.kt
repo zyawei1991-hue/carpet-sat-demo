@@ -325,6 +325,48 @@ fun EngineerScreen(app: AppRuntime, onBack: () -> Unit) {
             ) { Text("演一次固件升级（占住写锁）") }
         }
 
+        // 12-24 现场反馈 #9（台账 reczz28dbAZs86Vj）：owner「目前还是没有」弹窗/推送。
+        // 真告警要过四道闸（手机定位 / 守护 1Hz / 车内设备在线 / 布防 + 60s + 80m），
+        // 缺一环就静默。这里先把四道闸摊开，再用真 Note.Fire 回调验出口，分清「没触发」和「弹不出」。
+        InkGroup("断联提醒自检") {
+            val fix = runCatching { app.runtime.engine.currentFix }.getOrNull()
+            val inCarOnline = runCatching {
+                val kinds = setOf(
+                    com.carpet.satdemo.core.devices.DeviceKind.DisplayScreen,
+                    com.carpet.satdemo.core.devices.DeviceKind.ChildDevice,
+                    com.carpet.satdemo.core.devices.DeviceKind.Wearable,
+                    com.carpet.satdemo.core.devices.DeviceKind.Vehicle,
+                )
+                app.runtime.devices.current().any {
+                    it.kind in kinds && it.link is com.carpet.satdemo.core.devices.DeviceLink.Online
+                }
+            }.getOrDefault(false)
+            Text(
+                "定位 ${if (fix != null) "有" else "无"} · 守护 ${if (status.running) "在跑" else "停"} · " +
+                    "车内设备 ${if (inCarOnline) "在线" else "无"} · 通知权限 ${if (app.notificationsGranted) "已批" else "被拒"} · " +
+                    "布防 ${if (app.leaveBehindArmed()) "开" else "关"}",
+                style = Type.Caption,
+                color = if (fix != null && status.running && inCarOnline) Ink.Ok else Ink.Wait,
+            )
+            Text(
+                "真告警判据：布防时手机有定位、车内设备在线，断链满 60 秒且人已走出 80 米停车圈。",
+                style = Type.Caption,
+                color = Ink.TextLow,
+            )
+            EngButton("推一条自检告警（通知栏 + App 内红条）", Ink.Alert) {
+                app.selfTestLeaveBehindAlarm()
+            }
+            val selfAlarm by app.leaveBehindAlarm.collectAsState()
+            if (selfAlarm != null) {
+                Text(
+                    "自检告警已推：通知栏现在应有一条「遗留告警」；点「返回产品界面」看顶部红条。",
+                    style = Type.Caption,
+                    color = Ink.Alert,
+                )
+                EngButton("清掉自检告警", Ink.Track) { app.clearLeaveBehindAlarm() }
+            }
+        }
+
         InkGroup("对话链路自检") {
             // 这三颗键走的是真链路里同一段代码（入账 → 过文案闸 → 触发技能 → 镜像回屏），
             // 不是另写一遍好让页面上有东西可点。圆屏到货前先按一遍，能当场分清是链路的问题还是逻辑的问题

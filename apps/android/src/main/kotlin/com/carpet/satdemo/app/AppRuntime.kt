@@ -3831,6 +3831,24 @@ class AppRuntime(
         _leaveBehindAlarm.value = LeaveBehindAlarm(device, awayM, heldMs, System.currentTimeMillis())
     }
 
+    /**
+     * 工程页自检（12-24 现场反馈「目前还是没有弹窗/推送」，台账 reczz28dbAZs86Vj）：
+     * 现场真触发要同时满足「布防时手机有定位 + 车内设备在线 + 断链满 60 秒 + 人走出 80 米圈」，
+     * 缺一道闸就一声不响。这颗键**走真判定同一条 Note.Fire 回调**（通知栏 + App 内红条），
+     * 用来当场分清是「告警出口坏了」还是「前面四道闸没过」。只挂在工程页，产品路径零变化。
+     */
+    fun selfTestLeaveBehindAlarm() {
+        val t = runtime.leaveBehind.tracked.firstOrNull()
+            ?: LeaveBehindWatch.Tracked("desk-01", "自检圆屏")
+        runtime.onLeaveBehind(LeaveBehindWatch.Note.Fire(t, awayM = 120L, heldMs = 60_000L))
+    }
+
+    /** 撤掉自检告警（通知栏 + 红条一起收） */
+    fun clearLeaveBehindAlarm() {
+        _leaveBehindAlarm.value = null
+        LeaveBehindNotifier.clear(host)
+    }
+
     /** 通知权限有没有批。真值来自 [DemoGuardService] 同款 ContextCompat 判定；没批时开关旁要写明后果 */
     val notificationsGranted: Boolean
         get() = androidx.core.content.ContextCompat.checkSelfPermission(
