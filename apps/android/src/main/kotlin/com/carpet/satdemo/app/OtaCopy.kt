@@ -31,9 +31,19 @@ object OtaCopy {
     /** 受理失败 PAIRING_REQUIRED：点名屏侧卡（12-20 终版 BOOT 键口径） */
     const val PAIRING_REQUIRED = "要重新配对（圆屏弹出配对卡后短按开机键 BOOT）"
 
+    /** 12-29 批二④：屏回 confirm_required 时点名「按 BOOT 键确认升级」 */
+    const val CONFIRM_REQUIRED =
+        "请在圆屏上按开机键（BOOT）确认升级（旧版英文卡 Press the boot button，新版中文卡按 boot 键）"
+
+    /** 12-29 批二④：error_operation_in_progress 的显性文案，不再只写「圆屏正忙」 */
+    const val OPERATION_IN_PROGRESS = "圆屏正忙（另一个操作还在进行），稍后再点重试"
+
     /** 已发升级指令、等受理 —— 只说"等受理"，不说"屏已收到" */
     const val AWAITING_RECEIPT = "已发升级指令，等圆屏受理…"
 
     /** App 侧全部 OTA 用户可见文案（供红线/对齐断言遍历） */
-    val ALL = listOf(NEED_BUTTON_PRESS, HANDSHAKE_TIMEOUT, SESSION_RESET, PAIRING_REQUIRED, AWAITING_RECEIPT)
+    val ALL = listOf(
+        NEED_BUTTON_PRESS, HANDSHAKE_TIMEOUT, SESSION_RESET,
+        PAIRING_REQUIRED, CONFIRM_REQUIRED, OPERATION_IN_PROGRESS, AWAITING_RECEIPT,
+    )
 }

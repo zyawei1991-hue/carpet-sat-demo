@@ -78,6 +78,9 @@ object ScreenOtaBleProtocol {
                     .mapNotNull { k -> (obj[k] as? JsonPrimitive)?.content }
                     .firstOrNull { it.isNotBlank() && it != "null" }
             )
+            // 12-29 批二④：裸明文链路（未配对会话）回 confirm_required 也要认出来，
+            // 映射成 error_pairing_confirm_required → 界面提示「请在圆屏上按开机键（BOOT）确认升级」
+            "confirm_required" -> ScreenOtaBleReply.CommandError("error_pairing_confirm_required")
             "error_missing_url", "error_pairing_confirm_required",
             "error_encryption_required", "error_operation_in_progress",
             -> ScreenOtaBleReply.CommandError(token)
