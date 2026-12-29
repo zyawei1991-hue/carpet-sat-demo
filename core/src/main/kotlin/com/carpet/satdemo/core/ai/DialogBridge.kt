@@ -104,6 +104,13 @@ class DialogBridge(
      * [AiGateway.askWithTools]，复用 [AiGateway] 里同一套 dispatchTool 四红线循环。
      */
     private val toolWiring: ToolWiring? = null,
+    /**
+     * 「思考中」两沿的**同步**回调，给宿主驱动圆屏表情（台账 reczz28kGMyWhlSp）。
+     * 快回答（本机规则/技能/假源）里 true 和 false 可能在同一帧内发生，StateFlow
+     * 会合并掉 true —— 宿主只 collect thinking 就看不到任何一帧，现场「一闪而过」。
+     * 这条回调不受合并影响；默认空，不改变既有调用方行为。
+     */
+    private val onThinking: (Boolean) -> Unit = {},
 ) {
     private var turnSeq = 0
 
@@ -166,6 +173,7 @@ class DialogBridge(
         ) ?: return
         mirror(asked)
         _thinking.value = true
+        onThinking(true)
         val t0 = nowMs()
         trace?.requestSent(id)
         // 这一轮有没有早到句。onSentence 从模型读线程来、launch 回宿主作用域排队，
@@ -256,6 +264,7 @@ class DialogBridge(
                 else -> say(reply, via, id, to, speak = !(streamed || reply.answeredEarly))
             }
         } finally {
+            onThinking(false)
             _thinking.value = false
         }
     }

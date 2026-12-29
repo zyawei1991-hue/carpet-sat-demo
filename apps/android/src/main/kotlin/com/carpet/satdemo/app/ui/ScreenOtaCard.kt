@@ -60,8 +60,9 @@ fun ScreenOtaSection(
     val pairing by store.pairing.collectAsState()
     val bleHint by store.bleHint.collectAsState()
 
-    HairLine()
-    SectionHead("圆屏固件", "查版本、升级都在这；升级时圆屏会重启一次")
+    // 12-29 批二④：OTA 段已提为「我的」页首屏独立卡（MeTab），卡标题「圆屏固件升级」，
+    // 这里只留一句说明，不再重复 HairLine + SectionHead。
+    Text("查版本、升级都在这；升级时圆屏会重启一次", style = Type.Caption, color = Ink.TextLow)
     val (line, bad) = phaseLine(phase)
     Text(line, style = Type.Caption, color = if (bad) Ink.Sat else Ink.TextMid)
     pairingLine(pairing)?.let { Text(it, style = Type.Caption, color = Ink.TextHigh) }
@@ -95,12 +96,14 @@ private fun phaseLine(p: OtaPhase): Pair<String, Boolean> = when (p) {
     is OtaPhase.RolledBack -> "圆屏回滚了：现在是 ${p.current}（${p.tried} 没留住），可以重试" to true
     is OtaPhase.NeedsWifi -> "圆屏没有网络：先给圆屏连上 Wi-Fi，再点重试" to true
     is OtaPhase.Failed -> {
+        // 12-29 批二④：屏回 confirm_required 时给明确 BOOT 确认提示，不笼统说「要重新配对」；
+        // error_operation_in_progress 给可执行的「稍后重试」。detail 仍如实附在后面留证。
         val detail = p.detail?.let { "（$it）" } ?: ""
-        "没成：${reasonLine(p.reason)}$detail" to true
+        "没成：${reasonLine(p.reason, p.detail)}$detail" to true
     }
 }
 
-private fun reasonLine(r: OtaFailReason): String = when (r) {
+internal fun reasonLine(r: OtaFailReason, detail: String? = null): String = when (r) {
     OtaFailReason.MANIFEST_UNREACHABLE -> "查不到版本清单（网络不通或地址不对）"
     OtaFailReason.BAD_MANIFEST -> "版本清单不合法（字段缺或版本号看不懂）"
     OtaFailReason.SCREEN_OFFLINE -> "圆屏还没连上手机 —— 连上才查得到当前版本"
@@ -109,8 +112,10 @@ private fun reasonLine(r: OtaFailReason): String = when (r) {
     OtaFailReason.DOWNLOAD_TIMEOUT -> "圆屏下载超时（3 分钟没见重启）"
     OtaFailReason.VERIFY_WINDOW_EXPIRED -> "圆屏重启后 5 分钟内没验上版本"
     OtaFailReason.FW_UNREADABLE -> "圆屏报回来的固件版本号看不懂"
-    OtaFailReason.PAIRING_REQUIRED -> OtaCopy.PAIRING_REQUIRED
-    OtaFailReason.BUSY -> "圆屏正忙（另一个操作还在进行）"
+    OtaFailReason.PAIRING_REQUIRED ->
+        if (detail?.contains("confirm", ignoreCase = true) == true) OtaCopy.CONFIRM_REQUIRED
+        else OtaCopy.PAIRING_REQUIRED
+    OtaFailReason.BUSY -> OtaCopy.OPERATION_IN_PROGRESS
 }
 
 private fun pairingLine(p: ScreenOtaStore.PairingUi): String? = when (p) {

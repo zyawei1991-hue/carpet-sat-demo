@@ -1072,7 +1072,8 @@ class DemoRuntime(
         // 其余按场景识别的稳定结果。加性字段，老固件忽略未知键不黑屏。
         val sosBusy = snap.sos.level == SosLevel.armed || snap.sos.level == SosLevel.pending || snap.sos.level == SosLevel.sent
         val outfit = if (sosBusy || (snap.fence.active && !snap.fence.inside)) 0 else autoOutfit
-        val ui = UiState(card = d.card, emotion = mood, tzMin = screenTzMin, page = screenPage, outfit = outfit)
+        // state.ui.scene 与 outfit 同源：屏侧 muse_pixel_set_scene(int) 一行接线用，安全卡面同样强制 0
+        val ui = UiState(card = d.card, emotion = mood, tzMin = screenTzMin, page = screenPage, outfit = outfit, scene = outfit)
         engine.onUiChanged(ui)
         if (d.card != lastDecision?.card || d.why != lastDecision?.why) {
             log("屏画 ${d.card} · ${ui.emotion?.name}｜${d.why}")

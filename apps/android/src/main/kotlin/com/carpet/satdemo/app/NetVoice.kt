@@ -8,7 +8,9 @@ import android.media.MediaPlayer
 import com.carpet.satdemo.core.ai.AudioChunks
 import com.carpet.satdemo.core.ai.AzureSpeech
 import com.carpet.satdemo.core.ai.EdgeSpeech
+import com.carpet.satdemo.core.ai.EdgeSpeechPolicy
 import com.carpet.satdemo.core.ai.SynthLru
+import com.carpet.satdemo.core.ai.VoiceCatalog
 import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
@@ -26,8 +28,9 @@ import okhttp3.Request
  *
  * **第一选择是 Azure 的晓伊**（[AzureSpeech]，配了订阅 key 才参与）：走微软公开 REST 契约，
  * 不吃"Edge 接口改算法"那种险（D13 记的正路）。**第二选择是 Edge 的晓伊**（[EdgeSpeech]）：
- * 桌面彩排台一直是这个声音，它要 WebSocket + 时间令牌，比前两条脆，所以连带重试都没有 ——
- * 一次不通就退百度那条无 key 的 HTTP 口，再不通才退本机引擎。
+ * 桌面彩排台一直是这个声音，它要 WebSocket + 时间令牌，比百度脆 —— 单③加固后走
+ * [EdgeSpeechPolicy] 的节流 + 指数退避重试，只有 Edge 整轮都失败才退百度那条无 key 的
+ * HTTP 口（来源格如实写 baidu），再不通才退本机引擎。
  *
  * 两条路都只负责"有声音"，MP3 解码走 `MediaCodec`，解出来的 PCM 交给
  * [AudioChunks.toMono16k] 收成 16k 单声道 —— 和 WAV 那条路落到同一个形状，
@@ -59,37 +62,85 @@ internal object NetVoice {
     var lastSource: String? = null
         private set
 
-    /** §5.1-3：6 MB 够用一整晚 —— 固定提醒就那几句，重复命中撑死占零头 */
-    private val cache = SynthLru(6L * 1024 * 1024)
+    /**
+     * §5.1-3 + 单③缓存扩容评估（台账 reczz28r03bEWmMy）：24 MB 按字节 LRU。
+     *
+     * 原来 6 MB 只够固定提醒；长回复 10 句+ 逐句合成后，重复出现的固定句与短应答
+     * 命中率上升，扩到 24 MB（≈ 70~150 句常见 MP3）仍只占内存、不落盘，
+     * 不引入跨进程失效与旧 key 残留问题；超出照旧挤最久未用的那条。
+     */
+    private val cache = SynthLru(24L * 1024 * 1024)
+
+    /** 固定句预合成清单（主动播报/高频短应答），工程页可一键预热，不占启动时间 */
+    val fixedPhrases = listOf(
+        "好的，我记下了",
+        "我在呢，请说",
+        "稍等，我看一下",
+        "车况都正常，放心",
+        "电量快满了，该充电了",
+        "到了，我已经记下这次行程",
+    )
+
+    /** Edge 免费口的节流 + 指数退避策略；工程页可看实时统计 */
+    val edgePolicy = EdgeSpeechPolicy()
+
+    fun cacheStats(): Pair<Int, Long> = cache.size() to cache.totalBytes()
+
+    /** 工程页一键预热固定句（在当前线程按节流节拍逐句合成，失败不计入缓存） */
+    fun prewarmFixedPhrases(tone: VoiceTone = VoiceTone.Normal, voiceId: String = VoiceCatalog.DEFAULT_ID): Int {
+        var ok = 0
+        for (phrase in fixedPhrases) {
+            val key = cacheKey(phrase, tone, voiceId)
+            if (cache.get(key) != null) { ok++; continue }
+            val mp3 = synthesize(phrase, tone, VoiceCatalog.normalizeId(voiceId)) ?: continue
+            cache.put(key, SynthLru.Entry(mp3, lastSource ?: "-"))
+            ok++
+        }
+        return ok
+    }
 
     /**
      * 合成一句，拿回 MP3 字节（null = 三条路都不通）。
-     * 同一句 + 同一音色档只走一趟云端：冷却到点原样再来的主动播报从这里开始不再重打。
-     * 不做重试：答句晚了三秒比晚六秒更糟，失败就换下一条。
+     * 同一句 + 同一音色档 + 同一音色只走一趟云端：冷却到点原样再来的主动播报从这里开始不再重打。
+     * 重试交给 [EdgeSpeechPolicy] 的节流+指数退避，本层不再叠加重试。
+     *
+     * 单④：缓存键带上所选音色 id（换音色不串缓存）。
      */
-    fun fetch(text: String, tone: VoiceTone): ByteArray? {
+    fun fetch(text: String, tone: VoiceTone, voiceId: String = VoiceCatalog.DEFAULT_ID): ByteArray? {
         val body = text.trim().take(MAX_CHARS)
         if (body.isEmpty()) return null
-        val key = "$body|${tone.rate}|${tone.pitch}"
+        val id = VoiceCatalog.normalizeId(voiceId)
+        val key = cacheKey(body, tone, id)
         cache.get(key)?.let { hit ->
             // 报"哪条路给的"时带上·缓存：日志里这一格不许冒充这现打了一趟
             lastSource = "${hit.source}·缓存"
             return hit.bytes
         }
-        val mp3 = synthesize(body, tone) ?: return null
+        val mp3 = synthesize(body, tone, id) ?: return null
         cache.put(key, SynthLru.Entry(mp3, lastSource ?: "-"))
         return mp3
     }
 
+    private fun cacheKey(text: String, tone: VoiceTone, voiceId: String): String =
+        "$text|${tone.rate}|${tone.pitch}|$voiceId"
+
     /**
      * 真打一趟云端。Azure（D13 的正路，配了 key 才参与）排在 Edge 前面：同一个晓伊，
      * 但走的是微软公开契约，不吃"接口改算法"那种整条翻车的险。
+     *
+     * 单④回落链：Azure 固定只有晓伊那一档，所以**只有所选音色=晓伊时**它才参与；
+     * Edge 用同一个所选音色名对应；百度无音色参数，保持末位且来源格如实写 baidu；
+     * 全不通才返回 null 让上层退本机引擎。
+     *
+     * Edge 现在走 [EdgeSpeechPolicy]：最小间隔节流 + 最多 4 趟指数退避，撞到 429
+     * 自适应拉大间隔。
      */
-    private fun synthesize(body: String, tone: VoiceTone): ByteArray? {
+    private fun synthesize(body: String, tone: VoiceTone, voiceId: String): ByteArray? {
         val ratePercent = Math.round((tone.rate - 1f) * 100f)
         val pitchHz = Math.round(XIAOYI_BASE_HZ * (tone.pitch - 1.0)).toInt()
 
-        if (AzureSpeech.configured) {
+        val isDefaultVoice = voiceId == VoiceCatalog.DEFAULT_ID
+        if (AzureSpeech.configured && isDefaultVoice) {
             lastSource = "azure"
             val azure = try {
                 AzureSpeech.synthesize(text = body, ratePercent = ratePercent, pitchHz = pitchHz)
@@ -100,14 +151,21 @@ internal object NetVoice {
         }
 
         lastSource = "edge"
-        val edge = try {
-            EdgeSpeech.synthesize(
-                text = body,
-                ratePercent = ratePercent,
-                pitchHz = pitchHz,
-            )
-        } catch (e: Exception) {
-            null
+        val edge = edgePolicy.run { _ ->
+            var reason: String? = null
+            val bytes = try {
+                EdgeSpeech.synthesize(
+                    text = body,
+                    voice = voiceId,
+                    ratePercent = ratePercent,
+                    pitchHz = pitchHz,
+                    onFailureReason = { reason = it },
+                )
+            } catch (e: Exception) {
+                reason = e.message ?: e.javaClass.simpleName
+                null
+            }
+            EdgeSpeechPolicy.Attempt(bytes, edgePolicy.isRateLimit(reason))
         }
         if (edge != null) return edge
 

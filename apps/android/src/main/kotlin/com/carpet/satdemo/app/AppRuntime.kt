@@ -230,6 +230,19 @@ class AppRuntime(
     val bleState: StateFlow<String> = _bleState
 
     /**
+     * 圆屏「待连接/不在场」提示每次打开 APP 只给一次（12-24 现场反馈 #1，台账 reczz28qzcsxQXg3）。
+     * 常驻内存不落 prefs：这次打开消费掉以后，切 Tab / 断线重连都不再反复弹；
+     * 下次冷启 AppRuntime 重建自动复位，恰好兑现「仅每次打开 APP 时提示」。
+     */
+    private val _screenOfflineHintConsumed = MutableStateFlow(false)
+    val screenOfflineHintConsumed: StateFlow<Boolean> = _screenOfflineHintConsumed
+
+    /** 用户点「知道了」或圆屏首次连上后调用；同一次打开内不可逆 */
+    fun consumeScreenOfflineHint() {
+        _screenOfflineHintConsumed.value = true
+    }
+
+    /**
      * 真表 BLE 探测器（只读，不碰 GT1005/圆屏那两条链路）。工程页「真表 BLE 探测」分组用：
      * 扫真表 → 枚举 GATT UUID → 老板回传 [WatchProbe.report]，SDK 到位后照此接入。
      * 默认不启动——只有工程页点了才扫，产品路径零变化。
@@ -2702,6 +2715,7 @@ class AppRuntime(
         initialEngine = prefs.getString(KEY_VOICE_ENGINE, null),
         initialTone = VoiceTone.of(prefs.getString(KEY_VOICE_TONE, null)),
         initialFace = prefs.getString(KEY_VOICE_FACE, null),
+        initialVoiceId = com.carpet.satdemo.core.ai.VoiceCatalog.normalizeId(prefs.getString(KEY_VOICE_ID, null)),
         // 发声落点同样要跨进程活着：只回灌界面、不回灌语音层的话，重启后界面写着「这台手机」，
         // 路由却按默认「圆屏」走 —— 手机一声不出，用户只会说"设了手机发声还是没声"
         initialDevice = savedAnswerDevice(),
@@ -2830,6 +2844,16 @@ class AppRuntime(
     private var fullTurnSink: ((com.carpet.satdemo.core.ai.Turn) -> Unit)? = null
 
     /**
+     * P0「思考中」表情两沿驱动（台账 reczz28kGMyWhlSp）：走 [DialogBridge.onThinking] 同步回调，
+     * 而不是 collect `dialog.thinking` —— 快回答下 true/false 同帧发生会被 StateFlow 合并掉。
+     * 答句文本落地到圆屏开口之间还有 TTS 合成，所以 false 之后只延长**屏上表情**最少 900ms；
+     * 不动 dialog.thinking 忙时静默取消闸（否则驻留期内的追问会被吞），新轮开始就取消旧收尾定时器。
+     */
+    private var thinkingHoldJob: Job? = null
+    private var thinkingSinceMs = 0L
+    private var thinkingInFlight = false
+
+    /**
      * 对话的唯一一条接线：入账 → 该不该触发技能 → 答 → 回镜给圆屏。
      * 逻辑本体在 `core/ai/DialogBridge`（那边才有真单测，彩排台和手机跑的也才是同一份），
      * 这里只填三个口子：事实表、往屏发一帧、宿主自己的协程作用域。
@@ -2882,6 +2906,21 @@ class AppRuntime(
         // B 方案生产接线：开关每次现读；当前只接非流式工具路径（stream 默认 false）。
         // 流式聚合那趟（7309eb5）作为后续开关项，owner 要时再翻 stream() 即可，core 无需再改。
         toolWiring = ToolWiring(enabled = { _toolsEnabled.value }),
+        onThinking = { on ->
+            thinkingHoldJob?.cancel()
+            thinkingInFlight = on
+            if (on) {
+                thinkingSinceMs = System.currentTimeMillis()
+                if (runtime.setThinking(true)) runtime.pushState()
+            } else {
+                val remain = THINKING_HOLD_MS - (System.currentTimeMillis() - thinkingSinceMs)
+                thinkingHoldJob = scope.launch {
+                    if (remain > 0) delay(remain)
+                    // 收尾前确认：期间若已开启新一轮思考，stale timer 不许把新脸关掉
+                    if (!thinkingInFlight && runtime.setThinking(false)) runtime.pushState()
+                }
+            }
+        },
     )
 
     /** 唯一的那份对话时间线。圆屏和手机都只是它的两个入口 */
@@ -3204,19 +3243,6 @@ class AppRuntime(
     val aiThinking: StateFlow<Boolean> get() = dialog.thinking
 
     /**
-     * P0「思考中」表情上屏（台账 reczz28kGMyWhlSp）：手机气泡早就有了，
-     * 圆屏没人喂 —— 这里把 thinking 状态转给 [DemoRuntime.setThinking]，
-     * 变化两沿都立刻 pushState（不等 1Hz）：开=屏立刻换 THINKING 脸，关=立刻回原来的脸。
-     */
-    init {
-        scope.launch {
-            dialog.thinking.collect { on ->
-                if (runtime.setThinking(on)) runtime.pushState()
-            }
-        }
-    }
-
-    /**
      * 上一次真模型没答上来的具体原因（404 / 超时 / 密钥…）。
      * 「未接模型」只是状态，车主还得知道下一步是改地址还是换网络，所以这一句要原样摆到界面上。
      */
@@ -3319,6 +3345,25 @@ class AppRuntime(
     /** 当前音色档。可爱女声不是换模型，是同一句合成成什么音高语速 */
     private val _voiceTone = MutableStateFlow(VoiceTone.of(prefs.getString(KEY_VOICE_TONE, null)))
     val voiceTone: StateFlow<VoiceTone> = _voiceTone
+
+    /**
+     * 单④ TTS 音色选择：从 [com.carpet.satdemo.core.ai.VoiceCatalog] 里选一档，
+     * 默认晓伊；选择落 prefs 跨进程活着，播报与缓存键都带它（换音色不串缓存）。
+     */
+    private val _voiceId = MutableStateFlow(
+        com.carpet.satdemo.core.ai.VoiceCatalog.normalizeId(prefs.getString(KEY_VOICE_ID, null)),
+    )
+    val voiceId: StateFlow<String> = _voiceId
+    val voiceCatalog: List<com.carpet.satdemo.core.ai.ProviderVoice>
+        get() = com.carpet.satdemo.core.ai.VoiceCatalog.all
+
+    fun setVoiceId(id: String) {
+        val normalized = com.carpet.satdemo.core.ai.VoiceCatalog.normalizeId(id)
+        _voiceId.value = normalized
+        prefs.edit().putString(KEY_VOICE_ID, normalized).apply()
+        voice.setVoiceId(normalized)
+        runtime.log("答句音色 → ${com.carpet.satdemo.core.ai.VoiceCatalog.byId(normalized).display}")
+    }
 
     /** 手机起头那一轮由哪个设备发声（owner 2026-11-11 拍的规矩）。默认圆屏，落盘 */
     private val _answerDevice = MutableStateFlow(savedAnswerDevice())
@@ -4061,6 +4106,24 @@ class AppRuntime(
         _leaveBehindAlarm.value = LeaveBehindAlarm(device, awayM, heldMs, System.currentTimeMillis())
     }
 
+    /**
+     * 工程页自检（12-24 现场反馈「目前还是没有弹窗/推送」，台账 reczz28dbAZs86Vj）：
+     * 现场真触发要同时满足「布防时手机有定位 + 车内设备在线 + 断链满 60 秒 + 人走出 80 米圈」，
+     * 缺一道闸就一声不响。这颗键**走真判定同一条 Note.Fire 回调**（通知栏 + App 内红条），
+     * 用来当场分清是「告警出口坏了」还是「前面四道闸没过」。只挂在工程页，产品路径零变化。
+     */
+    fun selfTestLeaveBehindAlarm() {
+        val t = runtime.leaveBehind.tracked.firstOrNull()
+            ?: LeaveBehindWatch.Tracked("desk-01", "自检圆屏")
+        runtime.onLeaveBehind(LeaveBehindWatch.Note.Fire(t, awayM = 120L, heldMs = 60_000L))
+    }
+
+    /** 撤掉自检告警（通知栏 + 红条一起收） */
+    fun clearLeaveBehindAlarm() {
+        _leaveBehindAlarm.value = null
+        LeaveBehindNotifier.clear(host)
+    }
+
     /** 通知权限有没有批。真值来自 [DemoGuardService] 同款 ContextCompat 判定；没批时开关旁要写明后果 */
     val notificationsGranted: Boolean
         get() = androidx.core.content.ContextCompat.checkSelfPermission(
@@ -4302,6 +4365,8 @@ class AppRuntime(
     }
 
     companion object {
+        /** P0 思考中表情最短驻留（台账 reczz28kGMyWhlSp）：给屏端至少 0.9s 画出 THINKING 脸 */
+        private const val THINKING_HOLD_MS = 900L
         /** 假模块的"永远在过境窗口内"。真机的窗口由星历算，不靠这个数 */
         private const val ALWAYS_VISIBLE = Long.MAX_VALUE / 4
         private const val KEY_VENDOR_EPH = "vendor_eph"
@@ -4341,6 +4406,7 @@ class AppRuntime(
         private const val KEY_VOICE_ENGINE = "voice_engine"
         private const val KEY_VOICE_TONE = "voice_tone"
         private const val KEY_VOICE_FACE = "voice_face"
+        private const val KEY_VOICE_ID = "voice_id"
         private const val KEY_ANSWER_DEVICE = "answer_device"
         private const val KEY_SCREEN_VOLUME = "screen_volume"
         private const val KEY_PET_NAME = "pet_name"

@@ -465,7 +465,7 @@ internal fun VoiceSettingsBlock(vm: HomeViewModel, s: AssistantUiState) {
             "答句声音",
             when (s.source) {
                 "azure" -> "晓伊 · 手机和圆屏同一个声音"
-                "edge" -> "晓伊 · 手机和圆屏同一个声音"
+                "edge" -> "${com.carpet.satdemo.core.ai.VoiceCatalog.byId(s.voiceId).display.substringBefore("（")} · 手机和圆屏同一个声音"
                 "baidu" -> "备用网络声音（晓伊没连上时用）"
                 else -> s.engine ?: "手机自带语音"
             },
@@ -479,6 +479,18 @@ internal fun VoiceSettingsBlock(vm: HomeViewModel, s: AssistantUiState) {
                 style = Type.Caption,
                 color = Ink.TextLow,
             )
+        }
+        // 单④ TTS 音色选择：Edge 中文音色目录（≥6 档），选中即生效；试听沿用下面那颗「试听一句」，
+        // 试听读的就是当前选中的音色（NetVoice/PCM 都带所选 voice id，换音色不串缓存）
+        Text("音色（网络播报用）", style = Type.Caption, color = Ink.TextLow)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+            verticalArrangement = Arrangement.spacedBy(Grid.x8),
+        ) {
+            s.voiceCatalog.forEach { v ->
+                Chip(v.display, selected = v.voiceId == s.voiceId) { vm.setVoiceId(v.voiceId) }
+            }
         }
         Text("语气", style = Type.Caption, color = Ink.TextLow)
         FlowRow(

@@ -391,6 +391,18 @@ fun MeTab(
     val ready = s as? MeUiState.Ready ?: return
     Page("我的", "设备 · 订阅 · 隐私", modifier = modifier) {
         RenderCard("device.manager", scope)
+        // 12-29 批二④ OTA 入口显性化（台账 reczz28lHlsXPJqM）：原来藏在「我的设备」配对表单
+        // 下面、还要翻过「配对怎么做」折叠，owner 反馈「APP 上好像还没看到过 OTA 的交互」。
+        // 提到「我的」页首屏独立卡：查版本 / 升级 / 重试一眼可见；进度仍只给阶段不编百分比。
+        InkCard(icon = MIcons.terminal) {
+            CardTitle("圆屏固件升级", trailing = "查版本 · 升级 · 重试")
+            ScreenOtaSection(
+                store = app.screenOta,
+                onCheck = { app.screenOtaCheck() },
+                onUpgrade = { app.screenOtaUpgrade() },
+                onRetry = { app.screenOtaRetry() },
+            )
+        }
         InkCard(icon = MIcons.task) {
             CardTitle("运行与服务")
             val guardHaptic = rememberConfirmHaptic()

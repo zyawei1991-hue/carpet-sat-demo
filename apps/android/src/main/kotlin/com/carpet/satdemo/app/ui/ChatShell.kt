@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -140,10 +141,21 @@ fun ChatShell(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = 
             }
 
             // ── 离线/异常提示条（任务书 §8：完全离线 → 顶部提示，云场景灰点那档一并念） ──
+            // 12-24 现场反馈 #1（台账 reczz28qzcsxQXg3）：圆屏「待连接」提示降频为每次打开 APP 只提示一次。
+            // 顶栏那枚「不在场」状态字照常留着（那是事实，不是弹窗），只把这一行主动提示收成一次性。
+            val offlineHintConsumed by app.screenOfflineHintConsumed.collectAsState()
+            LaunchedEffect(online, offlineHintConsumed) {
+                if (online && !offlineHintConsumed) app.consumeScreenOfflineHint()
+            }
             if (!a.endpoint.configured) {
                 StripLine("离线 · 仅本地能力可用（模型端点没配齐）", Tone.Wait)
-            } else if (!online) {
-                StripLine(if (status.serverError != null) "圆屏服务没起来：重启 App 再试" else "$called 不在场 · 对话照常，它的话会在连上后补上", Tone.Neutral)
+            } else if (!online && !offlineHintConsumed) {
+                StripLine(
+                    if (status.serverError != null) "圆屏服务没起来：重启 App 再试"
+                    else "$called 不在场 · 对话照常，它的话会在连上后补上",
+                    Tone.Neutral,
+                    onDismiss = { app.consumeScreenOfflineHint() },
+                )
             }
 
             // ── 紧急词硬切的红横幅（任务书 §6：结束回原模式） ──
@@ -449,15 +461,25 @@ internal fun DividerLine(text: String) {
 
 /** 顶部那一条状态说明（离线/不在场）。一条一行，不出卡 —— 对话页不摆卡片阵 */
 @Composable
-private fun StripLine(text: String, tone: Tone) {
-    Text(
-        text,
-        style = Type.Caption,
-        color = tone.color,
+private fun StripLine(text: String, tone: Tone, onDismiss: (() -> Unit)? = null) {
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(Ink.Sunk, RoundedCornerShape(Round.Chip))
-            .padding(horizontal = Grid.x12, vertical = Grid.x4)
-            .announceChange(),
-    )
+            .padding(horizontal = Grid.x12, vertical = Grid.x4),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, style = Type.Caption, color = tone.color, modifier = Modifier.weight(1f).announceChange())
+        if (onDismiss != null) {
+            Text(
+                "知道了",
+                style = Type.Caption,
+                color = Ink.TextLow,
+                modifier = Modifier
+                    .clickable { onDismiss() }
+                    .defaultMinSize(minHeight = 32.dp)
+                    .padding(horizontal = Grid.x4),
+            )
+        }
+    }
 }

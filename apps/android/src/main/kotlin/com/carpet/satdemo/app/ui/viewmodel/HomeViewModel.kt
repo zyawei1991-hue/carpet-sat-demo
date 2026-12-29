@@ -73,6 +73,8 @@ data class AssistantUiState(
     val engines: List<VoiceEngine> = emptyList(),
     val engineChoice: String? = null,
     val tone: VoiceTone = VoiceTone.Normal,
+    val voiceId: String = com.carpet.satdemo.core.ai.VoiceCatalog.DEFAULT_ID,
+    val voiceCatalog: List<com.carpet.satdemo.core.ai.ProviderVoice> = com.carpet.satdemo.core.ai.VoiceCatalog.all,
     val answerDevice: ScreenVoice.ScreenDevice = ScreenVoice.ScreenDevice.screen,
     val screenVolume: Int = ScreenVoice.DEFAULT_SCREEN_VOLUME,
     val faces: List<VoiceFace> = emptyList(),
@@ -98,6 +100,7 @@ class HomeViewModel(private val app: AppRuntime) : ViewModel() {
     private data class DialogPart(val chat: List<Turn>, val thinking: Boolean, val error: String?, val probing: Boolean)
     private data class VoiceCore(
         val engine: String?, val source: String?, val engines: List<VoiceEngine>, val choice: String?, val tone: VoiceTone,
+        val voiceId: String,
     )
     private data class VoiceFacePart(
         val device: ScreenVoice.ScreenDevice, val faces: List<VoiceFace>, val choice: String?,
@@ -109,8 +112,13 @@ class HomeViewModel(private val app: AppRuntime) : ViewModel() {
     private val assistantFlow = combine(
         combine(app.chat, app.aiThinking, app.aiError, app.aiProbing) { c, t, e, p -> DialogPart(c, t, e, p) },
         combine(app.aiEndpoint, app.aiGranted) { ep, g -> ep to g },
-        combine(app.voiceEngine, app.voiceSource, app.voiceEngines, app.voiceChoice, app.voiceTone) { e, s, es, c, t ->
-            VoiceCore(e, s, es, c, t)
+        // 单④ 音色选择挂进来后超过 5 条流，内层先收拢成三对再并（同 VoiceFacePart 手法）
+        combine(
+            combine(app.voiceEngine, app.voiceSource, app.voiceEngines) { e, s, es -> Triple(e, s, es) },
+            combine(app.voiceChoice, app.voiceTone) { c, t -> c to t },
+            app.voiceId,
+        ) { a, ct, vid ->
+            VoiceCore(a.first, a.second, a.third, ct.first, ct.second, vid)
         },
         // screenVolume 挂进来凑六条流超了 combine 的上限，内层先收拢成对再并（见 VoiceCore 同款手法）
         combine(
@@ -134,6 +142,8 @@ class HomeViewModel(private val app: AppRuntime) : ViewModel() {
             engines = vc.engines,
             engineChoice = vc.choice,
             tone = vc.tone,
+            voiceId = vc.voiceId,
+            voiceCatalog = app.voiceCatalog,
             answerDevice = vf.device,
             screenVolume = vf.screenVolume,
             faces = vf.faces,
@@ -222,6 +232,8 @@ class HomeViewModel(private val app: AppRuntime) : ViewModel() {
     fun skillTitle(id: String?): String? = id?.let { app.skillTitle(it) }
 
     fun setTone(tone: VoiceTone) = app.setVoiceTone(tone)
+
+    fun setVoiceId(id: String) = app.setVoiceId(id)
 
     fun setEngine(id: String?) = app.setVoiceEngine(id)
 
