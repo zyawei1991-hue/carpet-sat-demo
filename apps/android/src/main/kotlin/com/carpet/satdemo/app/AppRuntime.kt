@@ -2460,6 +2460,7 @@ class AppRuntime(
         initialEngine = prefs.getString(KEY_VOICE_ENGINE, null),
         initialTone = VoiceTone.of(prefs.getString(KEY_VOICE_TONE, null)),
         initialFace = prefs.getString(KEY_VOICE_FACE, null),
+        initialVoiceId = com.carpet.satdemo.core.ai.VoiceCatalog.normalizeId(prefs.getString(KEY_VOICE_ID, null)),
         // 发声落点同样要跨进程活着：只回灌界面、不回灌语音层的话，重启后界面写着「这台手机」，
         // 路由却按默认「圆屏」走 —— 手机一声不出，用户只会说"设了手机发声还是没声"
         initialDevice = savedAnswerDevice(),
@@ -3089,6 +3090,25 @@ class AppRuntime(
     /** 当前音色档。可爱女声不是换模型，是同一句合成成什么音高语速 */
     private val _voiceTone = MutableStateFlow(VoiceTone.of(prefs.getString(KEY_VOICE_TONE, null)))
     val voiceTone: StateFlow<VoiceTone> = _voiceTone
+
+    /**
+     * 单④ TTS 音色选择：从 [com.carpet.satdemo.core.ai.VoiceCatalog] 里选一档，
+     * 默认晓伊；选择落 prefs 跨进程活着，播报与缓存键都带它（换音色不串缓存）。
+     */
+    private val _voiceId = MutableStateFlow(
+        com.carpet.satdemo.core.ai.VoiceCatalog.normalizeId(prefs.getString(KEY_VOICE_ID, null)),
+    )
+    val voiceId: StateFlow<String> = _voiceId
+    val voiceCatalog: List<com.carpet.satdemo.core.ai.ProviderVoice>
+        get() = com.carpet.satdemo.core.ai.VoiceCatalog.all
+
+    fun setVoiceId(id: String) {
+        val normalized = com.carpet.satdemo.core.ai.VoiceCatalog.normalizeId(id)
+        _voiceId.value = normalized
+        prefs.edit().putString(KEY_VOICE_ID, normalized).apply()
+        voice.setVoiceId(normalized)
+        runtime.log("答句音色 → ${com.carpet.satdemo.core.ai.VoiceCatalog.byId(normalized).display}")
+    }
 
     /** 手机起头那一轮由哪个设备发声（owner 2026-11-11 拍的规矩）。默认圆屏，落盘 */
     private val _answerDevice = MutableStateFlow(savedAnswerDevice())
@@ -4131,6 +4151,7 @@ class AppRuntime(
         private const val KEY_VOICE_ENGINE = "voice_engine"
         private const val KEY_VOICE_TONE = "voice_tone"
         private const val KEY_VOICE_FACE = "voice_face"
+        private const val KEY_VOICE_ID = "voice_id"
         private const val KEY_ANSWER_DEVICE = "answer_device"
         private const val KEY_SCREEN_VOLUME = "screen_volume"
         private const val KEY_PET_NAME = "pet_name"

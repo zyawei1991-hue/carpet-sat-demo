@@ -47,6 +47,7 @@ object EdgeSpeech {
      * @param ratePercent 语速百分比，如 +10 / -8，0 为原速
      * @param pitchHz 音高偏移（赫兹），0 为原音
      * @param timeoutMs 从发起到收完音频的总时限
+     * @param onFailureReason 失败时把关闭码/原因或异常文本交出去，供 [EdgeSpeechPolicy] 识别限流
      */
     fun synthesize(
         text: String,
@@ -54,12 +55,14 @@ object EdgeSpeech {
         ratePercent: Int = 0,
         pitchHz: Int = 0,
         timeoutMs: Long = 12_000,
+        onFailureReason: ((String?) -> Unit)? = null,
     ): ByteArray? {
         val body = text.trim()
         if (body.isEmpty()) return null
 
         val audio = ByteArrayOutputStream()
         val done = CountDownLatch(1)
+        var closeReason: String? = null
 
         val uri = URI(
             "wss://$HOST$PATH?TrustedClientToken=${EdgeToken.TRUSTED_CLIENT_TOKEN}" +
@@ -91,10 +94,12 @@ object EdgeSpeech {
             }
 
             override fun onClose(code: Int, reason: String?, remote: Boolean) {
+                closeReason = "close=$code reason=$reason"
                 done.countDown()
             }
 
             override fun onError(ex: Exception) {
+                closeReason = ex.message ?: ex.javaClass.simpleName
                 done.countDown()
             }
         }
@@ -107,11 +112,23 @@ object EdgeSpeech {
         client.setConnectionLostTimeout(0)
 
         return try {
-            if (!client.connectBlocking(6, TimeUnit.SECONDS)) return null
+            if (!client.connectBlocking(6, TimeUnit.SECONDS)) {
+                onFailureReason?.invoke("connect-timeout")
+                return null
+            }
             // 超时就算失败，不退半句：截断的答句比"这句没念"更难解释，而兜底那条能给完整一句
-            if (!done.await(timeoutMs, TimeUnit.MILLISECONDS)) return null
-            audio.toByteArray().takeIf { it.size > 1024 }
+            if (!done.await(timeoutMs, TimeUnit.MILLISECONDS)) {
+                onFailureReason?.invoke("audio-timeout")
+                return null
+            }
+            val bytes = audio.toByteArray()
+            if (bytes.size <= 1024) {
+                onFailureReason?.invoke(closeReason ?: "empty-audio(${bytes.size}B)")
+                return null
+            }
+            bytes
         } catch (e: Exception) {
+            onFailureReason?.invoke(e.message ?: e.javaClass.simpleName)
             null
         } finally {
             // 不用 closeBlocking：服务端万一不回关闭帧，它会无限期等下去，而这条线程还要念下一句

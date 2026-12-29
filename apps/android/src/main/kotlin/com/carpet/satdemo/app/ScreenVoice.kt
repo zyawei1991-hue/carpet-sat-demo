@@ -75,6 +75,7 @@ class ScreenVoice(
     initialFace: String? = null,
     initialDevice: ScreenDevice = ScreenDevice.screen,
     initialScreenVolume: Int = DEFAULT_SCREEN_VOLUME,
+    initialVoiceId: String = com.carpet.satdemo.core.ai.VoiceCatalog.DEFAULT_ID,
 ) {
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "screen-voice").apply { isDaemon = true }
@@ -101,6 +102,18 @@ class ScreenVoice(
 
     private val _tone = MutableStateFlow(initialTone)
     val tone: StateFlow<VoiceTone> = _tone
+
+    /**
+     * 单④ TTS 音色选择：当前选中的 Edge 音色 id（默认晓伊）。
+     * 播报与合成缓存键都带它；换音色不串缓存，也不需要重启 App。
+     */
+    private val _voiceId = MutableStateFlow(
+        com.carpet.satdemo.core.ai.VoiceCatalog.normalizeId(initialVoiceId),
+    )
+    val voiceId: StateFlow<String> = _voiceId
+    fun setVoiceId(id: String) {
+        _voiceId.value = com.carpet.satdemo.core.ai.VoiceCatalog.normalizeId(id)
+    }
 
     /** 手机起头那一轮由哪个设备发声（owner 2026-11-11 拍的规矩）。默认圆屏 */
     private val _screenDevice = MutableStateFlow(initialDevice)
@@ -528,7 +541,7 @@ class ScreenVoice(
      * 这条不依赖任何本地语音包，只要有网。
      */
     private fun playNet(text: String): Boolean {
-        val mp3 = NetVoice.fetch(text, _tone.value) ?: return false
+        val mp3 = NetVoice.fetch(text, _tone.value, _voiceId.value) ?: return false
         val player = NetVoice.playerFor(mp3) ?: return false
         stopPhonePlayer()
         // 试听不排队，也就没有"等上一句放完"的闩：安一个已落下的闩，让 [phoneDone] 不为空。
@@ -817,10 +830,10 @@ class ScreenVoice(
                 "phoneVolume=${musicVolume()}"
         )
 
-        // 云端合成。失败重试一次：Edge/免费口对连发限流是常态，故事这种十来句连着的链路
-        // 最吃亏 —— 原来第一句失败就整轮停，现场就是"讲两句就停"
-        var mp3 = NetVoice.fetch(text, _tone.value)
-        if (mp3 == null) mp3 = NetVoice.fetch(text, _tone.value)
+        // 云端合成。重试与节流已下沉到 NetVoice 的 EdgeSpeechPolicy（单③）：
+        // 最小间隔 + 最多 4 趟指数退避，撞限流自适应拉大间隔，本层不再叠加重试，
+        // 免得把 10 句+ 长回复的间隔撑爆；synthesizeAndSend 的逐句循环保证整轮不因一句停。
+        val mp3 = NetVoice.fetch(text, _tone.value, _voiceId.value)
         if (mp3 != null) {
             // 合成要一两秒，这期间屏可能已经起轮录音了：代次一变这句就作废
             if (gen != speechGen.get()) {
@@ -866,7 +879,7 @@ class ScreenVoice(
                 return result.bytes
             }
         } else {
-            log("屏幕语音：云端合成两趟都没成（${NetVoice.lastSource ?: "-"}），这句退本机引擎")
+            log("屏幕语音：云端合成（含 Edge 退避重试）没成（${NetVoice.lastSource ?: "-"}），这句退本机引擎")
         }
 
         // 网络不通，退本机引擎

@@ -414,6 +414,33 @@ fun EngineerScreen(app: AppRuntime, onBack: () -> Unit) {
             EngButton("在手机上试听一句（不经过圆屏）", Ink.Track) { app.previewVoice() }
         }
 
+        // 单③ Edge 限流兜底加固（台账 reczz28r03bEWmMy）：把来源格、节流窗口、退避次数、
+        // 缓存占用摊开，现场长回复 10 句+ 一眼能核「是不是全 edge/缓存、有没有跌百度或本机」
+        InkGroup("Edge 语音稳态自检") {
+            val src by app.voiceSource.collectAsState()
+            val st = com.carpet.satdemo.app.NetVoice.edgePolicy.stats()
+            val cache = com.carpet.satdemo.app.NetVoice.cacheStats()
+            Text(
+                "最近来源：${src ?: "-"} · 节流窗口 ${st.gapMs}ms · 请求 ${st.requests} / 重试 ${st.retries} / 429 ${st.rateLimitHits}",
+                style = Type.Caption, color = Ink.TextMid,
+            )
+            Text(
+                "合成缓存 ${cache.first} 条 / ${cache.second / 1024} KB · 失败 ${st.failures} · " +
+                    "节流等待 ${st.throttleWaitsMs / 1000}s / 退避等待 ${st.backoffWaitsMs / 1000}s",
+                style = Type.Caption, color = Ink.TextLow,
+            )
+            Text(
+                "长回复判据：逐句来源应全为 edge 或 edge·缓存；出现 baidu=限流跌备用，" +
+                    "出现 system=跌本机引擎。百度为无 key 公开备用口，来源格如实标注。",
+                style = Type.Caption, color = if (src?.startsWith("baidu") == true) Ink.Wait else Ink.TextLow,
+            )
+            EngButton("预合成固定句（${com.carpet.satdemo.app.NetVoice.fixedPhrases.size} 句，验缓存命中）", Ink.Track) {
+                Thread {
+                    runCatching { com.carpet.satdemo.app.NetVoice.prewarmFixedPhrases() }
+                }.apply { isDaemon = true }.start()
+            }
+        }
+
         InkGroup("日志与目录") {
             EngRow("工程模式日志窗", flags.passthrough) { app.setFlag(flags.copy(passthrough = it)) }
             Text("组件目录", style = Type.Body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
