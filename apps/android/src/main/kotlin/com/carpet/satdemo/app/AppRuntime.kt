@@ -2575,6 +2575,16 @@ class AppRuntime(
     private var fullTurnSink: ((com.carpet.satdemo.core.ai.Turn) -> Unit)? = null
 
     /**
+     * P0「思考中」表情两沿驱动（台账 reczz28kGMyWhlSp）：走 [DialogBridge.onThinking] 同步回调，
+     * 而不是 collect `dialog.thinking` —— 快回答下 true/false 同帧发生会被 StateFlow 合并掉。
+     * 答句文本落地到圆屏开口之间还有 TTS 合成，所以 false 之后只延长**屏上表情**最少 900ms；
+     * 不动 dialog.thinking 忙时静默取消闸（否则驻留期内的追问会被吞），新轮开始就取消旧收尾定时器。
+     */
+    private var thinkingHoldJob: Job? = null
+    private var thinkingSinceMs = 0L
+    private var thinkingInFlight = false
+
+    /**
      * 对话的唯一一条接线：入账 → 该不该触发技能 → 答 → 回镜给圆屏。
      * 逻辑本体在 `core/ai/DialogBridge`（那边才有真单测，彩排台和手机跑的也才是同一份），
      * 这里只填三个口子：事实表、往屏发一帧、宿主自己的协程作用域。
@@ -2627,6 +2637,21 @@ class AppRuntime(
         // B 方案生产接线：开关每次现读；当前只接非流式工具路径（stream 默认 false）。
         // 流式聚合那趟（7309eb5）作为后续开关项，owner 要时再翻 stream() 即可，core 无需再改。
         toolWiring = ToolWiring(enabled = { _toolsEnabled.value }),
+        onThinking = { on ->
+            thinkingHoldJob?.cancel()
+            thinkingInFlight = on
+            if (on) {
+                thinkingSinceMs = System.currentTimeMillis()
+                if (runtime.setThinking(true)) runtime.pushState()
+            } else {
+                val remain = THINKING_HOLD_MS - (System.currentTimeMillis() - thinkingSinceMs)
+                thinkingHoldJob = scope.launch {
+                    if (remain > 0) delay(remain)
+                    // 收尾前确认：期间若已开启新一轮思考，stale timer 不许把新脸关掉
+                    if (!thinkingInFlight && runtime.setThinking(false)) runtime.pushState()
+                }
+            }
+        },
     )
 
     /** 唯一的那份对话时间线。圆屏和手机都只是它的两个入口 */
@@ -2947,19 +2972,6 @@ class AppRuntime(
 
     /** 发出去的那句还在等回答。首屏那条占位气泡靠它，不然按了发送屏幕不动 */
     val aiThinking: StateFlow<Boolean> get() = dialog.thinking
-
-    /**
-     * P0「思考中」表情上屏（台账 reczz28kGMyWhlSp）：手机气泡早就有了，
-     * 圆屏没人喂 —— 这里把 thinking 状态转给 [DemoRuntime.setThinking]，
-     * 变化两沿都立刻 pushState（不等 1Hz）：开=屏立刻换 THINKING 脸，关=立刻回原来的脸。
-     */
-    init {
-        scope.launch {
-            dialog.thinking.collect { on ->
-                if (runtime.setThinking(on)) runtime.pushState()
-            }
-        }
-    }
 
     /**
      * 上一次真模型没答上来的具体原因（404 / 超时 / 密钥…）。
@@ -4047,6 +4059,8 @@ class AppRuntime(
     }
 
     companion object {
+        /** P0 思考中表情最短驻留（台账 reczz28kGMyWhlSp）：给屏端至少 0.9s 画出 THINKING 脸 */
+        private const val THINKING_HOLD_MS = 900L
         /** 假模块的"永远在过境窗口内"。真机的窗口由星历算，不靠这个数 */
         private const val ALWAYS_VISIBLE = Long.MAX_VALUE / 4
         private const val KEY_VENDOR_EPH = "vendor_eph"
