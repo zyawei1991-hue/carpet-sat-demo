@@ -261,22 +261,18 @@ internal fun TravelDrawer(
                 )
                 // —— 图例（v1 §一.3：提示层收进抽屉底部）——
                 Spacer(Modifier.height(Grid.x4))
+                val steps = ready?.route?.steps?.size ?: 0
+                val hasCar = dk.parkLat != null && dk.parkLng != null
+                val hasStart = endpoints?.start != null
+                val hasDest = endpoints?.dest != null || ready != null
+                // C 档：实现口径只进 logcat，产品界面只留「图上画了什么」
+                android.util.Log.d("DigivitaMap", mapLayerNote(steps, hasCar, hasStart, hasDest))
                 Text(
-                    mapLayerNote(
-                        routeSteps = ready?.route?.steps?.size ?: 0,
-                        hasCar = dk.parkLat != null && dk.parkLng != null,
-                        hasStart = endpoints?.start != null,
-                        hasDest = endpoints?.dest != null || ready != null,
-                    ),
+                    mapLayerNoteUi(steps, hasCar, hasStart, hasDest),
                     style = Type.Mono,
                     color = Ink.TextMid,
                 )
                 readoutLine?.let { Text(it, style = Type.Caption, color = Ink.TextLow) }
-                Text(
-                    "图例：C 车 · S 起点 · D 终点 · M 手机（配色与地图卡同一套）",
-                    style = Type.Mono,
-                    color = Ink.TextLow,
-                )
             }
         }
     }

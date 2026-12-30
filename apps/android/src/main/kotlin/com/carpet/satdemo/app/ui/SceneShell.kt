@@ -129,7 +129,17 @@ fun SceneActions(actions: List<String>, app: AppRuntime) {
     val sceneNow by app.scene.collectAsState()
     val vehicleScene = sceneNow == Scene.Vehicle
     InkCard(icon = MIcons.action) {
-        CardTitle("常用操作", trailing = if (digitalKeyReady) "解锁已接合作方" else "解锁待配置")
+        CardTitle(
+            "常用操作",
+            trailing = if (digitalKeyReady) "解锁已接合作方" else "解锁待配置",
+            trailingIcon = {
+                HelpTip(
+                    "常用操作",
+                    "「寻车」念记过的车位；「报一下车况」念整车状态（示意数据）；解锁/锁门在「数字钥匙」卡。" +
+                        "远程熄火已按范围收敛下线，现在只留车辆信息、围栏报警、解锁/锁门。",
+                )
+            },
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(Grid.x8),
@@ -159,13 +169,6 @@ fun SceneActions(actions: List<String>, app: AppRuntime) {
                     Text(a, style = Type.Body, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-        }
-        if (vehicleScene) {
-            Text(
-                "「寻车」念记过的车位；「报一下车况」念整车状态（示意数据）；解锁/锁门在「数字钥匙」卡。",
-                style = Type.Caption,
-                color = Ink.TextLow,
-            )
         }
     }
 }

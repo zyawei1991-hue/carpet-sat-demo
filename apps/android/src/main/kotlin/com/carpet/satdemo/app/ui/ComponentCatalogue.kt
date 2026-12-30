@@ -38,7 +38,7 @@ import com.carpet.satdemo.app.AppRuntime
 fun ComponentCatalogue(app: AppRuntime, status: com.carpet.satdemo.core.runtime.DemoRuntime.Status) {
     val scope = remember(status) { CardScope(app, status) }
 
-    SectionHead("卡片注册表", "共 ${Cards.registry.all.size} 张 · 按 CardGroup 分组 · 能力缺的照画并标注")
+    SectionHead("卡片注册表", null)
     CardGroup.entries.forEach { g ->
         val cards = Cards.registry.all.filter { it.group == g }
         if (cards.isEmpty()) return@forEach
@@ -104,7 +104,6 @@ private fun PrimitivesGallery() {
 
     InkCard(Modifier.fillMaxWidth()) {
         Text("InkCard 三档：Plain / Raised / Group", style = Type.Title)
-        Text("普通卡不描边，强调卡才描；Group 用来托一组行", style = Type.Caption, color = Ink.TextLow)
         Gap(8)
         InkCard(Modifier.fillMaxWidth(), level = Level.Plain) { ValueRow("Plain（默认档）", "和页面拉开 1.33:1") }
         Gap(8)

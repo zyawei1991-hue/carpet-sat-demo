@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -137,7 +138,12 @@ class MaintCardRenderTest {
         compose.onNodeWithText("这些提醒是按什么算的").performClick()
         compose.waitForIdle()
         // 不 assert 这一句，这张图就可能是一张"折叠区根本没展开"的图，而看上去像测过了
+        // 12-30 B 档迁移：口径说明收进右上角问号浮窗，点开才出现
+        compose.onNodeWithContentDescription("什么是这些提醒是按什么算的").performClick()
+        compose.waitForIdle()
         compose.onNode(hasText("保养间隔和标准胎压还没拿到手册", substring = true)).assertExists()
+        compose.onNodeWithText("知道了").performClick()
+        compose.waitForIdle()
         shoot("maint-384-font130")
         app.release()
     }
@@ -166,8 +172,12 @@ class MaintCardRenderTest {
         val app = mount()
         compose.onNodeWithText("我填的读数").performScrollTo().performClick()
         compose.waitForIdle()
-        // 那句"不给填"的话得真的在屏上，不是注释里说说
+        // 那句"不给填"的话得真的在浮窗里，不是注释里说说（12-30 B 档迁移）
+        compose.onNodeWithContentDescription("什么是我填的读数").performClick()
+        compose.waitForIdle()
         compose.onNode(hasText("剩余续航不给手填", substring = true)).assertExists()
+        compose.onNodeWithText("知道了").performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("满箱").performClick()
         compose.waitForIdle()
         compose.onNode(hasText("满箱 · 你填的")).assertExists()

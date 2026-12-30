@@ -157,15 +157,23 @@ fun DigitalKeyCard(s: CardScope) {
                 dk.issue != null -> "自检未过"
                 else -> "已接入"
             },
+            trailingIcon = {
+                HelpTip(
+                    "数字钥匙",
+                    listOf(
+                        dkAccessLine(configured, dk.probing),
+                        DK_SOURCE_NOTE,
+                        "云端里程是区间值、油量没有油箱容量标定，所以不换算进「整车状态」那一张卡。",
+                        "解锁/锁门是车辆真动作：先发指令、只有车辆回执才算执行，不通会自动换另一套写法再试一次。" +
+                            "合作方没统一写法，哪套通了它自己记住；卡上会留下发出的写法、合作方 code 和回包原文。",
+                    ).joinToString("\n\n"),
+                )
+            },
         )
-        Text(dkAccessLine(configured, dk.probing), style = Type.Caption, color = Ink.TextLow)
         if (!configured) {
-            // 评审 #4（1.29.55）：配置从哪来、凭证为什么在这里，这类"旁观者说明"收进问号浮窗，
-            // 不再常驻两行占卡 —— 想知道的人点一下才看，不知道的人少读两行
-            Row(horizontalArrangement = Arrangement.spacedBy(Grid.x4), verticalAlignment = Alignment.CenterVertically) {
-                Text("还没接入：需要一份合作方配置", style = Type.Caption, color = Ink.TextMid)
-                HelpTip("配置文件从哪来", DK_SOURCE_NOTE)
-            }
+            // 评审 #4（1.29.55）：配置从哪来、凭证为什么在这里，这类"旁观者说明"全收进卡头问号浮窗，
+            // 卡面只留"下一步该怎么办"这一句（A 档常驻）
+            Text("还没接入：需要一份合作方配置", style = Type.Caption, color = Ink.TextMid)
         } else {
             Text("凭证来源：" + s.app.digitalKeySourceLabel(), style = Type.Caption, color = Ink.TextMid)
         }
@@ -213,7 +221,6 @@ fun DigitalKeyCard(s: CardScope) {
                     // 整句红字在这套深色底上和别的红一起变成噪声，改回"一点红 + 正常字色"（同 BlockError 那条纪律）
                     BlockError("自检未完成：$it")
                 }
-                CollapsableNote("为什么不换算进整车状态", "云端里程是区间值、油量没有油箱容量标定，所以不换算进「整车状态」那一张卡。")
             }
         }
         // —— 寻车段（评审 #5，1.29.55：寻车并入数字钥匙卡）——
@@ -246,14 +253,8 @@ fun DigitalKeyCard(s: CardScope) {
                 Text(it, style = Type.Caption, color = Ink.TextLow)
             }
             // 该动手的下一步留在明面上（这句承担的就是"下一步该干什么"），
-            // 写法为什么有两个这种工程口径收进说明里，不占第一屏
+            // 写法为什么有两个这种工程口径已收进卡头问号浮窗，不占第一屏
             Text("要先在「我的」放开「不可逆动作」，再点第二次才发送。", style = Type.Caption, color = Ink.TextLow)
-            CollapsableNote(
-                "开门怎样才算执行了",
-                "是车辆真动作：先发指令、只有车辆回执才算执行，不通会自动换另一套写法再试一次。" +
-                    "解锁/锁门的写法合作方都没统一，哪套通了它自己记住；" +
-                    "卡上会留下发出的写法、合作方 code 和回包原文。",
-            )
         }
     }
 }
@@ -274,22 +275,18 @@ private fun ParkingSection(s: CardScope, cloudParkAddress: String?) {
     var noteDraftOpen by rememberSaveable { mutableStateOf(false) }
     var noteDraft by rememberSaveable { mutableStateOf("") }
 
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8), verticalAlignment = Alignment.CenterVertically) {
-            Icon(MIcons.parking, contentDescription = null, tint = Ink.TextMid, modifier = Modifier.size(18.dp))
-            Text("寻车", style = Type.Title)
-            HelpTip("车位是怎么记的", "标记的是**手机此刻的定位**（车机定位还没接），所以在车位上、站在车边点它才准。备注帮你记住车位号，坐标只能指到大约百米。")
-        }
-        Text(if (spot != null) "重标一次" else "标记当前手机定位", style = Type.Caption, color = Ink.Sat,
-            modifier = Modifier
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { noteDraft = spotNote ?: ""; noteDraftOpen = true }
-                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                .padding(horizontal = Grid.x4),
-        )
-    }
+    CardTitle(
+        "寻车",
+        icon = MIcons.parking,
+        trailing = if (spot != null) "重标一次" else "标记当前手机定位",
+        trailingAction = { noteDraft = spotNote ?: ""; noteDraftOpen = true },
+        trailingIcon = {
+            HelpTip(
+                "车位是怎么记的",
+                "标记的是**手机此刻的定位**（车机定位还没接），所以在车位上、站在车边点它才准。备注帮你记住车位号，坐标只能指到大约百米。",
+            )
+        },
+    )
     val spotV = spot
     if (spotV != null) {
         ValueRow("车位", spotV.describe())

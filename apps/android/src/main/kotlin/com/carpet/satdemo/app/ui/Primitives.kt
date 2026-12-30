@@ -69,7 +69,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -799,6 +802,76 @@ fun Chip(label: String, selected: Boolean, modifier: Modifier = Modifier, onClic
     }
 }
 
+/**
+ * 页面主分段切换条（12-30 owner 拍板「按 A」：台账 reczz28kGMyWeO2d / reczz28raJcpsXCD）。
+ *
+ * 和 [Chip] 分开：筛选 chip 是"选一档"，分段条是"这一页现在看哪一段"，两者同形就把主次抹平了。
+ * 三段等宽、总高 48dp、[Ink.Sunk] 容器底 + 1dp [Ink.Track] 分界；选中态三重编码 =
+ * [Ink.Sat] 实底 + [Type.Body] 加粗 + 底部 3dp [Ink.TextHigh] 指示条，未选中 [Ink.TextMid] 常规字重。
+ * 整段可点并带 Role.Tab / selected 语义，选中下标由调用方 rememberSaveable 持有（转屏不丢）。
+ */
+@Composable
+fun SectionTabBar(
+    items: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(Round.Chip)
+    val reduce = LocalReduceMotion.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(shape)
+            .background(Ink.Sunk, shape),
+    ) {
+        items.forEachIndexed { i, label ->
+            val isSelected = i == selectedIndex
+            val src = remember(i) { MutableInteractionSource() }
+            val fill by animateColorAsState(
+                if (isSelected) Ink.Sat else Color.Transparent,
+                Motion.colorSpec(reduce),
+                label = "sectionTabFill",
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .pressScale(src, reduce)
+                    .clickable(interactionSource = src, indication = null, onClick = { onSelect(i) })
+                    .semantics { role = Role.Tab; selected = isSelected }
+                    .background(fill)
+                    .pressRipple(src),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        label,
+                        style = Type.Body.copy(
+                            color = if (isSelected) Ink.Deep else Ink.TextMid,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Box(
+                        Modifier
+                            .size(width = 24.dp, height = 3.dp)
+                            .background(if (isSelected) Ink.TextHigh else Color.Transparent, RoundedCornerShape(2.dp)),
+                    )
+                }
+            }
+            if (i < items.lastIndex) {
+                Box(Modifier.width(1.dp).fillMaxHeight().background(Ink.Track))
+            }
+        }
+    }
+}
+
 /** 一排芯片里的一枚：写什么、现在选没选、按下去干什么 */
 class ChipSpec(val label: String, val selected: Boolean, val onSelect: () -> Unit)
 
@@ -939,12 +1012,11 @@ fun MockChip() {
 @Composable
 fun HelpTip(title: String, body: String) {
     var open by rememberSaveable { mutableStateOf(false) }
-    val src = remember { MutableInteractionSource() }
-    IconButton(onClick = { open = true }, modifier = Modifier.size(28.dp)) {
+    IconButton(onClick = { open = true }, modifier = Modifier.size(48.dp)) {
         Icon(
             MIcons.help,            contentDescription = "什么是$title",
-            tint = Ink.TextLow,
-            modifier = Modifier.size(18.dp),
+            tint = Ink.TextMid,
+            modifier = Modifier.size(20.dp),
         )
     }
     if (open) {
@@ -1028,6 +1100,8 @@ fun CardTitle(
     icon: ImageVector? = null,
     tone: Tone = Tone.Neutral,
     trailingLive: Boolean = false,
+    /** 12-30 HelpTip 统一挂槽：问号浮窗一律走这里，不再在标题行外另起 Row */
+    trailingIcon: (@Composable () -> Unit)? = null,
 ) {
     val src = remember { MutableInteractionSource() }
     val reduce = LocalReduceMotion.current
@@ -1050,26 +1124,34 @@ fun CardTitle(
             }
             Text(text, style = Type.Title)
         }
-        trailing?.let { t ->
-            // 同一个槽位里，"状态"和"能按的动作"必须长得不一样：
-            // 之前"记一次车位"和"熄火停车"都是灰字，用户只能靠试才知道哪个能按。
-            // 动作那一只 clickable 写在 padding 外面，撑出来的空白也算触摸区（48dp 下限）
-            if (trailingAction == null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8), verticalAlignment = Alignment.CenterVertically) {
-                    // 那颗呼吸点只替"这一行是活的"作证，文案本身仍然把状态说全 ——
-                    // 关掉动画的机器上它不出现，那句话也就不会失去含义
-                    if (trailingLive) LiveDot()
-                    Text(t, style = Type.Caption, color = Ink.TextLow)
-                }
-            } else Box(
-                modifier = Modifier
-                    .pressScale(src, reduce)
-                    .clickable(interactionSource = src, indication = null, onClick = trailingAction)
-                    .pressRipple(src)
-                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-                contentAlignment = Alignment.Center,
+        if (trailing != null || trailingIcon != null) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Grid.x4),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(t, style = Type.Caption, color = Ink.Sat, modifier = Modifier.padding(horizontal = Grid.x4))
+                trailing?.let { t ->
+                    // 同一个槽位里，"状态"和"能按的动作"必须长得不一样：
+                    // 之前"记一次车位"和"熄火停车"都是灰字，用户只能靠试才知道哪个能按。
+                    // 动作那一只 clickable 写在 padding 外面，撑出来的空白也算触摸区（48dp 下限）
+                    if (trailingAction == null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(Grid.x8), verticalAlignment = Alignment.CenterVertically) {
+                            // 那颗呼吸点只替"这一行是活的"作证，文案本身仍然把状态说全 ——
+                            // 关掉动画的机器上它不出现，那句话也就不会失去含义
+                            if (trailingLive) LiveDot()
+                            Text(t, style = Type.Caption, color = Ink.TextLow)
+                        }
+                    } else Box(
+                        modifier = Modifier
+                            .pressScale(src, reduce)
+                            .clickable(interactionSource = src, indication = null, onClick = trailingAction)
+                            .pressRipple(src)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(t, style = Type.Caption, color = Ink.Sat, modifier = Modifier.padding(horizontal = Grid.x4))
+                    }
+                }
+                trailingIcon?.invoke()
             }
         }
     }

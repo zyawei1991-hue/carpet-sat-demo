@@ -451,13 +451,11 @@ private fun ScheduleRow(item: ScheduledSend, onCancel: () -> Unit, onRetry: () -
 /**
  * 「它」卡齿轮里那一段：声音、语气、发声设备 —— 都是"它怎么说话"的调理，一个块。
  * 原来散在对话卡底部的这堆设置按"它"的口径归拢：左上先说谁在念，再说在哪念，
- * 最后换一个声音（换引擎/换人是现场调理的活，点开才出现）。
+ * 音色由上面的「音色（网络播报用）」一行统一管；旧「换一个声音」入口 12-30 已清死代码。
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VoiceSettingsBlock(vm: HomeViewModel, s: AssistantUiState) {
-    val reduce = LocalReduceMotion.current
-    var voiceAdvanced by rememberSaveable { mutableStateOf(false) }
     var volumeNote by rememberSaveable { mutableStateOf<String?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(Grid.x8)) {
         // 车主只关心两件事：谁在念、在哪念。三档声音差别很大，但不需要名词解释谁是谁
@@ -538,49 +536,6 @@ internal fun VoiceSettingsBlock(vm: HomeViewModel, s: AssistantUiState) {
         }
         GhostAction(if (s.previewing) "正在念…" else "试听一句") {
             if (!s.previewing) vm.previewVoice()
-        }
-        // 换一个声音入口（owner 12-11 拍板：不做音色切换，入口隐藏即可，代码保留不删）。
-        // voiceAdvanced 整段切换 UI 原样留着，方向定了把这行注释解开即可
-        // GhostAction(if (voiceAdvanced) "收起换声音" else "换一个声音") { voiceAdvanced = !voiceAdvanced }
-        AnimatedVisibility(
-            visible = voiceAdvanced,
-            enter = Motion.expandIn(reduce),
-            exit = Motion.expandOut(reduce),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(Grid.x8)) {
-                if (s.engines.size > 1) {
-                    Text("手机里的语音引擎", style = Type.Caption, color = Ink.TextLow)
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Grid.x8),
-                        verticalArrangement = Arrangement.spacedBy(Grid.x8),
-                    ) {
-                        s.engines.forEach { e ->
-                            Chip(e.label, selected = e.id == s.engineChoice) { vm.setEngine(e.id) }
-                        }
-                        Chip("系统默认", selected = s.engineChoice == null) { vm.setEngine(null) }
-                    }
-                } else {
-                    Text(
-                        "手机上只找到 ${s.engines.firstOrNull()?.label ?: "一个语音"}；想换声音可装华为或讯飞语音",
-                        style = Type.Caption,
-                        color = Ink.TextLow,
-                    )
-                }
-                if (s.faces.size > 1) {
-                    Text("这个引擎里的其他声音", style = Type.Caption, color = Ink.TextLow)
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Grid.x8),
-                        verticalArrangement = Arrangement.spacedBy(Grid.x8),
-                    ) {
-                        s.faces.take(8).forEach { f ->
-                            Chip(f.label, selected = f.name == s.faceChoice) { vm.setFace(f.name) }
-                        }
-                        Chip("默认", selected = s.faceChoice == null) { vm.setFace(null) }
-                    }
-                }
-            }
         }
         GhostAction("看它现在能做什么") { vm.openSkills() }
     }
@@ -996,20 +951,49 @@ private fun SatPhotoStatus(app: AppRuntime, line: Turn) {
         System.currentTimeMillis() - (r?.tsMs ?: 0L) < PAGE_WAIT_MS -> Ink.TextLow
         else -> Ink.Wait
     }
+    val now = System.currentTimeMillis()
+    // C 档：流水实现口径只进 logcat / 工程页只读回执，产品界面只留「发出去 / 没发出去」一句话
+    android.util.Log.d(
+        "DigivitaPhoto",
+        "turnId=${line.turnId} channel=${photoCellChannel(r)} page=${photoCellPage(r, st.screenPage, now, called)}",
+    )
     Column(modifier = Modifier.testTag("bubble-photo-status"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
-            photoCellChannel(r),
+            photoCellChannelUi(r),
             style = Type.Caption,
             color = if (r?.outcome == PhotoOutcome.pushed) Ink.TextMid else Ink.Wait,
             modifier = Modifier.announceChange(),
         )
-        Text(
-            photoCellPage(r, st.screenPage, System.currentTimeMillis(), called),
-            style = Type.Caption,
-            color = pageTone,
-            modifier = Modifier.announceChange(),
-        )
+        val pageUi = photoCellPageUi(r, st.screenPage, now, called)
+        if (pageUi.isNotBlank()) {
+            Text(
+                pageUi,
+                style = Type.Caption,
+                color = pageTone,
+                modifier = Modifier.announceChange(),
+            )
+        }
     }
+}
+
+/** 产品界面的第一格：只给事实与下一步，不写「写进通道 / 帧 / 不 ack」这些实现口径 */
+internal fun photoCellChannelUi(r: PhotoReport?): String = when {
+    r == null -> "这条没追到"
+    r.outcome == PhotoOutcome.pushed -> "已发出去"
+    r.outcome == PhotoOutcome.notWritten -> "没发出去：去相册卡「重推最近这几张」"
+    r.outcome == PhotoOutcome.notConnected -> "圆屏没连上，没发出去"
+    r.outcome == PhotoOutcome.firmwareTooOld -> "圆屏版本太旧，去「我的 · 工程模式」核对"
+    r.outcome == PhotoOutcome.tooBig -> "这张太大，换一张本地拍的"
+    r.outcome == PhotoOutcome.unreadable -> "这张读不出来，换一张本地的"
+    else -> "没发出去：${r.detail ?: "原因未知"}"
+}
+
+/** 产品界面的第二格：只说屏上有没有看到，`photoCellPage` 的联调口径留 logcat / 工程回执 */
+internal fun photoCellPageUi(r: PhotoReport?, page: ScreenPage?, nowMs: Long, called: String): String = when {
+    r == null || r.outcome != PhotoOutcome.pushed -> ""
+    page == ScreenPage.photo -> "$called 正在看这张"
+    nowMs - r.tsMs < PAGE_WAIT_MS -> "等 $called 切页中"
+    else -> "$called 没报相册页"
 }
 
 /**

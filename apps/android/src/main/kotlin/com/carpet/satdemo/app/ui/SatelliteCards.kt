@@ -698,15 +698,18 @@ fun FenceCard(s: CardScope) {
     val d = f?.distM
     val breached = f != null && f.active && !f.inside
     InkCard(icon = MIcons.fence, tone = if (breached) Tone.Alert else Tone.Neutral) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            CardTitle("电子围栏", trailing = f?.name ?: "未命名")
-            HelpTip(
-                "电子围栏",
-                "在圆屏的亲子页上画一块范围，车一出范围就用卫星通知你。" +
-                    "围栏的范围和开关在圆屏上设，手机这一侧看状态、收通知；" +
-                    "围栏通知走的是卫星通道，不走手机流量。",
-            )
-        }
+        CardTitle(
+            "电子围栏",
+            trailing = f?.name ?: "未命名",
+            trailingIcon = {
+                HelpTip(
+                    "电子围栏",
+                    "在圆屏的亲子页上画一块范围，车一出范围就用卫星通知你。" +
+                        "围栏的范围和开关在圆屏上设，手机这一侧看状态、收通知；" +
+                        "围栏通知走的是卫星通道，不走手机流量。",
+                )
+            },
+        )
         if (f == null || !f.active) {
             // 引导分两步：第一步去哪设，第二步设完这里会出现什么 —— 现场演示照着这两句就能走通
             Text("围栏还没开。", style = Type.Body)

@@ -128,14 +128,16 @@ fun VehicleTab(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier =
         // 现在输入框直接放进来，问完当场出答案，对话记录仍是那一份（`TurnScene` 同源）；
         // "到对话页问、按顾问口吻答"这些旁观者视角的说明收进右上角问号浮窗，卡面上不再常驻
         InkCard(icon = MIcons.voice, tone = Tone.Sat) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                CardTitle("问车的事")
-                HelpTip(
-                    "问车的事",
-                    "保养灯、胎压、油耗这些车的事直接在这里问，它按养车顾问的口吻答。" +
-                        "想接着往下聊、或看看之前的问答，去对话页的「养车」场景 —— 记录是同一份。",
-                )
-            }
+            CardTitle(
+                "问车的事",
+                trailingIcon = {
+                    HelpTip(
+                        "问车的事",
+                        "保养灯、胎压、油耗这些车的事直接在这里问，它按养车顾问的口吻答。" +
+                            "想接着往下聊、或看看之前的问答，去对话页的「养车」场景 —— 记录是同一份。",
+                    )
+                },
+            )
             SceneAsk(
                 app,
                 askState,
@@ -175,10 +177,14 @@ private fun VehicleSectionTabs(cards: List<String>, scope: CardScope) {
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(Grid.x8),
     ) {
-        sections.forEachIndexed { i, (label, keysFn) ->
-            val n = keysFn(cards).count { Cards.registry.resolve(it, scope) != null }
-            Chip(label = if (n > 0) "$label $n" else label, selected = section == i, onClick = { section = i })
-        }
+        SectionTabBar(
+            items = sections.mapIndexed { i, (label, keysFn) ->
+                val n = keysFn(cards).count { Cards.registry.resolve(it, scope) != null }
+                if (n > 0) "$label $n" else label
+            },
+            selectedIndex = section,
+            onSelect = { section = it },
+        )
     }
     val keys = sections[section].second(cards)
     CardStream(keys, scope, grouped = false)
@@ -217,14 +223,16 @@ fun FamilyTab(app: AppRuntime, status: DemoRuntime.Status, modifier: Modifier = 
             InkCard(icon = MIcons.voice, tone = Tone.Sat) {
                 // 评审 #6 12-11：卡面上那行"点一下就到对应场景"的说明收进问号浮窗，
                 // 两颗功能按键才是这张卡的主角
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    CardTitle("亲子互动")
-                    HelpTip(
-                        "亲子互动",
-                        "两颗按键直接进对应场景：练英语是轻聊天不纠错，讲故事一次一个完整的小故事。" +
-                            "孩子的问答和故事都记在对话页，想回看去那里翻。",
-                    )
-                }
+                CardTitle(
+                    "亲子互动",
+                    trailingIcon = {
+                        HelpTip(
+                            "亲子互动",
+                            "两颗按键直接进对应场景：练英语是轻聊天不纠错，讲故事一次一个完整的小故事。" +
+                                "孩子的问答和故事都记在对话页，想回看去那里翻。",
+                        )
+                    },
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(Grid.x12)) {
                     KidFeatureButton("练英语", MIcons.speech, "陪娃开口说") {
                         app.setChatScene(ChatSceneId.ENGLISH)
@@ -395,7 +403,16 @@ fun MeTab(
         // 下面、还要翻过「配对怎么做」折叠，owner 反馈「APP 上好像还没看到过 OTA 的交互」。
         // 提到「我的」页首屏独立卡：查版本 / 升级 / 重试一眼可见；进度仍只给阶段不编百分比。
         InkCard(icon = MIcons.terminal) {
-            CardTitle("圆屏固件升级", trailing = "查版本 · 升级 · 重试")
+            CardTitle(
+                "圆屏固件升级",
+                trailing = "查版本 · 升级 · 重试",
+                trailingIcon = {
+                    HelpTip(
+                        "圆屏固件升级",
+                        "查版本、升级都在这；升级时圆屏会重启一次，过程中别断电。进度只给阶段、不编百分比。",
+                    )
+                },
+            )
             ScreenOtaSection(
                 store = app.screenOta,
                 onCheck = { app.screenOtaCheck() },
@@ -404,7 +421,16 @@ fun MeTab(
             )
         }
         InkCard(icon = MIcons.task) {
-            CardTitle("运行与服务")
+            CardTitle(
+                "运行与服务",
+                trailingIcon = {
+                    HelpTip(
+                        "运行与服务",
+                        "守护服务让手机和圆屏一直连着，后台保活；关掉后圆屏会断开，锁屏时也不再报位置。" +
+                            "「允许圆屏接入」管的是新圆屏能不能配对，已经配过的不受影响。",
+                    )
+                },
+            )
             val guardHaptic = rememberConfirmHaptic()
             ToggleRow(
                 "守护服务",
@@ -421,7 +447,17 @@ fun MeTab(
             // 收进开发者模式（EngineerScreen 彩排开关组），行为与状态流不变
         }
         InkCard(icon = MIcons.guard) {
-            CardTitle("守护开关")
+            CardTitle(
+                "守护开关",
+                trailingIcon = {
+                    HelpTip(
+                        "守护开关",
+                        "这里管的是卫星什么时候替你发消息：哨兵在车停稳一段时间后报一次平安、车被动过就留轨迹点；" +
+                            "围栏在车开出设定范围时通知；断联提醒在手机走远、车上设备没跟上，" +
+                            "且断链满 60 秒并已离开 80 米停车圈时报警（不看温度、不测体征）。",
+                    )
+                },
+            )
             // 12-07 修订版 #21：这三枚是"卫星什么时候替你发消息"的权限管理，普通用户一般不碰 ——
             // 默认收起，收起时卡上仍留着当前哪几档开着的摘要，想动的人点开一格就够
             AdvancedFold(
@@ -438,7 +474,7 @@ fun MeTab(
                 ToggleRow(
                     "哨兵模式",
                     ready.sentinel,
-                    "车停稳一段时间就报个平安，动过就留一个轨迹点") {
+                    "车停稳后报平安，动过留轨迹") {
                     confirmHaptic(); vm.setSentinel(it)
                 }
                 ToggleRow(
@@ -453,7 +489,7 @@ fun MeTab(
                     "断联提醒（遗留车内）",
                     ready.leaveBehind,
                     ready.leaveBehindLine.ifBlank {
-                        "人带手机走远、车上设备没跟上：断链满 60 秒且已离开停车圈就报警（不看温度、不测体征）"
+                        "手机走远、车上设备没跟上时报警"
                     }) {
                     confirmHaptic(); vm.setLeaveBehind(it)
                 }
@@ -640,6 +676,29 @@ internal fun albumPushLine(
     }
 }
 
+/** 产品界面只报「发出去 / 屏上看到」，帧数与联调口径留 [albumPushLine] → logcat / 工程回执 */
+internal fun albumPushLineUi(
+    report: com.carpet.satdemo.app.PhotoReport?,
+    page: ScreenPage?,
+    nowMs: Long,
+    called: String,
+): String? {
+    if (report == null) return null
+    return when (report.outcome) {
+        com.carpet.satdemo.app.PhotoOutcome.pushed -> when {
+            page == ScreenPage.photo -> "$called 正在看这张"
+            nowMs - report.tsMs < PAGE_WAIT_MS -> "已发出去，等 $called 切页"
+            else -> "$called 没看到这张，可到「我的 · 工程模式」查回执"
+        }
+        com.carpet.satdemo.app.PhotoOutcome.notWritten -> "没发出去：去相册卡「重推最近这几张」"
+        com.carpet.satdemo.app.PhotoOutcome.notConnected -> "圆屏没连上，这次没发出去；连上后再选一次"
+        com.carpet.satdemo.app.PhotoOutcome.firmwareTooOld -> "圆屏固件太旧，收不了图；去「我的 · 工程模式」核对版本"
+        com.carpet.satdemo.app.PhotoOutcome.tooBig -> "这张太大，换一张本地拍的照片再试"
+        com.carpet.satdemo.app.PhotoOutcome.unreadable -> "这张读不出来，换一张本地的"
+        com.carpet.satdemo.app.PhotoOutcome.failed -> "没发出去：${report.detail ?: "原因未知"}，再试一次"
+    }
+}
+
 // 会话化第二批：照片气泡的"屏报相册页"那格用同一把尺（HomeShell 同包），改这里两处一起动
 internal const val PAGE_WAIT_MS = 20_000L
 
@@ -652,7 +711,11 @@ private fun AlbumPushCard(app: AppRuntime, acceptScreens: Boolean, petName: Stri
     val called = petName.ifEmpty { "它" }
     val report by app.photoReport.collectAsState()
     val status = app.runtime.status.value
-    val line = albumPushLine(report, status.screenPage, System.currentTimeMillis(), called)
+    val nowMs = System.currentTimeMillis()
+    val detail = albumPushLine(report, status.screenPage, nowMs, called)
+    // C 档：实现口径只进 logcat / 工程页只读回执，产品界面只留一句话
+    detail?.let { android.util.Log.d("DigivitaPhoto", "albumPush=$it") }
+    val line = albumPushLineUi(report, status.screenPage, nowMs, called)
     InkCard(icon = MIcons.photo) {
         CardTitle(
             "给它看你拍的照片",

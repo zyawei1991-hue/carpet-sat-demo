@@ -401,6 +401,14 @@ fun EngineerScreen(app: AppRuntime, onBack: () -> Unit) {
 
         InkGroup("日志与目录") {
             EngRow("工程模式日志窗", flags.passthrough) { app.setFlag(flags.copy(passthrough = it)) }
+            // 12-30 C 档：推图流水实现口径不进产品界面，工程页留一份只读回执
+            val photoReceipt by app.photoLog.collectAsState()
+            if (photoReceipt.isNotEmpty()) {
+                Text("推图流水回执（只读）", style = Type.Body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
+                photoReceipt.takeLast(8).forEach { r ->
+                    Text(photoCellChannel(r), style = Type.Mono.copy(color = Ink.TextLow), maxLines = 2)
+                }
+            }
             Text("组件目录", style = Type.Body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
             // 注册表驱动：26 张卡逐张报档并画真身，加卡删卡这里自动跟着变
             ComponentCatalogue(app, status)

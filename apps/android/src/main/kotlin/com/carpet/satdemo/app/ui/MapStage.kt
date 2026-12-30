@@ -148,6 +148,14 @@ fun mapLayerNote(
     }
 }
 
+/** 产品界面只报「图上画了什么」；实现口径（底图来自高德服务器）留 logcat / 工程回执 */
+fun mapLayerNoteUi(
+    routeSteps: Int,
+    hasCar: Boolean,
+    hasStart: Boolean,
+    hasDest: Boolean,
+): String = mapLayerNote(routeSteps, hasCar, hasStart, hasDest).substringBefore("（").trim()
+
 /** 挂在根层的页中页，形状照工程模式那一格：不重建 Tab，也不动链路。 */
 @Composable
 fun MapStageOverlay(app: AppRuntime) {

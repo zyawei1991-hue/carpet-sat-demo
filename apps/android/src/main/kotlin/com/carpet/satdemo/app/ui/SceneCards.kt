@@ -169,6 +169,13 @@ private fun VehicleManualSection(s: CardScope, tick: Int) {
     MaintFold(
         "我填的读数",
         if (filled == 0) "没接上车时照仪表盘抄" else "已填 $filled 项 · 打「你填的」标",
+        trailingIcon = {
+            HelpTip(
+                "我填的读数",
+                "剩余续航不给手填：只有车厂接口那条是真的，填一个数等于让我们自己编一个再让你信。\n\n" +
+                    "胎压按 0.1 bar 填整数（2.5 bar 填 25）。填过的项之后，「该做的事」那几条的依据就换成你填的数。",
+            )
+        },
     ) {
         // 里程：整公里。占位里带着当前生效值 + 来历，所以不用再配一行标签
         TextInputRow(placeholder = odoPh) { v ->
@@ -204,16 +211,6 @@ private fun VehicleManualSection(s: CardScope, tick: Int) {
                 s.app.say("改回去了：这几项又按示意数据算，保养单也回到没填过里程的样子")
             }
         }
-        Text(
-            "剩余续航不给手填：只有车厂接口那条是真的，填一个数等于让我们自己编一个再让你信。",
-            style = Type.Caption,
-            color = Ink.Wait,
-        )
-        Text(
-            "胎压按 0.1 bar 填整数（2.5 bar 填 25）。填过的项之后，「该做的事」那几条的依据就换成你填的数",
-            style = Type.Caption,
-            color = Ink.TextLow,
-        )
     }
 }
 
@@ -307,7 +304,16 @@ private fun VehicleServiceSection(s: CardScope) {
         "生成保养单",
         if (picked.isEmpty()) "勾中的才进保养单" else "已勾 ${picked.size} 项",
     ) { OrderSection(s, maint, picked) }
-    MaintFold("这些提醒是按什么算的", maint.criteria.badge ?: "已按保养手册算") {
+    MaintFold(
+        "这些提醒是按什么算的",
+        maint.criteria.badge ?: "已按保养手册算",
+        trailingIcon = {
+            HelpTip(
+                "这些提醒是按什么算的",
+                "保养间隔和标准胎压还没拿到手册，现在按 10,000 km / 12 个月、2.5 bar 算，所以这几条带着「示意」标。",
+            )
+        },
+    ) {
         TextInputRow(
             placeholder = "上次保养时里程 · 现在 %,d km".format(maint.lastServiceKm()),
         ) { v -> maint.setLastServiceKm(v); s.app.say("记下了：上次保养在 %,d km".format(v)) }
@@ -325,11 +331,6 @@ private fun VehicleServiceSection(s: CardScope) {
             maint.setHasChild(it)
             s.app.say(if (it) "记下了：车上有孩子，滤芯那条会提前提醒" else "记下了：车里不带孩子")
         }
-        Text(
-            "保养间隔和标准胎压还没拿到手册，现在按 10,000 km / 12 个月、2.5 bar 算，所以这几条带着「示意」标",
-            style = Type.Caption,
-            color = Ink.Wait,
-        )
     }
 }
 
@@ -541,26 +542,34 @@ private fun SuggestionRow(sg: Suggestion, checked: Boolean, onToggle: () -> Unit
 
 /** 卡片内的折叠区。和 [CollapsableNote] 同一个形状，区别是里面装的是控件不是一段话 */
 @Composable
-private fun MaintFold(label: String, hint: String, content: @Composable ColumnScope.() -> Unit) {
+private fun MaintFold(
+    label: String,
+    hint: String,
+    trailingIcon: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val reduce = LocalReduceMotion.current
     var open by rememberSaveable(label) { mutableStateOf(false) }
     Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { open = !open }
-                .defaultMinSize(minHeight = 48.dp),
-            horizontalArrangement = Arrangement.spacedBy(Grid.x8),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                if (open) MIcons.collapse else MIcons.expand,
-                contentDescription = null,
-                tint = Ink.TextLow,
-                modifier = Modifier.size(14.dp),
-            )
-            Text(label, style = Type.Caption.copy(color = Ink.Sat))
-            Text(hint, style = Type.Caption, color = Ink.TextLow, modifier = Modifier.weight(1f))
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { open = !open }
+                    .defaultMinSize(minHeight = 48.dp),
+                horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    if (open) MIcons.collapse else MIcons.expand,
+                    contentDescription = null,
+                    tint = Ink.TextLow,
+                    modifier = Modifier.size(14.dp),
+                )
+                Text(label, style = Type.Caption.copy(color = Ink.Sat))
+                Text(hint, style = Type.Caption, color = Ink.TextLow, modifier = Modifier.weight(1f))
+            }
+            trailingIcon?.invoke()
         }
         AnimatedVisibility(visible = open, enter = Motion.expandIn(reduce), exit = Motion.expandOut(reduce)) {
             Column(

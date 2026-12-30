@@ -60,9 +60,8 @@ fun ScreenOtaSection(
     val pairing by store.pairing.collectAsState()
     val bleHint by store.bleHint.collectAsState()
 
-    // 12-29 批二④：OTA 段已提为「我的」页首屏独立卡（MeTab），卡标题「圆屏固件升级」，
-    // 这里只留一句说明，不再重复 HairLine + SectionHead。
-    Text("查版本、升级都在这；升级时圆屏会重启一次", style = Type.Caption, color = Ink.TextLow)
+    // 12-29 批二④：OTA 段已提为「我的」页首屏独立卡（MeTab），卡标题「圆屏固件升级」。
+    // 12-30 B 档迁移：「升级时会重启一次」这类旁观者说明收进卡头问号浮窗，卡面只留阶段与动作
     val (line, bad) = phaseLine(phase)
     Text(line, style = Type.Caption, color = if (bad) Ink.Sat else Ink.TextMid)
     pairingLine(pairing)?.let { Text(it, style = Type.Caption, color = Ink.TextHigh) }

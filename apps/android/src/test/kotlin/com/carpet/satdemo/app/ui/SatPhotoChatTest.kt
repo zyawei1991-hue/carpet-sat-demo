@@ -170,8 +170,10 @@ class SatPhotoChatTest {
             compose.setContent { CarpetTheme { Bubble(app, turn, false) } }
             compose.waitForIdle()
             compose.onNodeWithTag("bubble-photo-status").assertExists()
-            compose.onNodeWithText(photoCellChannel(r)).assertExists()
-            compose.onNodeWithText(photoCellPage(r, app.status.value.screenPage, System.currentTimeMillis(), app.petCalled())).assertExists()
+            // 12-30 C 档：产品界面只留简短事实，流水口径由 photoCellChannel/photoCellPage 进 logcat / 工程回执
+            compose.onNodeWithText(photoCellChannelUi(r)).assertExists()
+            val pageUi = photoCellPageUi(r, app.status.value.screenPage, System.currentTimeMillis(), app.petCalled())
+            if (pageUi.isNotBlank()) compose.onNodeWithText(pageUi).assertExists()
             // 照片气泡没有「重发这条」：单张回放不存在，重推是相册卡的批按钮
             compose.onNodeWithText("重发这条").assertDoesNotExist()
         } finally {
@@ -192,7 +194,7 @@ class SatPhotoChatTest {
             )
             compose.setContent { CarpetTheme { Bubble(app, ghost, false) } }
             compose.waitForIdle()
-            compose.onNodeWithText(photoCellChannel(null)).assertExists()
+            compose.onNodeWithText(photoCellChannelUi(null)).assertExists()
             compose.onNodeWithText("重发这条").assertDoesNotExist()
         } finally {
             app.release()
