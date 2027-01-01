@@ -1420,152 +1420,38 @@ fun DeviceManagerCard(s: CardScope) {
     val st = s.status
     val list = s.devices.collectAsState().value
     val now = System.currentTimeMillis()
-    val allowed = s.app.allowedScreens()
-    val acceptScreens by s.flags.collectAsState()
-    var draft by rememberSaveable { mutableStateOf("") }
+    var showPair by rememberSaveable { mutableStateOf(false) }
+    // 设备连接页对标重构（owner 12-24「太乱了」，台账 reczz28qzcsxRffI）：
+    // 这张卡只回答「我有几台设备、现在通不通、下一步怎么配对」—— 设备台账 + 唯一主 CTA + 配对问号。
+    // 删除：重复 ScreenOtaSection（「我的」页首屏已有独立卡）、WatchSection（拆同级独立卡）、
+    // 编号输入/加入表单（进 DevicePairSheet）、允许圆屏接入重复开关（唯一在「运行与服务」）、
+    // 接入点/白名单/放回出厂（默认不展开，进 DeviceAdvancedSheet 二级页）。
     InkCard(icon = MIcons.terminal) {
-        // 评审 #8（12-11 00:00）：「设备与底座」现在是"手机是中心、可以接不同硬件"的产品概念，
-        // 卡上只留普通用户要的两件事 —— 手机的守护/常驻状态、配对新圆屏入口。
-        // 配对细节、接入点、白名单这些"装好之后基本不再碰"的配置整体收进下方高级折叠。
         CardTitle("我的设备", trailing = if (st.running) "守护运行中" else "守护已停", trailingLive = st.running)
-        // 这一行必须是"钉住了没"，不是"守护开着没"：权限没批的时候 1Hz 照跑，
-        // 但锁屏久了会被系统冻住，报"运行中"就是假话
-        ValueRow(
-            "常驻",
-            when {
-                !st.running -> "没跑起来"
-                s.app.guardPinned -> "后台常驻，锁屏也不断"
-                else -> "只在 App 开着时跑：定位权限没批，锁屏会停"
-            },
-        )
-        // 评审 #9（12-11 00:01）：守护服务到底是啥，一句话说清 —— 它就是断联提醒的底座；
-        // 断联了怎么提醒也明说（App 内红条 + 通知栏），不让人对着开关猜。
-        Text(
-            "守护服务是断联提醒的底座：车走远了、手机和车上设备断了联系，就提醒你。" +
-                "提醒走 App 通知栏；关掉守护断联提醒一起停",
-            style = Type.Caption,
-            color = Ink.TextMid,
-        )
         if (list.isEmpty()) {
             Text("还没有设备。开启守护后会自动登记", style = Type.Caption)
         }
         list.forEach { d -> LedgerRow(s.app, d, now) }
 
         HairLine()
-        // ── 配对入口（12-07 修订版 #20）：一级只留三件事 —— 连接状态（上面那摞台账）、
-        // 配对新设备入口（这一格）、已连接设备列表。开关/接入点/白名单是"装好之后基本不再碰"
-        // 的配置，收进下面的高级折叠；默认就是允许接入，别让用户先过一道开关才连得上屏
-        SectionHead("配对新圆屏", "输入屏身上的编号；同一 Wi-Fi 下屏自己也能找上门")
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(Grid.x8),
-            verticalAlignment = Alignment.Bottom,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(modifier = Modifier.weight(1f)) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    label = { Text("圆屏编号", style = Type.Caption) },
-                    singleLine = true,
-                    textStyle = Type.Body,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Ink.Sat,
-                        unfocusedBorderColor = Ink.Track,
-                        focusedTextColor = Ink.TextHigh,
-                        unfocusedTextColor = Ink.TextHigh,
-                    ),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { if (s.app.pairScreen(draft)) draft = "" }),
-                )
-            }
             Button(
-                onClick = { if (s.app.pairScreen(draft)) draft = "" },
+                onClick = { showPair = true },
+                modifier = Modifier.weight(1f).defaultMinSize(minHeight = 48.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Ink.Sat, contentColor = Ink.Deep),
-            ) { Text("加入") }
-        }
-        // 出厂那个 id 一旦被移出白名单，现场就没有第二台屏能顶上来了，所以这里必须能放回去
-        if (!allowed.contains(ScreenLinkServer.DEFAULT_SCREEN_ID)) {
-            Button(
-                onClick = { s.app.allowScreen(ScreenLinkServer.DEFAULT_SCREEN_ID) },
-                colors = ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.TextHigh),
-            ) { Text("放回出厂那台圆屏", style = Type.Caption) }
-        }
-        CollapsableNote(
-            "配对怎么做",
-            "两种接法，选一种：\n" +
-                "① 常用：手机开 2.4GHz 热点，圆屏出厂就找手机（屏上什么都不用填）。\n" +
-                "② 同一个路由器：手机和圆屏连同一个 Wi-Fi 也行，第一次要在屏上「设置→WI-FI→接入点」把高级折叠里的接入点地址原样打进去（之后屏自己记住，不用再填）。\n" +
-                "拨不通先看两点：路由器有没有开「AP 隔离」（开了两台设备互相看不见，换 ① 或关掉它）；手机上是不是同时开着热点。",
-        )
-        // ── 圆屏固件 OTA（1.29.69 一期）：查版本 / 升级 / 重试，进度只给阶段不给百分比
-        ScreenOtaSection(
-            store = s.app.screenOta,
-            onCheck = { s.app.screenOtaCheck() },
-            onUpgrade = { s.app.screenOtaUpgrade() },
-            onRetry = { s.app.screenOtaRetry() },
-        )
-        // ── 手表连接/配对（12-21 用户要求：与「连接圆屏」同页同级——它也是一种硬件连接，
-        // 不该只藏在工程页）：扫表（GTR2 系过滤）→ 连 MAC → 配对 → 推测试告警验通道。
-        // 红线闸在 core（WatchBridge 11 条），UI 只搬状态
-        WatchSection(app = s.app)
-        // 12-29 批二④：OTA 入口已上移「我的」页首屏独立卡（Tabs.kt MeTab，台账 reczz28lHlsXPJqM）。
-        // ── 高级折叠（评审 #8）：接入开关 / 接入点 / 白名单 / 配对细节整包收进来。
-        // 普通用户连接只走上面「配对新圆屏」一格，这一折叠默认不开 ──
-        MaintFold(
-            "高级 · 配对细节与白名单",
-            if (acceptScreens.acceptScreens) "允许接入已开" else "允许接入已关",
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = Grid.x4).defaultMinSize(minHeight = 48.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("允许圆屏接入", style = Type.Body, modifier = Modifier.weight(1f))
-                Switch(checked = acceptScreens.acceptScreens, onCheckedChange = { s.app.setFlag(acceptScreens.copy(acceptScreens = it)) })
-            }
-            // **接入点必须直给**（V1.18 那条理由仍然成立）：同一个路由器下接不上，
-            // 唯一要动手的就是把这一行抄到屏上。ws:// 前缀车主抄的时候用不上，留纯地址
-            ValueRow("接入点", st.localIp?.let { "$it:${ScreenLinkServer.PORT}" }, mono = true)
-            // 关着的时候屏**连得上 Wi-Fi、只是进不来**，体感和"热点连不上"一模一样（owner 12-03 那句）。
-            // 这一句排在这儿是为了让第一嫌疑先被自己看见，不用去翻屏的串口。
-            if (!acceptScreens.acceptScreens) {
-                // 整句红字在这套深色底上会变成"一片红"而不是"一处红"，和 BlockError 同一族：
-                // 红只占那一点，正文用正常字色，读的人才知道红指的是这件事坏了、而不是这段是广告
-                BlockError("「允许圆屏接入」现在是关的：屏能连上热点，但手机不放它进来。要连屏先开这一枚。")
-            }
-            if (allowed.isNotEmpty()) {
-                Column(verticalArrangement = Arrangement.spacedBy(Grid.x8)) {
-                    SectionHead("白名单", "点一下移出，并立刻断开")
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(Grid.x8),
-                    ) {
-                        allowed.forEach { id ->
-                            // 台账里那台的链接状态才是"现在通不通"；只认白名单会把"填过号但从没来过"画成绿的
-                            val link = list.firstOrNull { it.title == id }?.link
-                            Box(
-                                modifier = Modifier
-                                    .clickable { s.app.revokeScreen(id) }
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Badge(
-                                    id,
-                                    when (link) {
-                                        is DeviceLink.Online -> Tone.Ok
-                                        is DeviceLink.Degraded -> Tone.Wait
-                                        is DeviceLink.Connecting -> Tone.Wait
-                                        is DeviceLink.Offline -> Tone.Alert
-                                        else -> Tone.Neutral
-                                    },
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            ) { Text("配对新圆屏") }
+            HelpTip(
+                "配对怎么做",
+                "主路：手机开 2.4GHz 热点、打开「运行与服务」里的「允许圆屏接入」，圆屏出厂即连，屏上什么都不用填。" +
+                    "退路：手机和圆屏连同一个路由器时，点「配对新圆屏」可长按复制接入点填到屏上「设置→WI-FI→接入点」。",
+            )
         }
     }
+    if (showPair) DevicePairSheet(app = s.app, localIp = st.localIp, onDismiss = { showPair = false })
 }
 
 @Composable

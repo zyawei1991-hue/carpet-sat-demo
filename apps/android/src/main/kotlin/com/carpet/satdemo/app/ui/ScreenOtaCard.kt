@@ -136,7 +136,8 @@ fun WatchSection(app: com.carpet.satdemo.app.AppRuntime) {
     val watchState by app.starmaxWatch.state.collectAsState()
     val watchDevices by app.starmaxWatch.devices.collectAsState()
     val watchLog by app.starmaxWatch.log.collectAsState()
-    SectionHead("配对手表", "表先用星迈官方 App（Runmefit）配对，再回这里连接；告警上腕走 11 条红线闸")
+    // 设备连接页重构：已从「我的设备」拆成「我的」页同级独立卡「手表与手环」，
+    // 卡名与长说明归 MeTab 的 CardTitle + HelpTip（文案三档口径），这里只留动作与状态
     Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         Button(onClick = { app.starmaxWatch.scan() }) { Text("扫表") }
         Spacer(Modifier.width(Grid.x8))

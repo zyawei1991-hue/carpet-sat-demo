@@ -395,10 +395,10 @@ fun MeTab(
     val scope = CardScope(app, status)
     val vm = meVm(app)
     val s by vm.uiState.collectAsState()
+    var showDeviceAdvanced by rememberSaveable { mutableStateOf(false) }
     // 首帧 Loading：这一页没有 Loading 骨架，等状态到了再画
     val ready = s as? MeUiState.Ready ?: return
     Page("我的", "设备 · 订阅 · 隐私", modifier = modifier) {
-        RenderCard("device.manager", scope)
         // 12-29 批二④ OTA 入口显性化（台账 reczz28lHlsXPJqM）：原来藏在「我的设备」配对表单
         // 下面、还要翻过「配对怎么做」折叠，owner 反馈「APP 上好像还没看到过 OTA 的交互」。
         // 提到「我的」页首屏独立卡：查版本 / 升级 / 重试一眼可见；进度仍只给阶段不编百分比。
@@ -420,6 +420,8 @@ fun MeTab(
                 onRetry = { app.screenOtaRetry() },
             )
         }
+        // 设备连接页重构卡序（对标方案 §3）：升级 → 我的设备 → 运行与服务 → 手表与手环 → 守护开关
+        RenderCard("device.manager", scope)
         InkCard(icon = MIcons.task) {
             CardTitle(
                 "运行与服务",
@@ -443,8 +445,24 @@ fun MeTab(
             ToggleRow("允许圆屏接入", ready.flags.acceptScreens, "关掉后，新的圆屏配不上来") {
                 vm.setAcceptScreens(it)
             }
+            // 设备连接页重构：接入点完整地址 / 白名单 chip / 放回出厂那台圆屏默认不展开，
+            // 统一从这一枚入口进二级页 DeviceAdvancedSheet；「允许圆屏接入」全树唯一开关就在这里
+            GhostAction("高级 · 接入点与白名单") { showDeviceAdvanced = true }
             // 评审 #10（12-11 00:07）：演示模式是彩排工具，不该占普通用户的「我的」页 ——
             // 收进开发者模式（EngineerScreen 彩排开关组），行为与状态流不变
+        }
+        // 手表连接/配对拆为「我的」页同级独立卡（原嵌在 DeviceManagerCard 内，台账 reczz28qzcsxRffI）
+        InkCard(icon = MIcons.dock) {
+            CardTitle(
+                "手表与手环",
+                trailingIcon = {
+                    HelpTip(
+                        "手表与手环",
+                        "表先用星迈官方 App（Runmefit）配对，再回这里连接；告警上腕走 11 条红线闸。",
+                    )
+                },
+            )
+            WatchSection(app = app)
         }
         InkCard(icon = MIcons.guard) {
             CardTitle(
@@ -524,6 +542,15 @@ fun MeTab(
             colors = ButtonDefaults.buttonColors(containerColor = Ink.Track, contentColor = Ink.TextMid),
             modifier = Modifier.fillMaxWidth(),
         ) { Text("开发者模式") }
+    }
+    if (showDeviceAdvanced) {
+        DeviceAdvancedSheet(
+            app = app,
+            localIp = status.localIp,
+            allowed = app.allowedScreens(),
+            devices = scope.devices.collectAsState().value,
+            onDismiss = { showDeviceAdvanced = false },
+        )
     }
 }
 

@@ -1,6 +1,6 @@
 # 设备连接页对标重构方案
 
-> **性质**：方案文档，**不实装、不改码、不碰协议与固件**。
+> **性质**：方案 + 实装对账文档（owner 12-31 拍板后已按 8 点压归一实装；**不碰协议与固件**）。
 > **出处**：owner 12-24「设备连接你看看网上其他优秀的 UI 设计，对标参考一下，现在太乱了」；总控 12-24 13:0x 派单（单2②），台账 `reczz28qzcsxRffI`。
 > **代码基线**：1.29.101（1ab1860），全量闸门 1319/0。本文行号按该树。
 
@@ -85,3 +85,16 @@
   2. 退路：同路由器 + AP 隔离场景，高级页读到接入点并长按复制，填进屏上「设置→WI-FI→接入点」后连通；
   3. 「我的」页首屏一眼可见在线状态、圆屏固件升级、配对新圆屏三件事，不需要滚动翻找。
 - **闸门**：core + app 全量 0 失败 0 跳过（1.29.101 基线 1319/0）。
+
+## 6. 实装对账（owner 12-31 拍板，基线 1.29.103 / 130030）
+
+| 项 | 落地 | 源码 |
+| --- | --- | --- |
+| 1 一开关一入口 | `DeviceManagerCard` 高级折叠内 `允许圆屏接入` Switch 删除；全「我的」页唯一开关留在「运行与服务」 | `SceneCards.kt` / `Tabs.kt` |
+| 2 OTA 不双实装 | `DeviceManagerCard` 内 `ScreenOtaSection` 删除，仅留 `Tabs.kt` 首屏独立「圆屏固件升级」卡 | `SceneCards.kt` / `Tabs.kt` |
+| 3 状态首屏、表单下沉 | `DeviceManagerCard` 瘦身为「设备台账 + 唯一主 CTA「配对新圆屏」+ 配对怎么做问号」；编号输入/加入/接入点长按复制进 `DevicePairSheet` | `SceneCards.kt` / `DevicePairSheet.kt` |
+| 4 高级项默认不展开 | 「运行与服务」卡尾 `高级 · 接入点与白名单` 进 `DeviceAdvancedSheet`：白名单 chip（点击移出即断）、「放回出厂那台圆屏」、接入点完整地址（长按复制） | `Tabs.kt` / `DeviceAdvancedSheet.kt` / `Primitives.kt`（`RowLine.onLongClick`） |
+| 5 手表拆同级卡 | `WatchSection` 从 `DeviceManagerCard` 移出，成为「我的」页同级独立卡「手表与手环」（CardTitle + 问号浮窗收长说明） | `Tabs.kt` / `ScreenOtaCard.kt` |
+
+**不碰**：`ScreenLinkServer`、白名单机制、`core` 协议、`protocol/*`、固件仓、版本 bump；HelpTip 强化沿用新机2 b0c7339，零重复落码。
+**测试**：新增 `DeviceConnectLayoutTest`（360/384/411dp 三档卡片层级断言、开关/OTA 各恰好 1 处、48dp 命中区、配对面板加入与高级二级页放回出厂）。
