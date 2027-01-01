@@ -1062,30 +1062,88 @@ internal fun sourceLabel(line: Turn, modelConfigured: Boolean): String = when {
 internal object BubbleCard {
     private val triggers = listOf("附近", "哪里能", "门店", "换胎", "加油站", "充电站", "修车", "4S", "天气", "温度", "下雨", "下雪")
     fun isPlaceLike(text: String): Boolean = triggers.any { text.contains(it) }
+
+    // 天气类等误触词与泛称都不算地点名：宁可不显示「导航到这里」，也不瞎猜坐标把人带错地方（12-08 问题 B4b）
+    private val weatherWords = listOf("天气", "温度", "气温", "下雨", "下雪", "降雨", "带伞", "预报", "多云", "晴转")
+    private val genericWords = listOf("这里", "那里", "车位", "当前位置", "地图", "附近", "哪里能")
+
+    private val quoted = Regex("""[「『《"]([^」』》"，。；！？\n]{2,32})[」』》"]""")
+    private val bracketed = Regex("""([^\s，。；！？、：:("「『《]{2,24}?(?:店|站|中心|大厦|广场|医院|超市|市场|公园|停车场|服务区|4S店))[（(]""")
+    private val named = Regex("""(?:到|去|在|推荐|最近的是|有一家|有一座|位于)\s*([^\s，。；！？、：:("「『《]{2,24}?(?:店|站|中心|大厦|广场|医院|超市|市场|公园|停车场|服务区|路\d+号|大道\d+号))""")
+
+    /**
+     * 地点名抽取纯函数：只从回答已有的文字里取一个可交给 [com.carpet.satdemo.app.AMapInputTips] 的词，
+     * 抽不出就返回 null（卡上只剩「去地图」）。不造坐标、不把天气或泛称当 POI。
+     */
+    fun extractPlace(answer: String): String? {
+        if (!isPlaceLike(answer)) return null
+        val candidates = quoted.findAll(answer).map { it.groupValues[1] }.toList() +
+            bracketed.findAll(answer).map { it.groupValues[1] }.toList() +
+            named.findAll(answer).map { it.groupValues[1] }.toList()
+        fun clean(raw: String): String {
+            var s = raw.trim().substringBefore("（").substringBefore("(").trimEnd('。', '，', '、', '；')
+            // 句式正则可能把「推荐去/去/到/在」一起圈进来，只留地点名本身
+            for (lead in listOf("推荐去", "最近的是", "附近有", "有一家", "有一座", "推荐", "位于", "去", "到", "在")) {
+                if (s.startsWith(lead)) s = s.removePrefix(lead).trim()
+            }
+            return s
+        }
+        return candidates.map(::clean).firstOrNull { s ->
+            s.length in 2..24 && weatherWords.none { s.contains(it) } && genericWords.none { s.contains(it) }
+        }
+    }
 }
 
+/**
+ * owner 12-23 拍的「导航到这里」：气泡挂卡由「提示条 + 去地图」升为「地点摘要 + 两颗动作」。
+ * 只动这张挂卡，[Bubble] 的状态栏与发送状态一字未碰；拉起高德复用 [AppRuntime.openAmapNav]
+ * 的输入提示 + 本市优先，回执走 [AppRuntime.say] / [AppRuntime.amapNav] 的既有口径。
+ */
 @Composable
-private fun BubblePlaceCard(app: AppRuntime, answer: String) {
+internal fun BubblePlaceCard(app: AppRuntime, answer: String) {
     val mapConfigured = app.amapConfigured
-    Row(
+    val place = remember(answer) { BubbleCard.extractPlace(answer) }
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(Ink.Card, RoundedCornerShape(Round.Card))
             .padding(Grid.x8),
-        horizontalArrangement = Arrangement.spacedBy(Grid.x8),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(Grid.x4),
     ) {
-        Icon(MIcons.position, contentDescription = null, tint = Ink.Sat, modifier = Modifier.size(18.dp))
-        Text(
-            "和位置有关 · 点开地图查看",
-            style = Type.Caption,
-            color = Ink.TextHigh,
-            modifier = Modifier.weight(1f),
-        )
-        GhostAction(
-            text = if (mapConfigured) "去地图" else "地图没配置",
-            onClick = { if (mapConfigured) app.openMapStage() },
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(MIcons.position, contentDescription = null, tint = Ink.Sat, modifier = Modifier.size(18.dp))
+            Text(
+                "和位置有关 · ${place ?: "点开地图查看"}",
+                style = Type.Caption,
+                color = Ink.TextHigh,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Grid.x8),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GhostAction(
+                text = if (mapConfigured) "去地图" else "地图没配置",
+                onClick = { if (mapConfigured) app.openMapStage() },
+            )
+            if (place != null) {
+                GhostAction(
+                    text = "导航到这里",
+                    enabled = mapConfigured,
+                    onClick = {
+                        // 查址先给一行回执；拉起/没找到的最终回执由 openAmapNav → say 落，不说「已到达」
+                        app.say("在查「${place.take(16)}」的位置…")
+                        app.openAmapNav(place)
+                    },
+                )
+            }
+        }
     }
 }
 

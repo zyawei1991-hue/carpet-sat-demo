@@ -31,6 +31,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -451,6 +452,8 @@ fun RowLine(
     mono: Boolean = false,
     warming: Boolean = false,
     onClick: (() -> Unit)? = null,
+    /** 设备连接页的「接入点」要长按复制；不传时与旧版点击行为一字不差 */
+    onLongClick: (() -> Unit)? = null,
 ) {
     val reduce = LocalReduceMotion.current
     val src = remember { MutableInteractionSource() }
@@ -458,9 +461,15 @@ fun RowLine(
         modifier = Modifier
             .fillMaxWidth()
             .then(
-                if (onClick != null) {
+                if (onClick != null || onLongClick != null) {
+                    val tap = Modifier.combinedClickable(
+                        interactionSource = src,
+                        indication = null,
+                        onClick = { onClick?.invoke() },
+                        onLongClick = onLongClick,
+                    )
                     Modifier.pressScale(src, reduce)
-                        .clickable(interactionSource = src, indication = null, onClick = onClick)
+                        .then(tap)
                         .pressRipple(src)
                         .defaultMinSize(minHeight = 48.dp)
                 } else Modifier,
@@ -571,19 +580,34 @@ fun EmptyCard(
  * 之前为了轻把它做成了一行 25dp 高的字，实测要很准地戳中间才按得到。
  */
 @Composable
-fun GhostAction(text: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun GhostAction(
+    text: String,
+    modifier: Modifier = Modifier,
+    /** 没配 amap.key 时「导航到这里」置灰但保留入口，不让用户以为功能丢了 */
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
     val src = remember { MutableInteractionSource() }
     val reduce = LocalReduceMotion.current
     Box(
         modifier = modifier
-            .pressScale(src, reduce)
-            .clickable(interactionSource = src, indication = null, onClick = onClick)
-            .pressRipple(src)
+            .then(if (enabled) Modifier.pressScale(src, reduce) else Modifier)
+            .then(
+                if (enabled) Modifier.clickable(interactionSource = src, indication = null, onClick = onClick)
+                else Modifier,
+            )
+            .then(if (enabled) Modifier.pressRipple(src) else Modifier)
             .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .padding(horizontal = Grid.x8),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = Type.Caption.copy(color = Ink.Sat, fontWeight = FontWeight.SemiBold))
+        Text(
+            text,
+            style = Type.Caption.copy(
+                color = if (enabled) Ink.Sat else Ink.TextLow,
+                fontWeight = FontWeight.SemiBold,
+            ),
+        )
     }
 }
 
