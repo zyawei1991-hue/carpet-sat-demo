@@ -9,6 +9,9 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import com.carpet.satdemo.core.ai.AudioChunks
 import com.carpet.satdemo.core.ai.ScreenCommands
+import com.carpet.satdemo.core.ai.SentencePrefetch
+import com.carpet.satdemo.core.ai.SentenceSynthesizer
+import com.carpet.satdemo.core.ai.SynthAudio
 import com.carpet.satdemo.core.ai.TurnAudioLedger
 import com.carpet.satdemo.core.screen.ScreenLinkServer
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -270,6 +273,15 @@ class ScreenVoice(
      * 单测（Robolectric）没有几十秒的耐心：把 [pacer] 换成空实现即可，账本算术不依赖它。
      */
     internal var pacer: (Long) -> Unit = { Thread.sleep(it) }
+
+    /**
+     * 语音预流水（owner 12-30 拍 B 方案）：当前句推屏并按节拍播放时，后台前瞻合成后续 [prefetchLookahead] 句。
+     * 只提前备 MP3，不改 pacer / 不改 [TurnAudioLedger] 的续 seq 与换轮判定。
+     */
+    internal val prefetchLookahead: Int = 2
+
+    /** 预流水结果的等待上限；超时或失败就在播放线程按 NetVoice 现有退避补一次，不卡当前句 */
+    internal var prefetchWaitMs: Long = 1_500L
 
     private fun gate(line: String) {
         _issue.value = line
@@ -764,29 +776,63 @@ class ScreenVoice(
         // §4：一句一句来。第一句先走完整条路（定落点、报 issue），后面的句子照同一个落点补上。
         // 遇到这轮拿不准的句子就停：后半句 seq 接不上，屏会整段丢，比只念半句的错更难解释
         val parts = splitSentences(text)
+        // 语音预流水：音色/音调在本轮钉死，后台预合成不会因中途切音色而串味；
+        // 缓存键、退避重试全部沿用 NetVoice.fetchWithSource（1.29.101 VoiceCatalog 口径不变）
+        val tone = _tone.value
+        val voiceId = _voiceId.value
+        val prefetch = SentencePrefetch(
+            synthesizer = object : SentenceSynthesizer {
+                override fun synthesize(text: String): SynthAudio? =
+                    NetVoice.fetchWithSource(text, tone, voiceId)?.let { SynthAudio(it.mp3, it.source) }
+            },
+            lookahead = prefetchLookahead,
+            onFailure = { idx, t -> log("屏幕语音：预流水第 ${idx + 1} 句合成异常：${t.message}") },
+        )
         var spoken = 0
         var stop = false
         val t0 = System.currentTimeMillis()
-        parts.forEachIndexed { i, part ->
-            if (stop) return@forEachIndexed
-            // 每句之间都可能被新一轮打断：上一句放完那一刻屏正好起轮，
-            // 不在这儿比对一次，这句就会接着响，再录进新的问话
-            if (gen != speechGen.get()) {
-                log("屏幕语音：新一轮已开始（$turnId），余下句子不念了")
-                stop = true
-                return@forEachIndexed
-            }
-            runCatching { synthesizeOne(turnId, part, origin, first = i == 0, spokenBytesSoFar = spoken, gen = gen) }
-                .onFailure { log("屏幕语音失败（第 ${i + 1}/${parts.size} 句）：${it.message}") }
-                .onSuccess { sent ->
-                    if (sent == null) stop = true
-                    else {
-                        // 首句出声要多久：现场"半天不说话"时，这三种慢法（模型、取数、合成）
-                        // 在界面上长得一模一样，只有这两个数放一起才分得清是谁的锅
-                        if (i == 0) log("屏幕语音：首句已出（${System.currentTimeMillis() - t0} ms，${sent} 字节）")
-                        spoken += sent
-                    }
+        try {
+            parts.forEachIndexed { i, part ->
+                if (stop) return@forEachIndexed
+                // 每句之间都可能被新一轮打断：上一句放完那一刻屏正好起轮，
+                // 不在这儿比对一次，这句就会接着响，再录进新的问话
+                if (gen != speechGen.get()) {
+                    log("屏幕语音：新一轮已开始（$turnId），余下句子不念了")
+                    stop = true
+                    return@forEachIndexed
                 }
+                // 首句直接现合成（决定首响延迟）；后续句优先吃后台预流水，未命中才在本线程按原退避补合成
+                val prefetched = if (i == 0) null else prefetch.take(i, prefetchWaitMs)
+                if (prefetched?.ready == true && prefetched.audio == null) {
+                    log("屏幕语音：预流水第 ${i + 1} 句合成没成，本线程按现有退避补一次")
+                }
+                runCatching {
+                    synthesizeOne(
+                        turnId = turnId,
+                        text = part,
+                        origin = origin,
+                        first = i == 0,
+                        spokenBytesSoFar = spoken,
+                        gen = gen,
+                        tone = tone,
+                        voiceId = voiceId,
+                        prefetched = prefetched?.audio,
+                        onBeforePacer = { prefetch.advance(i, parts) },
+                    )
+                }
+                    .onFailure { log("屏幕语音失败（第 ${i + 1}/${parts.size} 句）：${it.message}") }
+                    .onSuccess { sent ->
+                        if (sent == null) stop = true
+                        else {
+                            // 首句出声要多久：现场"半天不说话"时，这三种慢法（模型、取数、合成）
+                            // 在界面上长得一模一样，只有这两个数放一起才分得清是谁的锅
+                            if (i == 0) log("屏幕语音：首句已出（${System.currentTimeMillis() - t0} ms，${sent} 字节）")
+                            spoken += sent
+                        }
+                    }
+            }
+        } finally {
+            prefetch.cancel()
         }
     }
 
@@ -803,6 +849,10 @@ class ScreenVoice(
         first: Boolean,
         spokenBytesSoFar: Int,
         gen: Int,
+        tone: VoiceTone = _tone.value,
+        voiceId: String = _voiceId.value,
+        prefetched: SynthAudio? = null,
+        onBeforePacer: () -> Unit = {},
     ): Int? {
         // 新一轮已经开始：这句不念（也顺带把本机嘴闭上，防止它正好还在放上一轮）
         if (gen != speechGen.get()) {
@@ -833,14 +883,18 @@ class ScreenVoice(
         // 云端合成。重试与节流已下沉到 NetVoice 的 EdgeSpeechPolicy（单③）：
         // 最小间隔 + 最多 4 趟指数退避，撞限流自适应拉大间隔，本层不再叠加重试，
         // 免得把 10 句+ 长回复的间隔撑爆；synthesizeAndSend 的逐句循环保证整轮不因一句停。
-        val mp3 = NetVoice.fetch(text, _tone.value, _voiceId.value)
+        val synth = prefetched ?: NetVoice.fetchWithSource(text, tone, voiceId)?.let {
+            SynthAudio(it.mp3, it.source)
+        }
+        val mp3 = synth?.mp3
         if (mp3 != null) {
             // 合成要一两秒，这期间屏可能已经起轮录音了：代次一变这句就作废
             if (gen != speechGen.get()) {
                 log("屏幕语音：这句合成完发现新一轮已开始，不放了")
                 return null
             }
-            _source.value = NetVoice.lastSource
+            // 用这一句自己的来源格，别被后台预合成那几句的 lastSource 串味
+            _source.value = synth.source
             // 屏路由先把 PCM 解出来：换轮判定要这句的**真实**字节数（按字数估会在长句上翻车）
             val wantScreen = !here && screenReady
             val pcm = if (wantScreen) NetVoice.pcm16k(mp3) else null
@@ -857,9 +911,15 @@ class ScreenVoice(
                 if (result.where == NetResult.Nothing) return null
                 if (result.bytes > 0) {
                     book.account(result.frames, result.bytes)
+                    // 预流水在 pacer 开始前把后续句派给后台：当前句推屏 + 按节拍播放的整段时间
+                    // 都可以用来合成下一句，句边界不再干等一次云端合成
+                    onBeforePacer()
                     // 节拍：推完停一拍，给屏留出播放这段的时间 —— 缓冲里永远只积着
                     // 不到一句的量，不再几十秒积穿 64 秒上限把 seq 冲断（"讲两句就停"根因之二）
                     pacer(AudioChunks.millisOf(result.bytes))
+                } else {
+                    // 本机落点这一句没有 pacer，窗口仍要往前滑，别让后续句失去前瞻
+                    onBeforePacer()
                 }
                 // 必须分清"手机响了"和"屏收到了"：解码失败时只有手机在响，屏的缓冲里一个字都没有。
                 // 只看手机这一侧就清 issue，下次拔掉手机才发现屏从来没说过话

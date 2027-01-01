@@ -71,6 +71,17 @@ internal object NetVoice {
      */
     private val cache = SynthLru(24L * 1024 * 1024)
 
+    /**
+     * 语音预流水并行取句时，串行化合成入口：
+     *  - `lastSource` 是进程级全局状态，两趟合成同跑会互相覆盖来源格；
+     *  - `EdgeSpeechPolicy.run` 本来就是全局 synchronized 的节流闸，在这里串行不会额外损失并行度
+     *    （回放期间后台仍有整段 pacer 时间可以合成后续句），反而避免两趟抢同一条节流窗口。
+     */
+    private val synthLock = Any()
+
+    /** 一句合成结果 + 这一句自己的来源格（预流水不能被别句的 lastSource 串味） */
+    data class SynthResult(val mp3: ByteArray, val source: String)
+
     /** 固定句预合成清单（主动播报/高频短应答），工程页可一键预热，不占启动时间 */
     val fixedPhrases = listOf(
         "好的，我记下了",
@@ -106,22 +117,36 @@ internal object NetVoice {
      *
      * 单④：缓存键带上所选音色 id（换音色不串缓存）。
      */
-    fun fetch(text: String, tone: VoiceTone, voiceId: String = VoiceCatalog.DEFAULT_ID): ByteArray? {
+    fun fetch(text: String, tone: VoiceTone, voiceId: String = VoiceCatalog.DEFAULT_ID): ByteArray? =
+        fetchWithSource(text, tone, voiceId)?.mp3
+
+    /**
+     * 同 [fetch]，但把这一句自己的来源格一并带回来。
+     * 缓存键仍为 `text|tone.rate|tone.pitch|voiceId`（1.29.101 VoiceCatalog 口径不变），
+     * 重试/节流仍完全由 [EdgeSpeechPolicy] 负责，预流水不多加一层重试。
+     */
+    fun fetchWithSource(
+        text: String,
+        tone: VoiceTone,
+        voiceId: String = VoiceCatalog.DEFAULT_ID,
+    ): SynthResult? = synchronized(synthLock) {
         val body = text.trim().take(MAX_CHARS)
-        if (body.isEmpty()) return null
+        if (body.isEmpty()) return@synchronized null
         val id = VoiceCatalog.normalizeId(voiceId)
         val key = cacheKey(body, tone, id)
         cache.get(key)?.let { hit ->
             // 报"哪条路给的"时带上·缓存：日志里这一格不许冒充这现打了一趟
-            lastSource = "${hit.source}·缓存"
-            return hit.bytes
+            val source = "${hit.source}·缓存"
+            lastSource = source
+            return@synchronized SynthResult(hit.bytes, source)
         }
-        val mp3 = synthesize(body, tone, id) ?: return null
-        cache.put(key, SynthLru.Entry(mp3, lastSource ?: "-"))
-        return mp3
+        val mp3 = synthesize(body, tone, id) ?: return@synchronized null
+        val source = lastSource ?: "-"
+        cache.put(key, SynthLru.Entry(mp3, source))
+        SynthResult(mp3, source)
     }
 
-    private fun cacheKey(text: String, tone: VoiceTone, voiceId: String): String =
+    internal fun cacheKey(text: String, tone: VoiceTone, voiceId: String): String =
         "$text|${tone.rate}|${tone.pitch}|$voiceId"
 
     /**
